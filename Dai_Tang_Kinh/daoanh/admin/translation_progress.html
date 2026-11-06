@@ -463,8 +463,11 @@ function switchPage(id, btn) {
 }
 
 /* Deep-link: mở sẵn 1 tab qua #<id> hoặc ?tab=<id> (dùng bởi redirect từ t50-progress.html cũ).
-   Chỉ áp dụng cho id hợp lệ trong TAB_REGISTRY, khác 'progress' (đã active sẵn). */
-(function openTabFromLocation() {
+   Chỉ áp dụng cho id hợp lệ trong TAB_REGISTRY, khác 'progress' (đã active sẵn).
+   LƯU Ý: hàm này được gọi ở CUỐI <script> — không gọi ngay tại đây, vì init của
+   tab Catalog dùng _CAT_BASE/_catOffset khai báo bằng const/let phía dưới; gọi sớm
+   sẽ vướng TDZ khiến catLoad() lỗi và tab Catalog trắng dù đã active. */
+function openTabFromLocation() {
   let id = (location.hash || '').replace(/^#/, '').trim().toLowerCase();
   if (!id) {
     try { id = (new URLSearchParams(location.search)).get('tab') || ''; } catch (e) { id = ''; }
@@ -473,7 +476,7 @@ function switchPage(id, btn) {
     const btn = document.getElementById('pagetab-' + id);
     if (btn) switchPage(id, btn);
   }
-})();
+}
 
 async function nxLoad() {
   _nxLoaded = true;
@@ -506,8 +509,9 @@ async function nxLoad() {
    Tab T50 — Tiến Độ Dịch Kinh (Dịch / Dừng / job-status / dashboard số liệu)
    Chuyển nguyên logic từ admin/t50-progress.html (Tab 1 "Tiến Độ T50").
    Nguồn: /daoanh/api/admin/t50-progress + /daoanh/api/admin/t50/{run,stop,job-status,enqueue,dequeue}
-   KHÔNG mang theo Tab 2 "Đại Tạng Kinh Catalog" / modal đọc kinh của file cũ — ngoài phạm vi yêu cầu
-   (Admin chỉ yêu cầu giữ Dịch/Dừng/job-status/dashboard). t50-progress.html cũ giữ nguyên, không đổi.
+   T50-merge-catalog-tab (2026-11-05): Tab 2 "Đại Tạng Kinh Catalog" + modal đọc kinh của
+   file cũ đã được gộp vào tab "Catalog Đại Tạng Kinh" bên dưới; admin/t50-progress.html
+   nay chỉ còn là trang redirect tương thích (không xoá).
 ══════════════════════════════════════════ */
 let _t50PollTimer    = null;
 let _t50JobRunning   = false;
@@ -925,6 +929,9 @@ async function loadPassages(off) {
       '<div style="text-align:center;padding:40px;grid-column:1/-1;color:var(--bad)">' + esc(e.message) + '</div>';
   }
 }
+
+/* Gọi deep-link SAU KHI toàn bộ const/let của các tab đã được khởi tạo (tránh TDZ). */
+openTabFromLocation();
 </script>
 </body>
 </html>
