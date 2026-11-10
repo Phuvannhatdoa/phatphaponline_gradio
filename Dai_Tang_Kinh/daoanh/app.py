@@ -23483,6 +23483,75 @@ def api_admin_translation_rules_list():
         conn.close()
 
 
+# T167: trang chỉ đọc "Hiến chương dịch" (Translation Constitution). Route này KHÔNG
+# ghi gì — chỉ SELECT ruleset/rule/segment counts đã có sẵn trong DB, để admin/giáo thọ
+# xem rules canonical đang áp dụng mà không cần sửa translation_rules.html hiện có.
+_T167_CANONICAL_RULESET_ID = 't167-constitution-v1'
+
+
+@app.route('/daoanh/api/admin/translation-constitution')
+def api_admin_translation_constitution():
+    """GET /daoanh/api/admin/translation-constitution — T167 Hiến chương dịch (read-only).
+
+    Trả:
+      - rulesets: toàn bộ translation_rulesets (đánh dấu is_canonical)
+      - canonical_rules: rules của ruleset canonical t167-constitution-v1
+        (15 RULE-* + các rule T123 đã nối, join translation_ruleset_rules + translation_rules)
+      - segment_counts: số translation_segments theo ruleset_id (bỏ nhóm rỗng)
+      - legacy_segment_count / legacy_note: nhóm ruleset_id rỗng = bản dịch cũ, trước T167
+
+    Chỉ SELECT — không có câu lệnh ghi nào trong route này.
+    """
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    conn = sqlite3.connect(f'file:{DB_PATH}?mode=ro', uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        rulesets = [dict(r) for r in conn.execute(
+            "SELECT ruleset_id, ruleset_version, description, is_canonical, created_at "
+            "FROM translation_rulesets ORDER BY is_canonical DESC, created_at DESC"
+        ).fetchall()]
+
+        canonical_rules = [dict(r) for r in conn.execute(
+            "SELECT trr.rule_code AS rule_code, trr.priority AS priority, "
+            "       trr.is_active AS is_active, tr.rule_type AS rule_type, "
+            "       tr.rule_text AS rule_text, tr.status AS status, "
+            "       tr.description AS description "
+            "FROM translation_ruleset_rules trr "
+            "LEFT JOIN translation_rules tr ON tr.rule_code = trr.rule_code "
+            "WHERE trr.ruleset_id = ? "
+            "ORDER BY trr.priority ASC, trr.rule_code ASC",
+            (_T167_CANONICAL_RULESET_ID,)
+        ).fetchall()]
+
+        seg_rows = conn.execute(
+            "SELECT ruleset_id, COUNT(*) AS cnt FROM translation_segments "
+            "GROUP BY ruleset_id ORDER BY cnt DESC"
+        ).fetchall()
+        segment_counts = []
+        legacy_count = 0
+        for r in seg_rows:
+            rid = r['ruleset_id']
+            if rid is None or rid == '':
+                legacy_count += r['cnt']
+            else:
+                segment_counts.append({"ruleset_id": rid, "count": r['cnt']})
+
+        return jsonify({
+            "ok": True,
+            "canonical_ruleset_id": _T167_CANONICAL_RULESET_ID,
+            "rulesets": rulesets,
+            "canonical_rules": canonical_rules,
+            "canonical_rule_count": len(canonical_rules),
+            "segment_counts": segment_counts,
+            "legacy_segment_count": legacy_count,
+            "legacy_note": "Bản dịch cũ, trước T167 (ruleset_id rỗng)",
+        })
+    finally:
+        conn.close()
+
+
 @app.route('/daoanh/api/admin/translation-rules/<int:rule_id>/approve', methods=['POST'])
 def api_admin_translation_rule_approve(rule_id):
     """POST — Admin phê chuẩn rule đề xuất (pending→active)."""
