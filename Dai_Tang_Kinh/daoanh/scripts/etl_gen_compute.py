@@ -40,8 +40,8 @@ Do đó CÔNG THỨC MỚI:
 
 KHÔNG áp dụng cho MỌI dharmaLineageName: đối chiếu cho thấy một số ít tên
 dùng số đời CỤC BỘ (reset riêng, không nối mạch toàn cục), ví dụ:
-    - "Đại thừa" (Thích Ca Mâu Ni Phật, generationOrder=1) — TRÙNG với Ma Ha
-      Ca Diếp=1 trong "Thiền Tông Ấn Độ"; rõ ràng là 2 hệ đếm khác nhau
+    - "Đại thừa" (Thích Ca Mâu Ni Phật, TTL ghi 1 nhưng ETL ghi đè thành 0 — Thủy Tổ;
+      Ma Ha Ca Diếp=1 là Sơ Tổ Thiền Tông Ấn Độ; rõ ràng là 2 hệ đếm khác nhau
       (Phật không nằm trong 28 vị Tổ Thiền Tông Ấn Độ).
     - "Tịnh Độ Tông" (Đạo Xước, generationOrder=2) — đây là số Tổ trong 13 vị
       Tổ Tịnh Độ, không liên quan chuỗi Tổ Thiền Tông.
@@ -188,10 +188,15 @@ def extract_persons_from_ttl(filepath):
         gen_m     = re.search(r'generationOrder\s+(\d+)', block)
         lin_m     = re.search(r'dharmaLineageName\s+"([^"]+)"@vi', block)
         found_m   = re.search(r'isLineageFounder\s+(true|false)', block)
+        gen_order = int(gen_m.group(1)) if gen_m else None
+        # Thủy Tổ Thích Ca Mâu Ni = đời 0 (Admin 2026-11-10). Ma Ha Ca Diếp mới là Sơ Tổ đời 1.
+        # TTL ghi generationOrder=1 cho Thích Ca; ghi đè ở đây để mọi bước sau (founders, gen_sect) nhất quán.
+        if slug == 'thich_ca_mau_ni_phat':
+            gen_order = 0
         persons.append({
             'slug':       slug,
             'name_vi':    name_m.group(1) if name_m else slug,
-            'gen_order':  int(gen_m.group(1)) if gen_m else None,
+            'gen_order':  gen_order,
             'lineage':    lin_m.group(1)  if lin_m else '',
             'is_founder': found_m and found_m.group(1) == 'true',
         })
