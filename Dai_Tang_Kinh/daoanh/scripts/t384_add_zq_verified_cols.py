@@ -34,6 +34,10 @@ def _cols(conn):
 
 def plan(conn):
     have = _cols(conn)
+    if not have:
+        # PRAGMA table_info trả rỗng khi bảng không tồn tại — phải dừng, không báo "chưa có".
+        return ["DỪNG: không có bảng vn_person_authority trong DB này. "
+                "Kiểm tra đang đứng ở thư mục daoanh/ (không phải Dai_Tang_Kinh/)."], []
     out = []
     todo = []
     for name, typ in COLS:
