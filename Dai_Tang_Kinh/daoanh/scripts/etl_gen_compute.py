@@ -761,7 +761,7 @@ def main():
     print("Quét TTL files...")
     ttl_persons = load_all_persons_from_ttl()
     founders = load_founders_from_ttl()
-    has_full = sum(1 for p in ttl_persons.values() if p['gen_order'] and p['lineage'])
+    has_full = sum(1 for p in ttl_persons.values() if p['gen_order'] is not None and p['lineage'])
     print(f"  → {len(ttl_persons)} persons trong TTL, {has_full} đủ data (lineage+gen_order)")
     print(f"  → {len(founders)} tông phái có Khai Tổ rõ ràng\n")
 
