@@ -1,0 +1,28 @@
+{
+  "_source": "thientong2-Tree-2-Doi-Phap-Phai.py (LINEAGE_DATA, dòng 12-33) — niêm ấn gốc 22 dòng thiền",
+  "_note": "Dữ liệu tĩnh dùng cho chế độ tổng quan '22 Dòng Thiền' tại tab Truyền Thừa (places.html). Không phải dữ liệu DILA/Marcus/TTL đã qua resolver.",
+  "items": [
+    { "id": "AnDo", "label": "Thiền Tông Ấn Độ", "parent": "", "founder": "Ma Ha Ca Diếp" },
+    { "id": "TrungHoa", "label": "Thiền Tông Trung Hoa", "parent": "AnDo", "founder": "Bồ Đề Đạt Ma" },
+    { "id": "NamTong", "label": "Thiền Tông Nam Tông", "parent": "TrungHoa", "founder": "Lục Tổ Huệ Năng" },
+    { "id": "HongChau", "label": "Tông Hồng Châu", "parent": "NamTong", "founder": "Mã Tổ Đạo Nhất" },
+    { "id": "ThachDau", "label": "Tông Thạch Đầu", "parent": "NamTong", "founder": "Thạch Đầu Hy Thiên" },
+    { "id": "LamTe", "label": "Tông Lâm Tế", "parent": "HongChau", "founder": "Lâm Tế Nghĩa Huyền" },
+    { "id": "TaoDong", "label": "Tông Tào Động", "parent": "ThachDau", "founder": "Động Sơn Lương Giới" },
+    { "id": "QuyNguong", "label": "Tông Quy Ngưỡng", "parent": "HongChau", "founder": "Quy Sơn Linh Hựu" },
+    { "id": "VanMon", "label": "Tông Vân Môn", "parent": "ThachDau", "founder": "Vân Môn Văn Yển" },
+    { "id": "PhapNhan", "label": "Tông Pháp Nhãn", "parent": "ThachDau", "founder": "Pháp Nhãn Văn Ích" },
+    { "id": "DuongKy", "label": "Phái Dương Kỳ", "parent": "LamTe", "founder": "Dương Kỳ Phương Hội" },
+    { "id": "HoangLong", "label": "Phái Hoàng Long", "parent": "LamTe", "founder": "Hoàng Long Huệ Nam" },
+    { "id": "ChucThanh", "label": "Dòng Lâm Tế Chúc Thánh", "parent": "DuongKy", "founder": "Minh Hải Pháp Bảo" },
+    { "id": "LieuQuan", "label": "Dòng Lâm Tế Liễu Quán", "parent": "DuongKy", "founder": "Thiệt Diệu Liễu Quán" },
+    { "id": "NguyenThieu", "label": "Dòng Lâm Tế Nguyên Thiều", "parent": "DuongKy", "founder": "Nguyên Thiều Siêu Bạch" },
+    { "id": "GiaPho", "label": "Dòng Lâm Tế Gia Phổ", "parent": "DuongKy", "founder": "Phật Ý Linh Nhạc" },
+    { "id": "TrucLam", "label": "Thiền Phái Trúc Lâm", "parent": "DuongKy", "founder": "Trần Nhân Tông" },
+    { "id": "TyNi", "label": "Tỳ Ni Đa Lưu Chi", "parent": "TrungHoa", "founder": "Tỳ Ni Đa Lưu Chi" },
+    { "id": "VoNgon", "label": "Vô Ngôn Thông", "parent": "NamTong", "founder": "Vô Ngôn Thông" },
+    { "id": "ThaoDuong", "label": "Thảo Đường", "parent": "TrungHoa", "founder": "Thảo Đường" },
+    { "id": "LamTeDT", "label": "Lâm Tế Đàng Trong", "parent": "DuongKy", "founder": "Lương Thân Chủy Ngôn" },
+    { "id": "TaoDongVN", "label": "Tào Động Việt Nam", "parent": "TaoDong", "founder": "Thông Giác Thủy Nguyệt" }
+  ]
+}
