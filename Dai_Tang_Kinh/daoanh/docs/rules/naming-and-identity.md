@@ -10,6 +10,32 @@
 | Event (T97) | UUID | `uuid` | `events.event_id` |
 | Time mention | auto-increment | integer | `time_mentions.mention_id` |
 | VN monk (không có DILA ID) | slug nội bộ | `vo_ngon_thong` | `vn_person_authority.id` |
+| VN monk — ZQ Local ID | `Z` + 5 chữ số | `Z00001` (Trần Nhân Tông) | `vn_person_authority.zq_code` |
+
+### ZQ Local ID (Admin 2026-11-10)
+
+Mỗi thiền sư Việt Nam trong `vn_person_authority` có một mã ZQ Local ID, dùng song song với slug (`id`) và DILA ID (nếu có).
+
+| Trường | Ghi chú |
+|--------|---------|
+| `zq_code` | Khóa định danh, dạng `Z\d{5}`, bất biến, không tái sử dụng |
+| `id` (slug) | Khóa nội bộ cho TTL và anchor, không đổi |
+| `name_vi` | Nguồn ZQLOCAL (`source_id = 5`), không ghi là DILA |
+| `name_zh` | Chỉ điền khi đã kiểm chứng; để trống nếu chưa |
+| `dila_id` | Nếu có, liên kết chứ không thay thế `zq_code` |
+| `generation_order`, `is_lineage_founder`, `entity_type` | Số đời, cờ khai tổ, loại thực thể |
+| `status` | `pending` / `verified` / `superseded` |
+| `superseded_by` | `zq_code` của bản ghi thay thế, nếu cấp trùng |
+| `verified_by`, `verified_at` | Ai xác nhận và thời điểm xác nhận |
+| `ttl_filename` | File TTL liên kết; `manual:zq:<zq_code>` khi chưa có file |
+
+**Quy tắc:**
+1. Mã đã cấp không đổi và không cấp lại. Nếu sai, đánh dấu `superseded` và trỏ `superseded_by` sang mã đúng.
+2. Tên không phải khóa. Đổi tên chỉ cập nhật `name_vi`/`name_zh`, không đổi `zq_code`.
+3. Một người có tối đa một ZQ ID. Khi có DILA, giữ cả hai và liên kết (`owl:sameAs` trong TTL).
+4. Cấp tuần tự từ `Z00001`, dải `Z00001`–`Z99999`.
+
+Đã cấp: `Z00001` — Trần Nhân Tông (`tran_nhan_tong`).
 
 **Ngoại lệ VN (Admin 2026-11-08):** thiền sư Việt Nam chưa có DILA ID dùng slug của `vn_person_authority.id` làm khóa khai tổ dòng (`scripts/anchors_khai_to_dong.json`, trường `id_source = vn_person_authority`). Slug không phải tên hiển thị và không được dùng để đoán ID DILA.
 
