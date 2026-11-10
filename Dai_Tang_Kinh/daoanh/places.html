@@ -550,11 +550,7 @@
           <div id="persons-content" style="display:none;padding:0 16px 24px"></div>
         </div>
         <div class="da-tab-panel" id="tp-lineage" style="display:none;display:flex;flex-direction:column;height:100%">
-          <div id="lineage-placeholder" style="padding:32px 24px;text-align:center;color:var(--da-muted);font-size:13px">
-            <div style="font-size:15px;color:var(--da-text);margin-bottom:8px">Chưa có tăng nhân được chọn</div>
-            <div>Chọn một tăng nhân tại tab Nhân Vật để xem pháp hệ truyền thừa.</div>
-            <button id="lineage-go-persons" onclick="window._goTab && window._goTab('persons')" style="margin-top:14px;font-size:12px;color:#1a1a28;background:var(--da-gold,#ad7c1c);border:none;border-radius:6px;padding:8px 16px;cursor:pointer;font-weight:700">Tới tab Nhân Vật</button>
-          </div>
+          <div id="lineage-placeholder" style="display:none;padding:32px 24px;text-align:center;color:var(--da-muted);font-size:13px"></div>
           <!-- Picker nhân vật — hiện khi có địa danh, ở place mode -->
           <div id="lineage-picker-panel" style="display:none;flex:1;overflow-y:auto;padding:0 0 16px"></div>
           <!-- Sidebar trái: filter / search / quicklist — hiện khi đã chọn người -->
@@ -714,6 +710,10 @@
                   <button data-ts="ttl" class="lineage-tree-btn" style="background:transparent;color:var(--da-muted);border:none;padding:6px 11px;cursor:pointer">Cây TTL</button>
                   <button data-ts="overlay" class="lineage-tree-btn" style="background:transparent;color:var(--da-muted);border:none;padding:6px 11px;cursor:pointer">Chồng cây</button>
                 </div>
+                <!-- T523-lineage22 (2026-11-10): nút tổng quan 22 dòng thiền — độc lập với luồng
+                     chọn tăng nhân (không nằm trong #lineage-mode nên không bị disable khi
+                     chưa chọn người). Dữ liệu tĩnh: /daoanh/static/data/lineage22.json. -->
+                <button id="lineage-22-btn" title="Xem tổng quan 22 dòng thiền Việt Nam (dữ liệu tĩnh)" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:6px 11px;cursor:pointer;margin-left:8px;font-weight:700">🌳 22 Dòng Thiền</button>
                 <button id="lineage-fit" title="Vừa khung" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:4px 9px;cursor:pointer">⤢ Fit</button>
                 <button id="lineage-center" title="Canh giữa tăng nhân đang chọn" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:4px 9px;cursor:pointer">◎ Tâm</button>
                 <button id="lineage-fullscreen" title="Toàn màn hình" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:4px 9px;cursor:pointer">⛶</button>
@@ -1244,7 +1244,7 @@
             ['cbeta','daitang','graph','persons','lineage','timeline','giaoly','thuvien','nghile','giaoduc','sukien','bandoo','dulieu','hinhanh','nghethuat'].forEach(t => {
                 const ph = document.getElementById(t + '-placeholder');
                 const ct = document.getElementById(t + '-content');
-                if (ph) { ph.style.display = ''; ph.textContent = t === 'lineage' ? 'Chọn 1 tăng nhân (tab Nhân Vật) để xem phả hệ truyền thừa.' : 'Đang tải...'; }
+                if (ph && t !== 'lineage') { ph.style.display = ''; ph.textContent = 'Đang tải...'; }
                 // graph-content/lineage-content have persistent child elements
                 // (canvas/empty divs) that render*Tab() reuse — clearing innerHTML
                 // would delete them before the renderer runs. Only innerHTML-reset
@@ -2511,12 +2511,7 @@ function loadTabData(tab, placeId) {
                 fetch(baseUrl + '/daoanh/api/places/' + placeId + '/persons')
                     .then(r => r.json()).then(renderPersonsTab).catch(() => {});
             } else if (tab === 'lineage') {
-                if (_currentEntityType !== 'person') {
-                    const ph = document.getElementById('lineage-placeholder');
-                    if (ph) { ph.style.display = ''; ph.textContent = 'Chọn 1 tăng nhân ở tab 🧑 Nhân Vật để xem phả hệ truyền thừa.'; }
-                } else {
-                    loadLineageTree(placeId);
-                }
+                if (_currentEntityType === 'person') loadLineageTree(placeId);
             } else if (tab === 'nexus') {
                 // Nexus hoạt động cho cả địa danh lẫn tăng nhân (event-centric).
                 const entType = _currentEntityType || 'place';
@@ -2586,7 +2581,7 @@ function loadTabData(tab, placeId) {
             ['cbeta','graph','persons','lineage','timeline'].forEach(t => {
                 const ph = document.getElementById(t + '-placeholder');
                 const ct = document.getElementById(t + '-content');
-                if (ph) { ph.style.display = ''; ph.textContent = t === 'lineage' ? 'Đang tải...' : 'Không áp dụng cho tăng nhân — xem tab 🌳 Truyền Thừa.'; }
+                if (ph && t !== 'lineage') { ph.style.display = ''; ph.textContent = 'Không áp dụng cho tăng nhân — xem tab 🌳 Truyền Thừa.'; }
                 if (ct) { ct.style.display = 'none'; if (t !== 'graph' && t !== 'lineage') ct.innerHTML = ''; }
             });
             if (_graphNetwork) { _graphNetwork.destroy(); _graphNetwork = null; }
@@ -6294,6 +6289,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             ph.style.display = 'none'; ct.style.display = 'block';
             emptyBox.style.display = 'none'; canvas.style.display = 'block';
             if (_lineageNetwork) { _lineageNetwork.destroy(); _lineageNetwork = null; }
+            if (typeof _lineage22DeactivateVisual === 'function') _lineage22DeactivateVisual(); // T523-lineage22: rời chế độ tổng quan khi chọn người
             _lineageState = { d: null, up: 2, down: 2, mode: 'tree', zoom: 1, _labelCompact: undefined,
                               selectedNode: null, selectedEdge: null, nodes: {}, edges: [], _spine: null };
             document.getElementById('lineage-inspector-body').innerHTML = 'Đang tải...';
@@ -6390,6 +6386,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 '<div style="font-size:11px;margin-top:4px">Người có <span style="color:var(--da-gold,#e6b422);font-weight:700">🌳 TRUYỀN THỪA</span> có dữ liệu pháp hệ Marcus.</div>' +
                 '</div>';
             if (_lineageNetwork) { _lineageNetwork.destroy(); _lineageNetwork = null; }
+            if (typeof _lineage22DeactivateVisual === 'function') _lineage22DeactivateVisual(); // T523-lineage22: rời chế độ tổng quan khi mở picker theo địa danh
             // Vô hiệu hoá tạm các nút chế độ (chỉ dùng sau khi chọn được tăng nhân)
             document.querySelectorAll('#lineage-mode .lineage-mode-btn').forEach(b => {
                 b.disabled = true; b.style.opacity = '0.5'; b.style.cursor = 'not-allowed';
@@ -8826,11 +8823,125 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             else if (window._goTab) { window._goTab('places'); if (window._loadPlace) window._loadPlace(placeId); }
         }
 
+        // T523-lineage22 (2026-11-10): tổng quan 22 dòng thiền Việt Nam — chế độ hiển thị
+        // TĨNH, độc lập với _lineageState (vốn gắn với 1 tăng nhân trung tâm). Dữ liệu lấy
+        // từ file JSON tĩnh /daoanh/static/data/lineage22.json (nguồn: LINEAGE_DATA trong
+        // thientong2-Tree-2-Doi-Phap-Phai.py, dòng 12-33 — niêm ấn gốc 22 dòng, không phải
+        // dữ liệu DILA/Marcus đã qua resolver). KHÔNG đụng _lineageState để không phá luồng
+        // chọn người hiện có — chỉ tái dùng #lineage-canvas/#lineage-inspector-body và biến
+        // _lineageNetwork (destroy/replace đúng như mọi mode khác đã làm).
+        let _lineage22Data = null;
+        let _lineage22Active = false;
+        function _lineage22DeactivateVisual() {
+            _lineage22Active = false;
+            const btn = document.getElementById('lineage-22-btn');
+            if (btn) { btn.style.background = 'var(--da-card)'; btn.style.color = 'var(--da-muted)'; }
+        }
+        async function _renderLineage22Overview() {
+            const ph = document.getElementById('lineage-placeholder');
+            const ct = document.getElementById('lineage-content');
+            const pickerPanel = document.getElementById('lineage-picker-panel');
+            const emptyBox = document.getElementById('lineage-empty');
+            const canvas = document.getElementById('lineage-canvas');
+            const inspector = document.getElementById('lineage-inspector');
+            const drawer = document.getElementById('lineage-drawer');
+            const lineageMain = document.getElementById('lineage-main-panel');
+            const hdrEl = document.getElementById('lineage-header');
+            const btn = document.getElementById('lineage-22-btn');
+            if (ph) ph.style.display = 'none';
+            if (pickerPanel) pickerPanel.style.display = 'none';
+            if (emptyBox) emptyBox.style.display = 'none';
+            if (drawer) drawer.style.display = 'none';
+            if (ct) ct.style.display = 'none'; // sidebar filter/quicklist của 1 người không áp dụng ở tổng quan
+            if (lineageMain) lineageMain.style.display = 'flex';
+            if (inspector) inspector.style.display = 'flex';
+            canvas.style.display = 'block';
+            if (_lineageNetwork) { _lineageNetwork.destroy(); _lineageNetwork = null; }
+            _lineage22Active = true;
+            // Bỏ active nút chế độ (Pháp mạch/Phả hệ mở rộng/Niên đại) — tổng quan là chế độ riêng
+            document.querySelectorAll('#lineage-mode .lineage-mode-btn').forEach(b => {
+                b.style.background = 'transparent'; b.style.color = 'var(--da-muted)'; b.style.fontWeight = '400';
+            });
+            if (btn) { btn.style.background = 'var(--da-gold,#ad7c1c)'; btn.style.color = '#1a1a28'; }
+            if (hdrEl) hdrEl.innerHTML = '<span style="color:var(--da-muted)">Tổng quan</span> <span style="color:var(--da-gold,#e6b422)">›</span> <strong style="color:var(--da-dim)">22 Dòng Thiền Việt Nam</strong>';
+            document.getElementById('lineage-inspector-body').innerHTML = 'Đang tải...';
+            const sbTitle = document.getElementById('lineage-sidebar-title');
+            if (sbTitle) sbTitle.innerText = 'Tổng quan · 22 Dòng Thiền';
+            try {
+                if (!_lineage22Data) {
+                    const res = await fetch('/daoanh/static/data/lineage22.json');
+                    const d = await res.json();
+                    _lineage22Data = (d && d.items) || [];
+                }
+                const items = _lineage22Data;
+                const byId22 = {}; items.forEach(it => { byId22[it.id] = it; });
+                const visNodes = items.map(it => ({
+                    id: it.id,
+                    label: it.label + (it.founder ? ('\n<i>' + it.founder + '</i>') : ''),
+                    shape: 'box',
+                    font: { multi: 'html', face: 'Inter', size: 13, color: '#e6e8ee', italic: { color: '#94a3b8', size: 11 } },
+                    color: { background: '#132033', border: 'var(--edge-dila,#38bdf8)', highlight: { background: '#1a3a52', border: '#67d4ff' } },
+                    margin: { top: 8, bottom: 8, left: 12, right: 12 },
+                    widthConstraint: { minimum: 150, maximum: 230 }
+                }));
+                const visEdges = items.filter(it => it.parent).map(it => ({
+                    from: it.parent, to: it.id,
+                    arrows: { to: { enabled: true, scaleFactor: 0.5 } },
+                    color: { color: 'var(--edge-dila,#38bdf8)', opacity: 0.55 }, width: 1.5,
+                    smooth: { type: 'cubicBezier', roundness: 0.4 }
+                }));
+                const network = new vis.Network(canvas, { nodes: visNodes, edges: visEdges }, {
+                    layout: { hierarchical: { enabled: true, direction: 'LR', sortMethod: 'directed', levelSeparation: 170, nodeSpacing: 70, treeSpacing: 100 } },
+                    physics: false,
+                    interaction: { hover: true, dragNodes: true, zoomView: true, dragView: true },
+                    nodes: { shape: 'box' },
+                    edges: { smooth: { type: 'cubicBezier', roundness: 0.4 } }
+                });
+                _lineageNetwork = network;
+                const showDetail22 = it => {
+                    const parentLabel = it.parent ? ((byId22[it.parent] || {}).label || it.parent) : null;
+                    document.getElementById('lineage-inspector-body').innerHTML =
+                        '<div style="font-size:14px;font-weight:700;margin-bottom:6px">' + _escHtml(it.label) + '</div>' +
+                        (it.founder ? '<div style="margin-bottom:4px"><b>Tổ sư:</b> ' + _escHtml(it.founder) + '</div>' : '') +
+                        (parentLabel ? '<div><b>Thuộc dòng:</b> ' + _escHtml(parentLabel) + '</div>' : '<div style="color:var(--da-muted)">Dòng gốc (không có dòng cha)</div>');
+                };
+                const focus22 = id => {
+                    network.selectNodes([id]);
+                    network.focus(id, { scale: 1.1, animation: true });
+                    showDetail22(byId22[id]);
+                };
+                network.on('click', params => {
+                    if (!params.nodes || !params.nodes.length || !byId22[params.nodes[0]]) return;
+                    showDetail22(byId22[params.nodes[0]]);
+                });
+                if (pickerPanel) {
+                    const kids22 = {};
+                    items.forEach(it => { if (it.parent) (kids22[it.parent] = kids22[it.parent] || []).push(it.id); });
+                    const rows22 = [];
+                    const walk22 = (id, d) => { rows22.push({ id, d }); (kids22[id] || []).forEach(c => walk22(c, d + 1)); };
+                    items.filter(it => !it.parent).forEach(it => walk22(it.id, 0));
+                    pickerPanel.innerHTML = '<div style="padding:10px 12px;font-size:11px;font-weight:700;color:var(--da-muted);text-transform:uppercase;letter-spacing:.05em">22 dòng thiền · bấm để xem</div>' +
+                        rows22.map(r => '<div class="l22-row" data-id="' + _escHtml(r.id) + '" style="padding:6px 12px 6px ' + (12 + r.d * 14) + 'px;cursor:pointer;font-size:12.5px;color:var(--da-text);border-bottom:1px solid var(--da-border)">' + _escHtml(byId22[r.id].label) + '</div>').join('');
+                    pickerPanel.style.display = 'block';
+                    pickerPanel.querySelectorAll('.l22-row').forEach(row => row.addEventListener('click', () => focus22(row.dataset.id)));
+                }
+                requestAnimationFrame(() => requestAnimationFrame(() => { if (_lineageNetwork === network) network.fit({ animation: false }); }));
+                document.getElementById('lineage-inspector-body').innerHTML = 'Nhấn vào một dòng/tông để xem chi tiết. Dữ liệu tĩnh — 22 dòng thiền (nguồn: tư liệu niêm ấn nội bộ truyền thừa, không qua resolver DILA/Marcus).';
+                const evEl = document.getElementById('lineage-inspector-evidence');
+                if (evEl) evEl.innerHTML = '<span style="color:var(--da-muted)">— Chế độ tổng quan không gắn với 1 nguồn chứng cứ cụ thể.</span>';
+            } catch (e) {
+                canvas.innerHTML = '<div class="da-warn" style="margin:16px">⚠ Lỗi tải dữ liệu 22 dòng thiền: ' + _escHtml(e && e.message ? e.message : e) + '</div>';
+            }
+        }
+
         // wire workspace controls (run once)
         (function _wireLineageControls(){
             const byId = id => document.getElementById(id);
             const modeBtns = document.querySelectorAll('#lineage-mode .lineage-mode-btn');
             modeBtns.forEach(b => b.addEventListener('click', () => _renderLineageMode(b.getAttribute('data-lm'))));
+            // T523-lineage22: nút tổng quan 22 dòng thiền — luôn bật, không phụ thuộc đã chọn người
+            const btn22 = byId('lineage-22-btn');
+            if (btn22) btn22.addEventListener('click', _renderLineage22Overview);
             // T426: tree source selector (Cây DILA / Marcus / TTL / Chồng cây)
             const treeSourceBtns = document.querySelectorAll('#lineage-tree-source .lineage-tree-btn');
             // BUG-T502 fix (2026-10-30): trước đây khai báo `let _currentTreeSource` cục bộ
@@ -8860,13 +8971,16 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             }));
             // T164: zoom-in/zoom-out buttons removed — vis.js scroll-wheel zoom is sufficient
             byId('lineage-fit').addEventListener('click', ()=>{
-                if (_lineageState && _lineageState.mode === 'tree' && _lineageNetwork) {
+                if (_lineage22Active && _lineageNetwork) {
+                    _lineageNetwork.fit({ animation: true });
+                } else if (_lineageState && _lineageState.mode === 'tree' && _lineageNetwork) {
                     _lineageNetwork.fit({ animation: { duration: 400, easingFunction: 'easeInOutQuad' } });
                 } else if (_lineageState && _lineageState.mode === 'network' && _lineageNetwork) {
                     _lineageNetwork.fit({ animation: true });
                 }
             });
             byId('lineage-center').addEventListener('click', ()=>{
+                if (_lineage22Active && _lineageNetwork) { _lineageNetwork.fit({ animation: true }); return; }
                 if (!_lineageState) return;
                 if ((_lineageState.mode === 'tree' || _lineageState.mode === 'network') && _lineageNetwork) {
                     // T129: Tâm hoạt động cả ở Phả hệ mở rộng (network) lẫn Pháp Mạch (tree)
