@@ -81,14 +81,14 @@
       "ten_viet": "Động Sơn Lương Giới", "ten_han": null,
       "dila_id": "A009489", "doi": 38, "buoc_tu_capdiep": 37,
       "trang_thai": "locked",
-      "nguon_ghichu": "Khai Tổ (cùng Tào Sơn) Tào Động tông. Nhánh Thanh Nguyên(34)→Thạch Đầu(~35)→Dược Sơn(~36)→Vân Nham(~37)→Động Sơn(38). BFS tự tính ra đời 38, không mâu thuẫn với quan hệ thầy-trò Động Sơn→Tào Sơn (đời 39)."
+      "nguon_ghichu": "Khai Tổ Tào Động tông (曹洞宗初祖, DILA A009489; sinh 807, mất 869; thầy Vân Nham Đàm Thạnh). Nhánh Thanh Nguyên(34)→Thạch Đầu(~35)→Dược Sơn(~36)→Vân Nham(~37)→Động Sơn(38). BFS tự tính ra đời 38, không mâu thuẫn với quan hệ thầy-trò Động Sơn→Tào Sơn (đời 39)."
     },
     {
       "nhanh": "Tào Động tông",
       "ten_viet": "Tào Sơn Bản Tịch", "ten_han": null,
       "dila_id": "A009449", "doi": 39, "buoc_tu_capdiep": 38,
       "trang_thai": "locked",
-      "nguon_ghichu": "Đệ tử Động Sơn Lương Giới (đời 38) ⇒ đời 39. BFS xác nhận đời 39, khớp mốc Admin cung cấp."
+      "nguon_ghichu": "Đệ tử Động Sơn Lương Giới (đời 38) ⇒ đời 39. Đời thứ 2 của Tào Động tông, KHÔNG phải khai tổ độc lập (DILA A009449: pháp tự Động Sơn, cùng thầy hợp xưng Tào Động tông). BFS xác nhận đời 39, khớp mốc Admin cung cấp."
     },
     {
       "nhanh": "Vân Môn tông",
