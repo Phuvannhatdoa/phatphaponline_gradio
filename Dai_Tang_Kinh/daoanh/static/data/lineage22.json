@@ -20,9 +20,9 @@
     { "id": "NguyenThieu", "label": "Dòng Lâm Tế Nguyên Thiều", "parent": "DuongKy", "founder": "Nguyên Thiều Siêu Bạch", "khai_to_id": "nguyen_thieu_sieu_bach", "khai_to_gen": 70, "khai_to_note": "Nguyên Thiều Siêu Bạch là node trung gian truyền từ Trung Quốc sang Việt Nam (Admin xác nhận 2026-11-12), không phải khai tổ riêng của dòng" },
     { "id": "GiaPho", "label": "Dòng Lâm Tế Gia Phổ", "parent": "DuongKy", "founder": "Đạo Mân Mộc Trần", "khai_to_id": "A001513", "khai_to_gen": 68 },
     { "id": "TrucLam", "label": "Thiền Phái Trúc Lâm", "parent": "DuongKy", "founder": "Trần Nhân Tông", "khai_to_id": null, "khai_to_gen": null },
-    { "id": "TyNi", "label": "Tỳ Ni Đa Lưu Chi", "parent": "TrungHoa", "founder": "Tỳ Ni Đa Lưu Chi", "khai_to_id": null, "khai_to_gen": null },
-    { "id": "VoNgon", "label": "Vô Ngôn Thông", "parent": "NamTong", "founder": "Vô Ngôn Thông", "khai_to_id": null, "khai_to_gen": null },
-    { "id": "ThaoDuong", "label": "Thảo Đường", "parent": "TrungHoa", "founder": "Thảo Đường", "khai_to_id": null, "khai_to_gen": null },
+    { "id": "TyNi", "label": "Tông Tỳ Ni Đa Lưu Chi VN","parent": "TrungHoa", "founder": "Tỳ Ni Đa Lưu Chi", "khai_to_id": null, "khai_to_gen": null },
+    { "id": "VoNgon", "label": "Tông Vô Ngôn Thông VN","parent": "NamTong", "founder": "Vô Ngôn Thông", "khai_to_id": null, "khai_to_gen": null },
+    { "id": "ThaoDuong", "label": "Tông Thảo Đường VN","parent": "TrungHoa", "founder": "Thảo Đường", "khai_to_id": null, "khai_to_gen": null },
     { "id": "LamTeDT", "label": "Lâm Tế Đàng Trong", "parent": "DuongKy", "founder": "Lương Thân Chủy Ngôn", "khai_to_id": null, "khai_to_gen": null },
     { "id": "TaoDongVN", "label": "Tào Động Việt Nam", "parent": "TaoDong", "founder": "Thông Giác Thủy Nguyệt", "khai_to_id": null, "khai_to_gen": null }
   ]
