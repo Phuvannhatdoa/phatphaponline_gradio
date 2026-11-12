@@ -341,6 +341,47 @@ def translate_unit(kind, source_text, ref, provider=None, *, context_tail='',
             'provenance': prov, 'validation': val}
 
 
+def validate_json_card(text_vi):
+    """Kiểm tra đầu ra dạng thẻ JSON (dùng cho dịch hồ sơ người). PASS khi là JSON object
+    không rỗng; FAIL khi không parse được. Chữ Hán sót được xử lý ở bước hậu kiểm của app."""
+    raw = (text_vi or '').strip()
+    if raw.startswith('```'):
+        raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw)
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        return {'status': 'FAIL', 'checks': [{'check': 'JSON_PARSE', 'ok': False, 'level': 'FAIL',
+                                              'note': 'Không parse được JSON'}]}
+    ok = isinstance(obj, dict) and len(obj) > 0
+    return {'status': 'PASS' if ok else 'FAIL',
+            'checks': [{'check': 'JSON_OBJECT', 'ok': ok, 'level': 'FAIL',
+                        'note': 'JSON object không rỗng' if ok else 'Không phải JSON object'}]}
+
+
+def translate_prompt(kind, prompt, ref, provider=None, *, validator=None, timeout=180,
+                     key=None, rules=None):
+    """Dịch với PROMPT ĐÃ DỰNG SẴN (ví dụ thẻ hồ sơ người). Cùng hợp đồng với translate_unit:
+    không ghi DB, write_allowed chỉ khi PASS. `validator(text) -> {status, checks}`;
+    mặc định dùng validate_json_card."""
+    provider = provider or DEFAULT_PROVIDER
+    if provider not in PROVIDERS:
+        raise ValueError(f'Provider không hỗ trợ: {provider}')
+    if rules is None:
+        rules = load_active_rules()
+    spec = PROVIDERS[provider]
+    prov = {'provider': provider, 'model_id': spec['model_id'](), 'prompt_version': PROMPT_VERSION,
+            'rules_version': rules_version(rules), 'rules_count': len(rules),
+            'gateway_version': GATEWAY_VERSION, 'unit_id': ref, 'chunk_range': None,
+            'ref': ref, 'kind': kind}
+    text, err = spec['call'](prompt, timeout, key)
+    if err:
+        return {'ok': False, 'text_vi': None, 'error': err, 'write_allowed': False,
+                'provenance': prov, 'validation': None}
+    val = (validator or validate_json_card)(text)
+    return {'ok': True, 'text_vi': text, 'error': None,
+            'write_allowed': val['status'] == 'PASS', 'provenance': prov, 'validation': val}
+
+
 if __name__ == '__main__':
     # Chạy kiểm tra nhanh KHÔNG gọi nhà cung cấp: đọc rule và lập đơn vị.
     rules = load_active_rules()
