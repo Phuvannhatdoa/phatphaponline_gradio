@@ -36,6 +36,14 @@ _hanviet_glossary = None
 _app_dir = os.path.dirname(os.path.abspath(__file__))
 if _app_dir not in _sys.path:
     _sys.path.insert(0, _app_dir)
+# T167 bước 5: cổng dịch chung (scripts/t167_gateway.py). Đường Google dự phòng đã bỏ (Admin 2026-11-12).
+try:
+    import t167_gateway as _t167  # noqa: E402
+    _T167_APP_OK = True
+except Exception:
+    _t167 = None
+    _T167_APP_OK = False
+
 from style_constitution import (  # noqa: E402
     source_hash as _t165_source_hash,
     select_rules as _t165_select_rules,
@@ -3459,65 +3467,31 @@ def translate_context():
         rv = lock['rules_version']
     finally:
         conn.close()
-    prompt = _t73_build_style_prompt(text, lock, label='đoạn văn')
     meta = {"llm_provider": "", "style": style, "source_lang": source_lang,
             "target_lang": target_lang, "rules_version": rv}
-    # Try Groq first
-    try:
-        resp = requests.post('https://api.groq.com/openai/v1/chat/completions',
-            headers={'Authorization': f'Bearer {GROQ_KEY}', 'Content-Type': 'application/json'},
-            json={'model': GROQ_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
-                  'temperature': 0.1, 'max_tokens': 2048},
-            timeout=15)
-        result = resp.json()
-        if result.get('choices'):
-            text_vi = result['choices'][0]['message']['content']
-            if text_vi:
-                text_vi = clean_gemini_output(text_vi)
-                meta["llm_provider"] = GROQ_MODEL
-                return jsonify({"success": True, "text_vi": text_vi, "meta": meta})
-    except Exception:
-        pass
-    # Fallback: translators (Google)
-    try:
-        import translators as ts
-        text_vi = ts.translate_text(text[:3000], to_language='vi', translator='google')
-        if text_vi:
-            text_vi = clean_gemini_output(text_vi)
-            meta["llm_provider"] = "google-translate"
-            return jsonify({"success": True, "text_vi": text_vi, "meta": meta})
-    except Exception:
-        pass
-    # Fallback: deep-translator
-    try:
-        from deep_translator import GoogleTranslator
-        text_vi = GoogleTranslator(source='zh-CN', target='vi').translate(text)
-        if text_vi:
-            text_vi = clean_gemini_output(text_vi)
-            meta["llm_provider"] = "google-translate"
-            return jsonify({"success": True, "text_vi": text_vi, "meta": meta})
-    except Exception:
-        pass
-    meta["llm_provider"] = "fallback"
-    return jsonify({"success": True, "text_vi": text, "meta": meta})
+    # T167 bước 5: dịch qua cổng; chỉ trả bản đạt PASS. Không còn đường Google dự phòng.
+    if not _T167_APP_OK:
+        return jsonify({"success": False, "error": "Cổng dịch T167 không khả dụng", "meta": meta}), 503
+    res = _t167.translate_unit('passage', text, 'ui:translate_context', 'groq',
+                               key=GROQ_KEY, timeout=15)
+    prov = res['provenance']
+    meta["llm_provider"] = prov['model_id']
+    meta["rules_version"] = prov['rules_version']
+    if res['ok'] and res['write_allowed']:
+        return jsonify({"success": True, "text_vi": res['text_vi'], "meta": meta})
+    status = res['validation']['status'] if res['validation'] else 'ERROR'
+    err = res['error'] or f'Cổng không đạt ({status})'
+    return jsonify({"success": False, "error": err, "status": status, "meta": meta})
 
 
 def _call_gemini(prompt, timeout=15):
-    """Shared helper: call Groq LLM, return text or None."""
-    try:
-        resp = requests.post('https://api.groq.com/openai/v1/chat/completions',
-            headers={'Authorization': f'Bearer {GROQ_KEY}', 'Content-Type': 'application/json'},
-            json={'model': GROQ_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
-                  'temperature': 0.1, 'max_tokens': 2048},
-            timeout=timeout)
-        result = resp.json()
-        if result.get('choices'):
-            text = result['choices'][0]['message']['content']
-            if text:
-                return text
-    except Exception:
-        pass
-    return None
+    """Helper dùng chung cho tóm tắt/giải thích (KHÔNG phải dịch thuật nên không qua cổng
+    kiểm tra quy tắc). T167 bước 5: gọi qua adapter Groq của cổng thay cho HTTP trực tiếp.
+    Trả text hoặc None."""
+    if not _T167_APP_OK:
+        return None
+    text, _err = _t167.PROVIDERS['groq']['call'](prompt, timeout, GROQ_KEY)
+    return text or None
 
 
 def clean_gemini_output(text):
@@ -10635,30 +10609,19 @@ def cbdb_place_translate(place_id):
         text = '\n'.join(text_parts)
         prompt = f"Dịch đoạn mô tả địa danh sau từ Hán văn sang tiếng Việt. Giữ nguyên tên riêng và số liệu. Chỉ trả về bản dịch, không thêm giải thích:\n\n{text}"
         meta = {"llm_provider": "", "source": "CBDB"}
-        try:
-            resp = requests.post('https://api.groq.com/openai/v1/chat/completions',
-                headers={'Authorization': f'Bearer {GROQ_KEY}', 'Content-Type': 'application/json'},
-                json={'model': GROQ_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
-                      'temperature': 0.1, 'max_tokens': 2048},
-                timeout=15)
-            result = resp.json()
-            if result.get('choices'):
-                vi_draft = result['choices'][0]['message']['content']
-                if vi_draft:
-                    meta["llm_provider"] = GROQ_MODEL
-                    return jsonify({"success": True, "vi_draft": vi_draft, "source": "CBDB", "meta": meta})
-        except Exception:
-            pass
-        try:
-            from deep_translator import GoogleTranslator
-            vi_draft = GoogleTranslator(source='zh-CN', target='vi').translate(text)
-            if vi_draft:
-                meta["llm_provider"] = "google-translate"
-                return jsonify({"success": True, "vi_draft": vi_draft, "source": "CBDB", "meta": meta})
-        except Exception:
-            pass
-        meta["llm_provider"] = "fallback"
-        return jsonify({"success": True, "vi_draft": text, "source": "CBDB", "meta": meta})
+        # T167 bước 5: dịch qua cổng (kind=place). Không còn đường Google dự phòng.
+        if not _T167_APP_OK:
+            return jsonify({"success": False, "error": "Cổng dịch T167 không khả dụng", "meta": meta}), 503
+        res = _t167.translate_unit('place', text, f'cbdb:{full_id}', 'groq',
+                                   key=GROQ_KEY, timeout=15)
+        prov = res['provenance']
+        meta["llm_provider"] = prov['model_id']
+        meta["rules_version"] = prov['rules_version']
+        if res['ok'] and res['write_allowed']:
+            return jsonify({"success": True, "vi_draft": res['text_vi'], "source": "CBDB", "meta": meta})
+        status = res['validation']['status'] if res['validation'] else 'ERROR'
+        return jsonify({"success": False, "has_data": True, "status": status,
+                        "error": res['error'] or f'Cổng không đạt ({status})', "meta": meta})
     except Exception as e:
         return jsonify({"error": True, "success": False, "message": str(e)}), 500
 
@@ -23977,22 +23940,18 @@ def _t85_translate_unit(conn, u, key, model, total, force):
             "WHERE translation_id = ?", (now, tid)
         )
         conn.commit()
-        resp = requests.post(
-            GROQ_URL,
-            headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
-            json={'model': model, 'messages': [{'role': 'user', 'content': prompt}],
-                  'temperature': 0.2, 'max_tokens': 1024},
-            timeout=30
-        )
-        result = resp.json()
-        raw_content = result.get('choices', [{}])[0].get('message', {}).get('content', '')
-        vi = None
-        try:
-            vi = _json.loads(raw_content.strip()).get('translation_vi', '').strip()
-        except Exception:
-            vi = raw_content.strip()
-        if not vi:
-            raise ValueError("LLM trả về nội dung rỗng")
+        # T167 bước 5: dịch qua cổng. Chỉ ghi khi PASS (D2); REVIEW/FAIL/lỗi -> 'failed'.
+        if not _T167_APP_OK:
+            raise RuntimeError("Cổng dịch T167 không khả dụng")
+        res = _t167.translate_unit('passage', zh, f"{u['canonical_ref']}#{u['sequence_no']}",
+                                   'groq', key=key, timeout=30,
+                                   unit_id=unit_id, chunk_range=f"seq {u['sequence_no']}")
+        if not res['ok']:
+            raise ValueError(f"lỗi cổng: {res['error']}")
+        if not res['write_allowed']:
+            raise ValueError(f"cổng {res['validation']['status']}: không ghi (D2)")
+        vi = res['text_vi']
+        model = res['provenance']['model_id']
         conn.execute(
             "UPDATE translation_segments SET translation_text = ?, translation_status = 'done', "
             "model_name = ?, updated_at = ? WHERE translation_id = ?",
