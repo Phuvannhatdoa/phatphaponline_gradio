@@ -203,6 +203,40 @@ class TranslateUnitTest(unittest.TestCase):
         self.assertIn('CHỈ để hiểu', calls[0])
 
 
+class TranslatePromptTest(unittest.TestCase):
+    def setUp(self):
+        self._saved = dict(g.PROVIDERS)
+
+    def tearDown(self):
+        g.PROVIDERS.clear()
+        g.PROVIDERS.update(self._saved)
+
+    def test_json_hop_le_duoc_ghi(self):
+        g.PROVIDERS['fake'] = {'call': lambda p, t, k=None: ('{"name_vi": "Đạo An"}', None),
+                               'model_id': lambda: 'fake-m'}
+        res = g.translate_prompt('person', 'prompt', 'A000005', 'fake', rules=_make_rules(3))
+        self.assertTrue(res['write_allowed'])
+        self.assertEqual(res['provenance']['kind'], 'person')
+
+    def test_json_hong_khong_duoc_ghi(self):
+        g.PROVIDERS['fake'] = {'call': lambda p, t, k=None: ('không phải json', None),
+                               'model_id': lambda: 'fake-m'}
+        res = g.translate_prompt('person', 'prompt', 'A000005', 'fake', rules=_make_rules(3))
+        self.assertTrue(res['ok'])
+        self.assertFalse(res['write_allowed'])
+        self.assertEqual(res['validation']['status'], 'FAIL')
+
+    def test_json_co_fence_markdown_van_pass(self):
+        self.assertEqual(g.validate_json_card('```json\n{"a": 1}\n```')['status'], 'PASS')
+
+    def test_loi_nha_cung_cap_khong_ghi(self):
+        g.PROVIDERS['fake'] = {'call': lambda p, t, k=None: (None, 'timeout'),
+                               'model_id': lambda: 'fake-m'}
+        res = g.translate_prompt('person', 'prompt', 'A000005', 'fake', rules=_make_rules(3))
+        self.assertFalse(res['ok'])
+        self.assertFalse(res['write_allowed'])
+
+
 class NoProviderNoDbWriteTest(unittest.TestCase):
     def test_translate_unit_khong_ghi_db(self):
         with tempfile.TemporaryDirectory() as d:
