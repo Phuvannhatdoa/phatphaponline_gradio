@@ -29,7 +29,7 @@ khác nhau (số tăng đúng +1 mỗi thế hệ, không reset về nhỏ khi s
     Dương Kỳ Phương Hội(45) → Bạch Vân Thủ Đoan(46) → ... → Viên Ngộ Khắc
     Cần(48) → ... → Nguyên Thiều Siêu Bạch — VN, "Dòng Lâm Tế Gia Phổ Việt
     Nam"(70) → Minh Hải Pháp Bảo — VN, "Dòng Lâm Tế Chúc Thánh Việt Nam"(71)
-    → Thiệt Duyệt Liễu Quán — VN, "Dòng Lâm Tế Liễu Quán Việt Nam"(72).
+    → Thiệt Diệu Liễu Quán — VN, "Dòng Lâm Tế Liễu Quán Việt Nam"(72).
     Đạo Tín(31) → Ngưu Đầu Pháp Dung — "Ngưu Đầu Tông Trung Hoa"(32) (nhánh
     tách khỏi Tứ Tổ, vẫn đúng mạch toàn cục).
 Do đó CÔNG THỨC MỚI:
@@ -277,8 +277,10 @@ def setup_tables(conn):
 
 
 def seed_founders(conn, founders):
+    # KHÔNG DELETE bảng lineage_founders (chặn ETL xóa khai tổ, Admin 2026-11-12).
+    # Bảng này chứa khai tổ nhập/duyệt thủ công (vd. A-ID DILA, khai tổ các dòng
+    # chưa có trong TTL). INSERT OR IGNORE chỉ thêm dòng mới, không ghi đè dòng cũ.
     cur = conn.cursor()
-    cur.execute("DELETE FROM lineage_founders")
     rows = []
     for f in founders:
         lkey = re.sub(r'[^\w]+', '_', f['lineage'].lower()).strip('_')
@@ -774,7 +776,7 @@ def main():
     # (trước khi script này chạy) còn nguyên như ban đầu.
     try:
         # Bước 2: Tạo bảng nếu chưa có, rồi xóa có phạm vi (KHÔNG DROP).
-        # - lineage_founders: seed_founders() tự DELETE và nạp lại toàn bộ.
+        # - lineage_founders: seed_founders() chỉ INSERT OR IGNORE, không xóa dòng nào.
         # - person_gen_computed: chỉ xóa các lineage_key do ETL này tạo lại.
         #   Giữ nguyên 'dila_global' (số đời Thiền Tông từ t380_restore_dila_global.py,
         #   ETL không tự tái tạo được vì gốc thich_ca_mau_ni_phat không có cạnh).
