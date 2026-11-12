@@ -8918,9 +8918,19 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     network.focus(id, { scale: 1.1, animation: true });
                     showDetail22(byId22[id]);
                 };
+                // Click đơn: chỉ hiện chi tiết dòng.
                 network.on('click', params => {
                     if (!params.nodes || !params.nodes.length || !byId22[params.nodes[0]]) return;
                     showDetail22(byId22[params.nodes[0]]);
+                });
+                // Double-click: chuyển sang tab Cây DILA theo dila_id của dòng.
+                network.on('doubleClick', params => {
+                    if (!params.nodes || !params.nodes.length || !byId22[params.nodes[0]]) return;
+                    const it = byId22[params.nodes[0]];
+                    if (it.dila_id) { _openDilaFrom22(it); return; }
+                    showDetail22(it);
+                    const bodyEl = document.getElementById('lineage-inspector-body');
+                    if (bodyEl) bodyEl.innerHTML += '<div style="margin-top:8px;color:var(--da-muted)">Dòng này chưa có ID DILA nên chưa mở được Cây DILA.</div>';
                 });
                 if (pickerPanel) {
                     const kids22 = {};
@@ -8940,6 +8950,26 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             } catch (e) {
                 canvas.innerHTML = '<div class="da-warn" style="margin:16px">⚠ Lỗi tải dữ liệu 22 dòng thiền: ' + _escHtml(e && e.message ? e.message : e) + '</div>';
             }
+        }
+
+        // Click node 22 dòng → chuyển sang tab Cây DILA, nạp cây theo DILA ID của dòng,
+        // focus vào node gốc (ROOT) có đúng ID đó và hiện ID trên header.
+        async function _openDilaFrom22(it) {
+            const dilaId = it.dila_id;
+            window._currentTreeSource = 'dila';
+            document.querySelectorAll('#lineage-tree-source .lineage-tree-btn').forEach(x => {
+                const active = x.getAttribute('data-ts') === 'dila';
+                x.style.background = active ? 'var(--edge-dila,#38bdf8)' : 'transparent';
+                x.style.color = active ? '#1a1a28' : 'var(--da-muted)';
+                x.style.fontWeight = active ? '700' : '400';
+            });
+            await loadLineageTree(dilaId);
+            if (_lineageNetwork && _lineageState && _lineageState.nodes && _lineageState.nodes[dilaId]) {
+                _lineageNetwork.selectNodes([dilaId]);
+                _lineageNetwork.focus(dilaId, { scale: 1.2, animation: true });
+            }
+            const hdrEl = document.getElementById('lineage-header');
+            if (hdrEl) hdrEl.innerHTML += ' <span style="color:var(--da-muted)">· DILA ID: <strong>' + _escHtml(dilaId) + '</strong></span>';
         }
 
         // wire workspace controls (run once)
