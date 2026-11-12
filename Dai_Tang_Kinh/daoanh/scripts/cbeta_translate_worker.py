@@ -346,6 +346,41 @@ def save_raw(job_id, item_id, request_data, response_dict):
 
 
 # ---------------------------------------------------------------- worker loop
+# T167 bước 4: cổng dịch chung (scripts/t167_gateway.py). Mặc định đi qua cổng;
+# đặt T167_LEGACY_WORKER=1 để quay lại gọi Groq theo lô như cũ.
+try:
+    import t167_gateway as _t167
+    _T167_OK = True
+except Exception:
+    _t167 = None
+    _T167_OK = False
+
+
+def _worker_via_gateway(con, order, passages, work_id, key, model):
+    """Dịch từng đoạn trong lô qua cổng, kèm đuôi đoạn liền trước làm ngữ cảnh (D5).
+    Đoạn nào cổng không cho ghi (FAIL/REVIEW) trả về chuỗi rỗng để validate_unit
+    đánh dấu lỗi và xếp lại hàng chờ (D2). Trả (parsed, err_type, model)."""
+    g_rules = _t167.load_active_rules()
+    out = []
+    for pid in order:
+        p = passages[pid]
+        prev_row = con.execute(
+            "SELECT original_zh FROM text_passages WHERE work_id=? AND sequence_no=?",
+            (work_id, p['sequence_no'] - 1)).fetchone()
+        ctx = ((prev_row['original_zh'] or '') if prev_row else '')[-200:]
+        res = _t167.translate_unit(
+            'passage', p['original_zh'], str(pid), 'groq', rules=g_rules, key=key,
+            timeout=120, context_tail=ctx, unit_id=str(work_id),
+            chunk_range=f"seq {p['sequence_no']}")
+        if not res['ok']:
+            err_type = 'rate_limit' if res['error'] == 'http_429' else 'api_error'
+            return None, err_type, model
+        out.append({'passage_id': pid,
+                    'translation_vi': res['text_vi'] if res['write_allowed'] else ''})
+        model = res['provenance']['model_id']
+    return out, None, model
+
+
 def worker_run(job_id, mock=False, max_items=None, profile=True):
     con = _con()
     job = con.execute("SELECT * FROM translation_jobs WHERE job_id=?", (job_id,)).fetchone()
@@ -432,7 +467,10 @@ def worker_run(job_id, mock=False, max_items=None, profile=True):
             parsed, err_type = items, None
         else:
             parsed, err_type = None, None
-            for _try in range(MAX_RETRIES + 1):
+            _legacy = (not _T167_OK) or os.environ.get('T167_LEGACY_WORKER') == '1'
+            if not _legacy:
+                parsed, err_type, model = _worker_via_gateway(con, order, passages, work_id, key, model)
+            for _try in (range(MAX_RETRIES + 1) if _legacy else []):
                 text, model, err_type = call_groq(system, user_payload, key, model)
                 if not text:
                     break
