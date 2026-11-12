@@ -8836,6 +8836,10 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             _lineage22Active = false;
             const btn = document.getElementById('lineage-22-btn');
             if (btn) { btn.style.background = 'var(--da-card)'; btn.style.color = 'var(--da-muted)'; }
+            const cv = document.getElementById('lineage-canvas');
+            if (cv) cv.style.background = '#0a1422';
+            const floatLegend22 = document.getElementById('lineage-edge-legend-float');
+            if (floatLegend22) floatLegend22.style.display = '';
         }
         async function _renderLineage22Overview() {
             const ph = document.getElementById('lineage-placeholder');
@@ -8856,6 +8860,9 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             if (lineageMain) lineageMain.style.display = 'flex';
             if (inspector) inspector.style.display = 'flex';
             canvas.style.display = 'block';
+            canvas.style.background = 'var(--da-card)'; // cùng màu với panel trái/phải (chi tiết) của tổng quan 22 dòng; _lineage22DeactivateVisual trả lại nền tối
+            const floatLegend22 = document.getElementById('lineage-edge-legend-float');
+            if (floatLegend22) floatLegend22.style.display = 'none'; // chú thích nền tối che nhánh dưới của cây thác đổ; khôi phục khi rời chế độ 22 dòng
             if (_lineageNetwork) { _lineageNetwork.destroy(); _lineageNetwork = null; }
             _lineage22Active = true;
             // Bỏ active nút chế độ (Pháp mạch/Phả hệ mở rộng/Niên đại) — tổng quan là chế độ riêng
@@ -8879,23 +8886,24 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     id: it.id,
                     label: it.label + (it.founder ? ('\n<i>' + it.founder + '</i>') : ''),
                     shape: 'box',
-                    font: { multi: 'html', face: 'Inter', size: 13, color: '#e6e8ee', italic: { color: '#94a3b8', size: 11 } },
-                    color: { background: '#132033', border: 'var(--edge-dila,#38bdf8)', highlight: { background: '#1a3a52', border: '#67d4ff' } },
+                    font: { multi: 'html', face: 'Inter', size: 13, color: '#0f172a', italic: { color: '#475569', size: 11 } },
+                    color: { background: '#ffffff', border: '#0369a1', highlight: { background: '#e0f2fe', border: '#0284c7' } },
                     margin: { top: 8, bottom: 8, left: 12, right: 12 },
-                    widthConstraint: { minimum: 150, maximum: 230 }
+                    widthConstraint: { minimum: 130, maximum: 165 }
                 }));
                 const visEdges = items.filter(it => it.parent).map(it => ({
                     from: it.parent, to: it.id,
                     arrows: { to: { enabled: true, scaleFactor: 0.5 } },
-                    color: { color: 'var(--edge-dila,#38bdf8)', opacity: 0.55 }, width: 1.5,
-                    smooth: { type: 'cubicBezier', roundness: 0.4 }
+                    color: { color: '#64748b', opacity: 0.9 }, width: 1.6,
+                    smooth: { type: 'cubicBezier', forceDirection: 'vertical', roundness: 0.5 }
                 }));
+                // Giãn khoảng cách (levelSeparation/nodeSpacing/treeSpacing) để các nhánh không dồn chồng nhau
                 const network = new vis.Network(canvas, { nodes: visNodes, edges: visEdges }, {
-                    layout: { hierarchical: { enabled: true, direction: 'LR', sortMethod: 'directed', levelSeparation: 170, nodeSpacing: 70, treeSpacing: 100 } },
+                    layout: { hierarchical: { enabled: true, direction: 'UD', sortMethod: 'directed', levelSeparation: 120, nodeSpacing: 170, treeSpacing: 140 } },
                     physics: false,
                     interaction: { hover: true, dragNodes: true, zoomView: true, dragView: true },
                     nodes: { shape: 'box' },
-                    edges: { smooth: { type: 'cubicBezier', roundness: 0.4 } }
+                    edges: { smooth: { type: 'cubicBezier', forceDirection: 'vertical', roundness: 0.5 } }
                 });
                 _lineageNetwork = network;
                 const showDetail22 = it => {
