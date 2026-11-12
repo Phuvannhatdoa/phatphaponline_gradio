@@ -44,6 +44,11 @@ except Exception:
     _t167 = None
     _T167_APP_OK = False
 
+
+def _t167_groq_key():
+    """Khóa Groq cho cổng: llm_config.json trước (cùng nguồn với các hàm khác), rồi env."""
+    return (_llm_config_read().get('groq_key') or GROQ_KEY or '')
+
 from style_constitution import (  # noqa: E402
     source_hash as _t165_source_hash,
     select_rules as _t165_select_rules,
@@ -3472,8 +3477,9 @@ def translate_context():
     # T167 bước 5: dịch qua cổng; chỉ trả bản đạt PASS. Không còn đường Google dự phòng.
     if not _T167_APP_OK:
         return jsonify({"success": False, "error": "Cổng dịch T167 không khả dụng", "meta": meta}), 503
-    res = _t167.translate_unit('passage', text, 'ui:translate_context', 'groq',
-                               key=GROQ_KEY, timeout=15)
+    # Admin 2026-11-12: dùng Codex thay Groq.
+    res = _t167.translate_unit('passage', text, 'ui:translate_context', 'codex',
+                               timeout=180)
     prov = res['provenance']
     meta["llm_provider"] = prov['model_id']
     meta["rules_version"] = prov['rules_version']
@@ -23733,8 +23739,9 @@ def api_place_translate(dila_id):
             return jsonify({"ok": False, "error": "Chế độ P8 pilot không hỗ trợ khi cổng T167 bật"}), 409
         if not _T167_APP_OK:
             return jsonify({"ok": False, "error": "Cổng dịch T167 không khả dụng"}), 503
-        res = _t167.translate_unit('place', note_zh, f'dila:{dila_id}', 'groq',
-                                   rules=g_rules, key=GROQ_KEY, timeout=60)
+        # Admin 2026-11-12: nút Dịch dùng Codex thay Groq (Codex không cần key API).
+        res = _t167.translate_unit('place', note_zh, f'dila:{dila_id}', 'codex',
+                                   rules=g_rules, timeout=180)
         prov = res['provenance']
         model_id = prov['model_id']
         if not (res['ok'] and res['write_allowed']):
