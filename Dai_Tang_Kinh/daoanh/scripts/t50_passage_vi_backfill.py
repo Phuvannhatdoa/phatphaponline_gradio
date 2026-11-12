@@ -88,6 +88,24 @@ except Exception:
     _SSOT_OK = False
     _t165_select_rules_0 = None
 
+# T167 bước 4: cổng dịch chung. Mặc định ĐI QUA CỔNG; đặt T167_LEGACY_T50=1 để
+# quay lại đường gọi Groq cũ (giữ nguyên, không xóa).
+try:
+    import t167_gateway as _t167
+    _T167_OK = True
+except Exception:
+    _t167 = None
+    _T167_OK = False
+
+
+def _prev_passage_tail(conn, text_id, passage_id, n=200):
+    """Đuôi của đoạn liền trước cùng văn bản: ngữ cảnh chỉ để hiểu (D5)."""
+    row = conn.execute(
+        "SELECT raw_text FROM passage WHERE text_id=? AND passage_id<? AND raw_text IS NOT NULL "
+        "ORDER BY passage_id DESC LIMIT 1", (text_id, passage_id)).fetchone()
+    return ((row[0] or '')[-n:]) if row else ''
+
+
 GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions'
 DEFAULT_MODEL = 'qwen/qwen3.8-27b'
 
@@ -492,19 +510,46 @@ def main():
         return 0
 
     # Dịch
-    rv = rules_version(conn)
+    use_gateway = _T167_OK and os.environ.get('T167_LEGACY_T50') != '1'
+    if use_gateway:
+        g_rules = _t167.load_active_rules(DB_PATH)
+        rv = _t167.rules_version(g_rules)
+        model = _t167.groq_model_id()
+        print(f'  [T167 cổng] rules={len(g_rules)} rules_version={rv} provider=groq model={model}')
+    else:
+        rv = rules_version(conn)
     ok = fail = 0
     for r in rows:
         raw = (r['raw_text'] or '').strip()
         ref = f"{r['text_id']}"
         if r['loc_ref']:
             ref = f"{r['text_id']} {r['loc_ref']}"
-        prompt = build_prompt(raw, ref, conn)
-        text = call_groq(prompt, key, model)
+        if use_gateway:
+            res = _t167.translate_unit(
+                'passage', raw, ref, 'groq', rules=g_rules, key=key, timeout=120,
+                context_tail=_prev_passage_tail(conn, r['text_id'], r['passage_id']),
+                unit_id=str(r['text_id']), chunk_range=f"passage {r['passage_id']}")
+            if not res['ok']:
+                fail += 1
+                print(f'  ✗ {r["passage_id"]} [{ref}] — lỗi cổng: {res["error"]} (bỏ qua, sẽ thử lại)')
+                time.sleep(args.sleep)
+                continue
+            if not res['write_allowed']:
+                fail += 1
+                print(f'  ✗ {r["passage_id"]} [{ref}] — cổng: {res["validation"]["status"]} (không ghi, chờ xem lại D2)')
+                time.sleep(args.sleep)
+                continue
+            text = res['text_vi']
+            model = res['provenance']['model_id']
+            rv = res['provenance']['rules_version']
+        else:
+            prompt = build_prompt(raw, ref, conn)
+            text = call_groq(prompt, key, model)
         if text:
             text = clean_llm_output(text)
             text = (hanviet_normalize(text) or text).strip()
-            if text:
+            # Gateway: kiểm tra LẠI sau khi làm sạch/chuẩn hóa, vì đó mới là văn bản ghi vào DB.
+            if text and (not use_gateway or _t167.validate(raw, text)['status'] == 'PASS'):
                 t167_validate_and_log(r['passage_id'], raw, text, ref, conn,
                                        enabled=not args.no_validate)
                 conn.execute(

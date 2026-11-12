@@ -124,15 +124,39 @@ PROMPT_TMPL = (
     'Dich doan Han van tieu su Phat giao sau sang tieng Viet hoc thuat, dung '
     'phien am Han-Viet chuan cho ten rieng/dia danh, giu nguyen nien hieu/nam '
     'thang/so lieu. CHI tra loi DUY NHAT ban dich tieng Viet, khong giai thich, '
-    'khong lap lai nguyen van Han, khong dung markdown.\n\nHan van:\n{zh}'
+    'khong lap lai nguyen van Han, khong dung markdown.\n\n'
+    '=== QUY TAC DICH BAT BUOC (ap dung nguyen van, ke ca khi ban dich dai/ngan) ===\n'
+    '{rules}\n\n'
+    'Han van:\n{zh}'
 )
 
 
-def call_codex(text_zh, timeout_sec=90):
+def build_rules_block(active_rules):
+    """T167 (2026-11-12): ghép TOÀN BỘ rule active đọc từ DB vào prompt, để
+    Codex dịch theo cùng bộ quy tắc với Groq/Gemini. Rule update thì lần chạy
+    sau tự nhận (không cache)."""
+    lines = []
+    for r in active_rules:
+        text = (r.get('rule_text') or r.get('description') or '').strip()
+        if text:
+            lines.append(f"- [{r['rule_code']}] {text}")
+    return '\n'.join(lines)
+
+
+def rules_version(active_rules):
+    """Hash ổn định của bộ rule đang dùng -> ghi vào mỗi bản ghi để truy vết."""
+    import hashlib
+    h = hashlib.sha256()
+    for r in active_rules:
+        h.update(f"{r['rule_code']}\x1f{r.get('rule_text') or ''}\x1e".encode('utf-8'))
+    return h.hexdigest()[:16]
+
+
+def call_codex(text_zh, rules_block='', timeout_sec=180):
     """Gọi codex exec non-interactive, dùng -o <file> để lấy ĐÚNG câu trả lời
     cuối (last message), không phải parse transcript có banner. Trả về
     (text_vi hoặc None, error hoặc None)."""
-    prompt = PROMPT_TMPL.format(zh=text_zh or '')
+    prompt = PROMPT_TMPL.format(rules=rules_block or '(khong co)', zh=text_zh or '')
     with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False, encoding='utf-8') as tf:
         out_file = tf.name
     try:
@@ -178,6 +202,8 @@ def call_codex(text_zh, timeout_sec=90):
 def run(book, limit, verbose=True):
     limit = min(limit, PILOT_HARD_CAP)
     active_rules = read_active_rules()
+    rules_block = build_rules_block(active_rules)
+    rv = rules_version(active_rules)
     os.makedirs(os.path.join(OUT_ROOT, book), exist_ok=True)
     ts_tag = datetime.now().strftime('%Y%m%d_%H%M%S')
     out_path = os.path.join(OUT_ROOT, book, f'batch_{ts_tag}.jsonl')
@@ -196,7 +222,7 @@ def run(book, limit, verbose=True):
     with open(out_path, 'a', encoding='utf-8') as fout:
         for nexus_id, text_zh, seq in rows:
             t0 = time.time()
-            text_vi, err = call_codex(text_zh)
+            text_vi, err = call_codex(text_zh, rules_block)
             dt = time.time() - t0
             per_nexus_sec.append(dt)
             if err:
@@ -210,7 +236,8 @@ def run(book, limit, verbose=True):
                 n_passed += 1
             record = {
                 'nexus_id': nexus_id, 'book': book, 'text_zh': text_zh, 'text_vi': text_vi,
-                'model': 'codex-cli', 'timestamp': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                'model': 'codex-cli', 'rules_version': rv, 'n_rules': len(active_rules),
+                'timestamp': datetime.now(timezone.utc).isoformat(timespec='seconds'),
                 'validation': validation,
             }
             fout.write(json.dumps(record, ensure_ascii=False) + '\n')
