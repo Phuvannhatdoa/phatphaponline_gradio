@@ -23679,7 +23679,9 @@ def api_place_translate(dila_id):
         src_hash = _t73_source_hash(note_zh)
         # T165: lock trước → source_text lọc rules/glossary + resolver + hash post-merge (#5a)
         lock = _t73_style_lock(conn, source_text=note_zh)
-        rv = lock['rules_version']
+        # T167 bước 5b: rules_version của cache = hash bộ 139 rule đưa vào cổng (đồng nhất cả GET/POST).
+        g_rules = _t167.load_active_rules() if _T167_APP_OK else []
+        rv = _t167.rules_version(g_rules) if _T167_APP_OK else lock['rules_version']
 
         # GET → chỉ trả cache, không dịch (T165 dual-key lookup)
         if request.method == 'GET':
@@ -23725,24 +23727,21 @@ def api_place_translate(dila_id):
         _p8_assertion_status = None
         _p8_types_covered = None
 
-        prompt = _t73_build_style_prompt(note_zh, lock, label='mô tả địa danh')
-
+        # T167 bước 5b: dịch qua cổng chung (kind=place). Chỉ lưu khi PASS (D2).
+        # Chế độ P8 pilot (entity XML) không chạy cùng cổng nên bị tắt khi cổng bật.
         if _p8_active:
-            _identity_lock = lock.get('t166_identity_lock') or []
-            _p8_key_map = _p8_build_entity_key_map(_identity_lock)
-            _entity_instr = _p8_build_entity_prompt_instruction(_p8_key_map)
-            if _entity_instr:
-                prompt = prompt + '\n\n' + _entity_instr
-            _p8_alignment_method = 'xml'
-
-        note_vi_raw, model_id, err_type = _t73_call_gemini(
-            prompt, source_type='place_note', source_text=note_zh, conn=conn,
-            constitution_hash=lock.get('constitution_hash'))
-        if not note_vi_raw:
-            return jsonify({"ok": False, "error_type": err_type or 'api_error',
-                            "error": "Dịch thất bại — thử lại sau"}), 503
-
-        note_vi = note_vi_raw  # default: raw LLM output
+            return jsonify({"ok": False, "error": "Chế độ P8 pilot không hỗ trợ khi cổng T167 bật"}), 409
+        if not _T167_APP_OK:
+            return jsonify({"ok": False, "error": "Cổng dịch T167 không khả dụng"}), 503
+        res = _t167.translate_unit('place', note_zh, f'dila:{dila_id}', 'groq',
+                                   rules=g_rules, key=GROQ_KEY, timeout=60)
+        prov = res['provenance']
+        model_id = prov['model_id']
+        if not (res['ok'] and res['write_allowed']):
+            status = res['validation']['status'] if res['validation'] else 'ERROR'
+            return jsonify({"ok": False, "status": status, "rules_version": rv,
+                            "error": res['error'] or f'Cổng không đạt ({status}) — chưa lưu'}), 422
+        note_vi = res['text_vi']
 
         if _p8_active and _p8_key_map:
             # Parse entity XML markers from LLM output
