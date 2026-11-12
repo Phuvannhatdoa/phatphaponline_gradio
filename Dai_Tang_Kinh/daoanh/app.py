@@ -10609,8 +10609,9 @@ def cbdb_place_translate(place_id):
         # T167 bước 5: dịch qua cổng (kind=place). Không còn đường Google dự phòng.
         if not _T167_APP_OK:
             return jsonify({"success": False, "error": "Cổng dịch T167 không khả dụng", "meta": meta}), 503
-        res = _t167.translate_unit('place', text, f'cbdb:{full_id}', 'groq',
-                                   key=GROQ_KEY, timeout=15)
+        # Admin 2026-11-12: nút CBDB dùng Codex thay Groq. Codex không cần key API.
+        res = _t167.translate_unit('place', text, f'cbdb:{full_id}', 'codex',
+                                   timeout=180)
         prov = res['provenance']
         meta["llm_provider"] = prov['model_id']
         meta["rules_version"] = prov['rules_version']
