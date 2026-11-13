@@ -411,6 +411,10 @@
     <button class="btn" data-psf="translated" onclick="psSetFilter(this)">Đã lưu</button>
     <button class="btn" data-psf="draft" onclick="psSetFilter(this)">Có nháp AI</button>
     <button class="btn" data-psf="nozh" onclick="psSetFilter(this)">Không Hán văn</button>
+    <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);margin-left:10px;white-space:nowrap">
+      <input type="checkbox" id="ps-hide-done" checked onchange="psLoadList(false)">
+      Ẩn ID đã "Đủ Trường" (chỉ ẩn hiển thị trong bảng — bỏ tick để xem lại, không xoá dữ liệu)
+    </label>
     <span style="margin-left:auto;font-size:12px;color:var(--muted)" id="ps-count"></span>
   </div>
 
@@ -1475,10 +1479,23 @@ async function psLoadList(resetPage = true) {
     } else if (_psFilter === 'nozh') {
       items = items.filter(it => !it.bio_vi_saved && !it.draft_status && !it.has_bio_zh);
     }
-    document.getElementById('ps-count').textContent = isClientFilter
+    // BUG T50 — triệu chứng 2 (2026-11-12): ẨN (chỉ ở UI, không đổi DB/API)
+    // các ID đã "Đủ Trường" (dila_card_done=true thật từ backend, cùng field
+    // psRenderRows dùng để hiện badge "✓ Đã dịch đầy đủ") để đỡ chiếm chỗ
+    // hiển thị khi danh sách dài. Lọc trong phạm vi TRANG đã tải (giống giới
+    // hạn isClientFilter ở trên) — bỏ tick checkbox #ps-hide-done để xem lại.
+    const hideDone = document.getElementById('ps-hide-done').checked;
+    let hiddenDoneCount = 0;
+    if (hideDone) {
+      const beforeHide = items.length;
+      items = items.filter(it => !it.dila_card_done);
+      hiddenDoneCount = beforeHide - items.length;
+    }
+    const hiddenNote = hiddenDoneCount ? (' — đã ẩn ' + fmt(hiddenDoneCount) + ' dòng Đủ Trường trên trang này') : '';
+    document.getElementById('ps-count').textContent = (isClientFilter
       ? (fmt(items.length) + ' / ' + fmt(d.items.length) + ' dòng khớp trên trang này (API chưa hỗ trợ lọc "' + esc(_psFilter) + '" — lọc phía client; tổng ' + fmt(d.total) + ' person, dùng nút phân trang để xem trang khác)')
-      : (fmt(d.total) + ' dòng');
-    psRenderRows(items);
+      : (fmt(d.total) + ' dòng')) + hiddenNote;
+    psRenderRows(items, hiddenDoneCount);
     psRenderPager();
   } catch (e) {
     document.getElementById('ps-body').innerHTML = '<tr><td colspan="7" style="color:var(--bad);text-align:center;padding:18px">Lỗi: ' + esc(e.message) + '</td></tr>';
@@ -1486,10 +1503,14 @@ async function psLoadList(resetPage = true) {
   }
 }
 
-function psRenderRows(items) {
+function psRenderRows(items, hiddenDoneCount) {
   const body = document.getElementById('ps-body');
   if (!items.length) {
-    body.innerHTML = '<tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px">Không có dữ liệu</td></tr>';
+    // BUG T50 — khi TOÀN BỘ dòng của trang này đã bị ẩn vì Đủ Trường, nói rõ
+    // lý do (không phải "không có dữ liệu") + gợi ý bỏ tick checkbox.
+    body.innerHTML = hiddenDoneCount
+      ? '<tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px">Toàn bộ ' + fmt(hiddenDoneCount) + ' dòng trên trang này đã Đủ Trường và đang bị ẩn — bỏ tick "Ẩn ID đã Đủ Trường" ở trên để xem.</td></tr>'
+      : '<tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px">Không có dữ liệu</td></tr>';
     return;
   }
   body.innerHTML = items.map(it => {
