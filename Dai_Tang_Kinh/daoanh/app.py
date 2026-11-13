@@ -22566,6 +22566,485 @@ def api_person_dila_translate(person_id):
         conn.close()
 
 
+# ============================================================
+# T-AUTO — "Dịch tự động" Person (worker nền, thread daemon)
+# Thêm 2026-11-13 theo yêu cầu Admin (xem tasks/ worktree wt/auto-translate-person).
+# Dịch TUẦN TỰ từng Person ID qua ĐÚNG cổng/luồng của api_person_dila_translate ở
+# trên (cùng _t148_get_extra / _t148_dila_source_fields / _t73_style_lock /
+# _build_dila_card_prompt / _t167.translate_prompt(..., 'codex', timeout=300)),
+# nhưng khác 2 điểm có chủ đích (Admin chốt, phương án b):
+#   - CHỈ ghi translation_cache khi cổng PASS (JSON hợp lệ) VÀ
+#     _t148_dila_missing_fields(...) == [] — route tương tác /dila_translate ở
+#     trên KHÔNG đổi, vẫn ghi cache dù còn thiếu trường (hành vi BUG-052 cũ).
+#   - Fail (thiếu trường / JSON hỏng / lỗi API) → KHÔNG ghi cache, đưa vào bảng
+#     t50_auto_translate_waitlist kèm lý do; KHÔNG xoá dữ liệu cũ nào.
+# Hết quota (heuristic theo chuỗi lỗi chứa 'quota'/'rate limit'/'429') → ngủ
+# ~5 giờ (poll ngắn để nút Dừng phản hồi nhanh, không ngủ nguyên khối) rồi thử
+# lại ĐÚNG ID đang dở. Chỉ 1 worker tại 1 thời điểm (khoá qua _T50AUTO_LOCK).
+# ============================================================
+import threading as _t50auto_threading
+
+_T50AUTO_LOCK = _t50auto_threading.Lock()
+_T50AUTO_STATE = {
+    'phase': 'idle',            # idle|running|waiting_quota|stopped|completed
+    'current_id': None,
+    'pass_count': 0,
+    'fail_count': 0,
+    'cursor_id': '',            # ID "fresh" lớn nhất đã xử lý (con trỏ tăng dần theo id)
+    'started_at': None,
+    'last_update_at': None,
+    'retry_at': None,
+    'stop_requested': False,
+    'last_log': [],
+    'thread_alive': False,
+}
+# Admin xác nhận: quota Codex (đăng nhập ChatGPT) reset mỗi 5 giờ.
+_T50AUTO_QUOTA_SLEEP_SECONDS = 5 * 3600
+# Poll ngắn trong lúc chờ quota để nút Dừng phản hồi nhanh (không ngủ nguyên khối 5h).
+_T50AUTO_POLL_SECONDS = 30
+_T50AUTO_THREAD = None
+_T50AUTO_STOP_EVENT = None
+
+
+def _t50_auto_ensure_schema(conn):
+    """Idempotent — tạo bảng hàng chờ nếu chưa có. Additive, không đụng bảng nào khác."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS t50_auto_translate_waitlist (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            person_id TEXT NOT NULL UNIQUE,
+            reason TEXT,
+            detail TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            attempts INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_t50_auto_waitlist_status "
+        "ON t50_auto_translate_waitlist(status)")
+    conn.commit()
+
+
+def _t50_auto_is_quota_error(err):
+    """Heuristic nhận diện lỗi hết hạn mức/rate-limit từ chuỗi lỗi nhà cung cấp. Cổng
+    _call_codex (scripts/t167_gateway.py) hiện không trả mã lỗi có cấu trúc riêng cho
+    quota — chỉ suy được qua từ khoá trong thông báo lỗi (test dùng provider giả để
+    mô phỏng, xem tests/test_t50_auto_translate_person.py)."""
+    if not err:
+        return False
+    e = str(err).lower()
+    return any(k in e for k in ('quota', 'rate_limit', 'rate limit', '429', 'too many request'))
+
+
+def _t50_auto_pick_next_id(conn, cursor_id):
+    """Trả (person_id, nguồn) — nguồn = 'fresh' (CHƯA có bản dịch dila_card nào, kể cả
+    invalidated, VÀ chưa từng vào waitlist; theo id tăng dần, id > cursor_id) hoặc
+    'waitlist' (đã thử và lỗi, đang chờ dịch lại, status='pending', theo thứ tự chèn).
+    (None, None) khi hết cả hai — Zero-RAM: COUNT/EXISTS theo điều kiện, không tải
+    bảng people (49K dòng) vào RAM."""
+    row = conn.execute(
+        "SELECT p.id FROM people p "
+        "WHERE p.id > ? "
+        "  AND NOT EXISTS (SELECT 1 FROM translation_cache tc "
+        "                  WHERE tc.entity_id = p.id AND tc.source_type = 'dila_card') "
+        "  AND NOT EXISTS (SELECT 1 FROM t50_auto_translate_waitlist w "
+        "                  WHERE w.person_id = p.id) "
+        "ORDER BY p.id ASC LIMIT 1",
+        (cursor_id or '',)
+    ).fetchone()
+    if row:
+        return row['id'], 'fresh'
+    row = conn.execute(
+        "SELECT person_id FROM t50_auto_translate_waitlist "
+        "WHERE status='pending' ORDER BY id ASC LIMIT 1"
+    ).fetchone()
+    if row:
+        return row['person_id'], 'waitlist'
+    return None, None
+
+
+def _t50_auto_upsert_waitlist(conn, person_id, reason, detail):
+    now = datetime.utcnow().isoformat()
+    row = conn.execute(
+        "SELECT id FROM t50_auto_translate_waitlist WHERE person_id=?", (person_id,)
+    ).fetchone()
+    detail_s = (detail or '')[:2000]
+    if row:
+        conn.execute(
+            "UPDATE t50_auto_translate_waitlist SET reason=?, detail=?, status='pending', "
+            "attempts=attempts+1, updated_at=? WHERE person_id=?",
+            (reason, detail_s, now, person_id))
+    else:
+        conn.execute(
+            "INSERT INTO t50_auto_translate_waitlist "
+            "(person_id, reason, detail, status, attempts, created_at, updated_at) "
+            "VALUES (?,?,?, 'pending', 1, ?, ?)",
+            (person_id, reason, detail_s, now, now))
+    conn.commit()
+
+
+def _t50_auto_resolve_waitlist(conn, person_id):
+    conn.execute(
+        "UPDATE t50_auto_translate_waitlist SET status='resolved', updated_at=? WHERE person_id=?",
+        (datetime.utcnow().isoformat(), person_id))
+    conn.commit()
+
+
+def _t50_auto_translate_dila_card(conn, person_id):
+    """Dịch 1 Person qua ĐÚNG cổng/luồng của api_person_dila_translate (xem comment khối
+    T-AUTO ở trên). KHÔNG dùng _t165_lookup_cache — _t50_auto_pick_next_id() đã bảo đảm
+    person_id này chưa có row translation_cache(dila_card) nào. Trả dict:
+      {status: 'pass'|'fail'|'quota'|'no_source', reason, detail, missing_fields,
+       translation_id (chỉ khi pass)}
+    status != 'pass' ⇒ KHÔNG ghi DB (phương án b, Admin chốt)."""
+    import json as _j
+    extra = _t148_get_extra(person_id) or {}
+    p = conn.execute("SELECT id, name_zh, bio FROM people WHERE id = ?", (person_id,)).fetchone()
+    name_zh = (p['name_zh'] or '') if p else ''
+    bio_zh = (p['bio'] or '') if p else ''
+    if not extra and not bio_zh:
+        return {'status': 'no_source', 'reason': 'no_source',
+                'detail': 'Không có dữ liệu DILA XML/bio để dịch', 'missing_fields': []}
+
+    rel_list = extra.get('relations') or []
+    rel_ids = [r['person_id'] for r in rel_list if r.get('person_id')]
+    name_vi_map = {}
+    if rel_ids:
+        rows = conn.execute(
+            "SELECT id, name_vi FROM people WHERE id IN ({})".format(','.join('?' * len(rel_ids))),
+            rel_ids
+        ).fetchall()
+        name_vi_map = {row['id']: row['name_vi'] for row in rows if row['name_vi']}
+    person_name_lock = {}
+    for r in rel_list:
+        pid = r.get('person_id', '')
+        zh = (r.get('name') or '').strip()
+        nv = name_vi_map.get(pid, '')
+        if pid and zh and nv and _ok_hanviet_name(nv):
+            person_name_lock[zh] = {'name_vi': nv, 'person_id': pid}
+
+    source_data = _t148_dila_source_fields(name_zh, bio_zh, extra)
+    source_data['relations'] = [{'person_id': r['person_id'], 'name': r.get('name', '')}
+                                 for r in rel_list]
+    src_hash = _t73_source_hash(_j.dumps(source_data, ensure_ascii=False, sort_keys=True))
+
+    _res_src = ' '.join(filter(None, [
+        source_data.get('bio_concise', ''), source_data.get('bio_extensive', ''),
+        source_data.get('place_of_origin', ''), source_data.get('active_at', ''),
+        source_data.get('dynasty_xml', ''), source_data.get('occupation', ''),
+        source_data.get('name_zh', ''),
+        source_data.get('death_note', ''), source_data.get('birth_death_quote', ''),
+    ]))
+    _name_lock_lines = sorted(
+        f"{zh}={v['name_vi']}({v['person_id']})" for zh, v in person_name_lock.items())
+    lock = _t73_style_lock(conn, source_text=_res_src, prompt_label='dila_card',
+                           extra_hash=_name_lock_lines)
+
+    if not _T167_APP_OK:
+        return {'status': 'fail', 'reason': 'gateway_unavailable',
+                'detail': 'Cổng dịch T167 không khả dụng', 'missing_fields': []}
+
+    prompt = _build_dila_card_prompt(source_data, lock, person_name_lock)
+    res = _t167.translate_prompt('person', prompt, f'dila:{person_id}', 'codex', timeout=300)
+
+    if not res['ok']:
+        err = res.get('error') or ''
+        if _t50_auto_is_quota_error(err):
+            return {'status': 'quota', 'reason': 'quota', 'detail': err, 'missing_fields': []}
+        return {'status': 'fail', 'reason': 'api_error', 'detail': err, 'missing_fields': []}
+
+    if not res['write_allowed']:
+        vstatus = res['validation']['status'] if res['validation'] else 'ERROR'
+        return {'status': 'fail', 'reason': 'validation_' + str(vstatus).lower(),
+                'detail': f'Cổng không đạt ({vstatus}) — AI không trả về JSON hợp lệ',
+                'missing_fields': []}
+
+    vi_text = res['text_vi']
+    model_id = res['provenance']['model_id']
+    vi_dict = _parse_dila_vi_json(vi_text)
+    if not vi_dict:
+        return {'status': 'fail', 'reason': 'bad_json',
+                'detail': 'AI không trả về JSON hợp lệ', 'missing_fields': []}
+
+    _post_edit_hanzi_leakage(vi_dict)
+
+    if person_name_lock and vi_dict.get('relations_vi'):
+        pid_to_nv = {v['person_id']: v['name_vi'] for v in person_name_lock.values()}
+        for rel in vi_dict['relations_vi']:
+            pid = rel.get('person_id', '')
+            if pid and pid_to_nv.get(pid):
+                rel['name_vi'] = pid_to_nv[pid]
+
+    missing = _t148_dila_missing_fields(source_data, vi_dict)
+    if missing:
+        return {'status': 'fail', 'reason': 'missing_fields',
+                'detail': 'Thiếu trường: ' + ', '.join(missing), 'missing_fields': missing}
+
+    suggested_raw = vi_dict.pop('suggested_rules', None) or []
+    vi_json = _j.dumps(vi_dict, ensure_ascii=False)
+
+    t166 = _t166_post_check_translation(conn, _res_src, vi_json,
+                                        policy=_t166_identity_lock_policy(conn))
+
+    rv = lock['rules_version']
+    tid, _replaced = _t165_write_cache(
+        conn, src_hash, 'dila_card', person_id,
+        _j.dumps(source_data, ensure_ascii=False)[:5000], vi_json, model_id, rv,
+        status='auto',
+        constitution_hash=lock.get('constitution_hash'),
+        selected_rule_codes=lock.get('codes'),
+        glossary_hash=lock.get('glossary_hash'),
+        identity_status=t166['identity_status'],
+        identity_issues=t166['identity_issues'],
+        identity_lock_hash=t166['identity_lock_hash'])
+    conn.commit()
+
+    try:
+        _save_suggested_rules(conn, suggested_raw, person_id, model_id, resolver=lock.get('resolver'))
+    except Exception:
+        pass
+
+    return {'status': 'pass', 'reason': None, 'detail': None,
+            'missing_fields': [], 'translation_id': tid}
+
+
+def _t50_auto_set_state(log=None, **kwargs):
+    with _T50AUTO_LOCK:
+        _T50AUTO_STATE.update(kwargs)
+        _T50AUTO_STATE['last_update_at'] = datetime.utcnow().isoformat()
+        if log:
+            logs = _T50AUTO_STATE.setdefault('last_log', [])
+            logs.append('[' + datetime.utcnow().strftime('%H:%M:%S') + '] ' + log)
+            del logs[:-20]
+
+
+def _t50_auto_increment(**kwargs):
+    with _T50AUTO_LOCK:
+        for k, v in kwargs.items():
+            _T50AUTO_STATE[k] = _T50AUTO_STATE.get(k, 0) + v
+        _T50AUTO_STATE['last_update_at'] = datetime.utcnow().isoformat()
+
+
+def _t50_auto_snapshot():
+    with _T50AUTO_LOCK:
+        return dict(_T50AUTO_STATE)
+
+
+def _t50_auto_worker_loop(stop_event):
+    """Chạy trong thread daemon riêng. 1 sqlite connection riêng cho cả đời worker
+    (đóng ở finally). KHÔNG raise ra ngoài — mọi lỗi/exception khi dịch 1 ID được bắt
+    và đẩy vào waitlist (status='fail', reason='exception'), worker vẫn tiếp tục.
+
+    Giai đoạn 1 (fresh): tuần tự theo id tăng dần, dùng _t50_auto_pick_next_id().
+    Giai đoạn 2 (waitlist): khi hết fresh, CHỤP 1 LƯỢT danh sách chờ hiện có (snapshot
+    Python list, không truy vấn lại DB mỗi bước) và chạy ĐÚNG 1 LƯỢT — mỗi ID trong
+    hàng chờ được thử lại ĐÚNG 1 lần rồi dừng (phase='completed'), KHÔNG lặp vô hạn
+    hâm lại các ID vẫn tiếp tục lỗi (tránh đốt quota Codex vô ích khi 1 ID hỏng vĩnh
+    viễn). ID vẫn fail sau lượt này tiếp tục nằm trong waitlist để admin xem/dịch lại
+    (xem GET .../waitlist) — không bị xoá."""
+    conn = get_db_connection()
+    waitlist_queue = None  # None = còn đang ở giai đoạn fresh; list = đang chạy giai đoạn waitlist
+    try:
+        _t50_auto_ensure_schema(conn)
+        cursor = _t50_auto_snapshot().get('cursor_id') or ''
+        while not stop_event.is_set():
+            if waitlist_queue is None:
+                pid, source = _t50_auto_pick_next_id(conn, cursor)
+                if pid is None:
+                    _t50_auto_set_state(phase='completed', current_id=None,
+                                        log='Hết ID để dịch (không có gì, kể cả hàng chờ)')
+                    break
+                if source != 'fresh':
+                    # Không còn fresh — chụp snapshot hàng chờ hiện có, chuyển sang
+                    # giai đoạn 2. KHÔNG dùng pid vừa trả về trực tiếp (chỉ là tín hiệu
+                    # "còn hàng chờ") để tránh lệch thứ tự với snapshot đầy đủ.
+                    waitlist_queue = [r['person_id'] for r in conn.execute(
+                        "SELECT person_id FROM t50_auto_translate_waitlist "
+                        "WHERE status='pending' ORDER BY id ASC").fetchall()]
+                    continue
+            else:
+                if not waitlist_queue:
+                    _t50_auto_set_state(phase='completed', current_id=None,
+                                        log='Đã chạy hết 1 lượt hàng chờ')
+                    break
+                pid = waitlist_queue.pop(0)
+                source = 'waitlist'
+
+            _t50_auto_set_state(phase='running', current_id=pid,
+                                log='Bắt đầu ' + pid + ' (' + source + ')')
+            try:
+                result = _t50_auto_translate_dila_card(conn, pid)
+            except Exception as e:
+                result = {'status': 'fail', 'reason': 'exception',
+                          'detail': f'{type(e).__name__}: {e}', 'missing_fields': []}
+
+            status = result.get('status')
+
+            if status == 'quota':
+                if source == 'waitlist':
+                    waitlist_queue.insert(0, pid)  # thử lại ĐÚNG id này trước, ở lượt kế
+                retry_ts = time.time() + _T50AUTO_QUOTA_SLEEP_SECONDS
+                _t50_auto_set_state(
+                    phase='waiting_quota', current_id=pid,
+                    retry_at=datetime.utcfromtimestamp(retry_ts).isoformat(),
+                    log='Hết quota tại ' + pid + ', thử lại lúc '
+                        + datetime.utcfromtimestamp(retry_ts).strftime('%H:%M'))
+                waited = 0.0
+                while waited < _T50AUTO_QUOTA_SLEEP_SECONDS and not stop_event.is_set():
+                    step = min(_T50AUTO_POLL_SECONDS, _T50AUTO_QUOTA_SLEEP_SECONDS - waited)
+                    stop_event.wait(step)
+                    waited += step
+                if stop_event.is_set():
+                    break
+                _t50_auto_set_state(phase='running', retry_at=None,
+                                    log='Hết thời gian chờ quota, tiếp tục từ ' + pid)
+                continue  # thử lại ĐÚNG id này — không advance cursor, không ghi waitlist
+
+            if source == 'fresh':
+                cursor = pid
+                _t50_auto_set_state(cursor_id=cursor)
+
+            if status == 'pass':
+                _t50_auto_resolve_waitlist(conn, pid)
+                _t50_auto_increment(pass_count=1)
+                _t50_auto_set_state(log='PASS ' + pid)
+            else:
+                _t50_auto_upsert_waitlist(conn, pid, result.get('reason'), result.get('detail'))
+                _t50_auto_increment(fail_count=1)
+                _t50_auto_set_state(
+                    log='FAIL ' + pid + ' (' + str(result.get('reason')) + ') -> hàng chờ')
+
+            if stop_event.wait(0.3):
+                break
+    finally:
+        with _T50AUTO_LOCK:
+            if _T50AUTO_STATE.get('phase') != 'completed':
+                _T50AUTO_STATE['phase'] = 'stopped'
+            _T50AUTO_STATE['current_id'] = None
+            _T50AUTO_STATE['thread_alive'] = False
+        conn.close()
+
+
+def _t50_auto_start_worker():
+    global _T50AUTO_THREAD, _T50AUTO_STOP_EVENT
+    with _T50AUTO_LOCK:
+        if _T50AUTO_STATE.get('phase') in ('running', 'waiting_quota'):
+            return False, 'Worker đang chạy'
+        stop_event = _t50auto_threading.Event()
+        _T50AUTO_STOP_EVENT = stop_event
+        _T50AUTO_STATE.update({
+            'phase': 'running', 'current_id': None, 'stop_requested': False,
+            'started_at': datetime.utcnow().isoformat(), 'retry_at': None,
+            'thread_alive': True,
+        })
+    t = _t50auto_threading.Thread(target=_t50_auto_worker_loop, args=(stop_event,), daemon=True)
+    _T50AUTO_THREAD = t
+    t.start()
+    return True, None
+
+
+def _t50_auto_stop_worker():
+    with _T50AUTO_LOCK:
+        if _T50AUTO_STATE.get('phase') not in ('running', 'waiting_quota'):
+            return False, 'Không có worker đang chạy'
+        _T50AUTO_STATE['stop_requested'] = True
+        stop_event = _T50AUTO_STOP_EVENT
+    if stop_event:
+        stop_event.set()
+    return True, None
+
+
+@app.route('/daoanh/api/admin/person_auto_translate', methods=['POST'])
+def api_admin_person_auto_translate():
+    """POST {action: 'start'|'stop'} — khởi động/dừng worker dịch tự động Person (nền,
+    thread daemon, tuần tự). Xem comment khối 'T-AUTO' phía trên cho hợp đồng đầy đủ."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    body = request.get_json(silent=True) or {}
+    action = (body.get('action') or '').strip().lower()
+    if action == 'start':
+        ok, err = _t50_auto_start_worker()
+        if not ok:
+            return jsonify({'ok': False, 'error': err}), 409
+        return jsonify({'ok': True, 'status': _t50_auto_snapshot()})
+    if action == 'stop':
+        ok, err = _t50_auto_stop_worker()
+        if not ok:
+            return jsonify({'ok': False, 'error': err}), 409
+        return jsonify({'ok': True, 'status': _t50_auto_snapshot()})
+    return jsonify({'ok': False, 'error': "action phải là 'start' hoặc 'stop'"}), 400
+
+
+@app.route('/daoanh/api/admin/person_auto_translate/status', methods=['GET'])
+def api_admin_person_auto_translate_status():
+    """GET — trạng thái worker + số liệu hàng chờ/còn lại (Zero-RAM: chỉ COUNT(*) có
+    điều kiện, không tải bảng people vào RAM)."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    snap = _t50_auto_snapshot()
+    waitlist_count = None
+    remaining_fresh = None
+    try:
+        conn = get_db_connection()
+        _t50_auto_ensure_schema(conn)
+        waitlist_count = conn.execute(
+            "SELECT COUNT(*) FROM t50_auto_translate_waitlist WHERE status='pending'"
+        ).fetchone()[0]
+        remaining_fresh = conn.execute(
+            "SELECT COUNT(*) FROM people p WHERE NOT EXISTS ("
+            "  SELECT 1 FROM translation_cache tc WHERE tc.entity_id=p.id AND tc.source_type='dila_card'"
+            ") AND NOT EXISTS ("
+            "  SELECT 1 FROM t50_auto_translate_waitlist w WHERE w.person_id=p.id)"
+        ).fetchone()[0]
+        conn.close()
+    except Exception:
+        pass
+    return jsonify({
+        'ok': True,
+        'phase': snap.get('phase', 'idle'),
+        'current_id': snap.get('current_id'),
+        'pass_count': snap.get('pass_count', 0),
+        'fail_count': snap.get('fail_count', 0),
+        'remaining_fresh': remaining_fresh,
+        'waitlist_pending': waitlist_count,
+        'started_at': snap.get('started_at'),
+        'retry_at': snap.get('retry_at'),
+        'last_update_at': snap.get('last_update_at'),
+        'log': snap.get('last_log', []),
+    })
+
+
+@app.route('/daoanh/api/admin/person_auto_translate/waitlist', methods=['GET'])
+def api_admin_person_auto_translate_waitlist():
+    """GET — xem hàng chờ (ID lỗi/thiếu trường, chưa ghi cache). ?status=pending|resolved|all
+    (mặc định pending). ?limit=200 mặc định, tối đa 1000."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    status = (request.args.get('status') or 'pending').strip().lower()
+    try:
+        limit = max(1, min(1000, int(request.args.get('limit', 200))))
+    except (TypeError, ValueError):
+        limit = 200
+    conn = get_db_connection()
+    try:
+        _t50_auto_ensure_schema(conn)
+        if status == 'all':
+            rows = conn.execute(
+                "SELECT * FROM t50_auto_translate_waitlist ORDER BY id DESC LIMIT ?",
+                (limit,)).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM t50_auto_translate_waitlist WHERE status=? ORDER BY id DESC LIMIT ?",
+                (status, limit)).fetchall()
+        return jsonify({'ok': True, 'items': [dict(r) for r in rows], 'count': len(rows)})
+    finally:
+        conn.close()
+
+
 def _t166_has_col(conn, table, col):
     """T166 guard pre-migration (mirror style_constitution._has_col): trả True khi
     cột identity_* đã migrate. CHẶN SQL bỏ sót cột khi DB chưa chạy migration."""

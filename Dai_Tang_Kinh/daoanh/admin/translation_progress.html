@@ -424,6 +424,24 @@
       <button class="btn" onclick="psLoadStats()">Làm mới thống kê</button>
     </div>
     <div class="err" id="ps-err"></div>
+
+    <!-- T-AUTO (2026-11-13): worker NỀN chạy trên server (thread daemon), tuần tự,
+         KHÔNG phụ thuộc trình duyệt — khác hẳn khối "Bắt đầu dịch" ở trên (vòng lặp
+         chạy TRONG trình duyệt, psProcessNext()). Chỉ ghi cache khi đạt đủ trường;
+         lỗi/thiếu trường vào hàng chờ (xem /daoanh/api/admin/person_auto_translate/waitlist).
+         Hết quota Codex tự chờ ~5 giờ rồi tiếp tục, không chết hẳn. -->
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);">
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">
+        Dịch tự động (nền, chạy trên server): tuần tự từng ID CHƯA từng dịch; chỉ ghi vào
+        bản dịch khi đạt đủ trường, lỗi/thiếu trường vào hàng chờ (không ghi đè/xoá dữ liệu
+        cũ). Hết quota Codex sẽ tự chờ rồi tiếp tục, không cần canh trình duyệt.
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button class="t50-btn-run" id="ps-auto-start-btn" onclick="psAutoTranslateStart()">▶ Dịch tự động</button>
+        <button class="t50-btn-stop" id="ps-auto-stop-btn" onclick="psAutoTranslateStop()" disabled>⏹ Dừng</button>
+        <span id="ps-auto-status" style="font-size:13px;color:var(--text);">—</span>
+      </div>
+    </div>
   </div>
 
   <div class="toolbar" style="margin-bottom:10px;">
@@ -1427,6 +1445,7 @@ let _psPollTimer = null;
 async function psInit() {
   await psLoadStats();
   await psLoadList();
+  psAutoTranslateFetchStatus();
 }
 
 async function psLoadStats() {
@@ -1811,6 +1830,96 @@ function psJobComplete() {
   logEl.scrollTop = logEl.scrollHeight;
   psLoadStats();
   psLoadList(false);
+}
+
+/* ══════════════════════════════════════════
+   T-AUTO (2026-11-13) — Dịch tự động Person (worker NỀN trên server).
+   Khác hẳn khối "Bắt đầu dịch" ở trên (psStartTranslation/psProcessNext):
+   đó là vòng lặp chạy TRONG trình duyệt (phụ thuộc tab mở); khối này chỉ
+   gửi lệnh start/stop rồi POLL trạng thái — worker chạy độc lập trên server
+   dù đóng tab/tải lại trang.
+   Nguồn: POST/GET /daoanh/api/admin/person_auto_translate(/status)
+══════════════════════════════════════════ */
+let _psAutoTimer = null;
+
+async function psAutoTranslateStart() {
+  const el = document.getElementById('ps-auto-status');
+  el.textContent = 'Đang gửi lệnh bắt đầu…';
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/person_auto_translate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
+      body: JSON.stringify({ action: 'start' })
+    });
+    const d = await r.json();
+    if (!d.ok) { el.textContent = 'Lỗi: ' + (d.error || 'không bắt đầu được'); return; }
+    psAutoTranslateStartPolling();
+  } catch (e) {
+    el.textContent = 'Lỗi: ' + e.message;
+  }
+}
+
+async function psAutoTranslateStop() {
+  const el = document.getElementById('ps-auto-status');
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/person_auto_translate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
+      body: JSON.stringify({ action: 'stop' })
+    });
+    const d = await r.json();
+    if (!d.ok) { el.textContent = 'Lỗi: ' + (d.error || 'không dừng được'); return; }
+    el.textContent = 'Đã gửi lệnh dừng — sẽ dừng sau khi xong ID hiện tại…';
+    psAutoTranslateFetchStatus();
+  } catch (e) {
+    el.textContent = 'Lỗi: ' + e.message;
+  }
+}
+
+function psAutoTranslateRenderStatus(d) {
+  const el = document.getElementById('ps-auto-status');
+  const PHASE_LABEL = {
+    idle: 'Chưa chạy', running: 'Đang chạy', waiting_quota: 'Đang chờ quota',
+    stopped: 'Đã dừng', completed: 'Đã dịch hết (chỉ còn hàng chờ lỗi, nếu có)',
+  };
+  let txt = PHASE_LABEL[d.phase] || d.phase;
+  if (d.current_id) txt += ' · ID hiện tại: ' + d.current_id;
+  txt += ' · Đạt: ' + (d.pass_count || 0) + ' · Lỗi (vào hàng chờ): ' + (d.fail_count || 0);
+  if (d.remaining_fresh != null) txt += ' · Còn lại (chưa dịch lần nào): ' + fmt(d.remaining_fresh);
+  if (d.waitlist_pending != null) txt += ' · Hàng chờ: ' + fmt(d.waitlist_pending);
+  if (d.phase === 'waiting_quota' && d.retry_at) {
+    try {
+      const t = new Date(d.retry_at + 'Z');
+      txt += ' · Thử lại lúc ' + t.toLocaleTimeString('vi-VN');
+    } catch (e) { /* bỏ qua lỗi format giờ */ }
+  }
+  el.textContent = txt;
+  const startBtn = document.getElementById('ps-auto-start-btn');
+  const stopBtn = document.getElementById('ps-auto-stop-btn');
+  const isActive = d.phase === 'running' || d.phase === 'waiting_quota';
+  if (startBtn) startBtn.disabled = isActive;
+  if (stopBtn) stopBtn.disabled = !isActive;
+}
+
+async function psAutoTranslateFetchStatus() {
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/person_auto_translate/status',
+      { headers: { 'X-Session-Token': token() } });
+    const d = await r.json();
+    if (!d.ok) return;
+    psAutoTranslateRenderStatus(d);
+    if (d.phase === 'running' || d.phase === 'waiting_quota') {
+      psAutoTranslateStartPolling();
+    } else if (_psAutoTimer) {
+      clearInterval(_psAutoTimer);
+      _psAutoTimer = null;
+    }
+  } catch (e) { /* lỗi mạng tạm thời — giữ nguyên trạng thái đang hiển thị */ }
+}
+
+function psAutoTranslateStartPolling() {
+  if (_psAutoTimer) return;
+  _psAutoTimer = setInterval(psAutoTranslateFetchStatus, 5000);
 }
 
 /* ══════════════════════════════════════════
