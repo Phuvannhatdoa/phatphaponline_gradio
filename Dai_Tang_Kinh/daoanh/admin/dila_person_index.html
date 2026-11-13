@@ -206,10 +206,39 @@ async function search(resetPage = true) {
 }
 
 function statusBadge(r) {
+  // BUG verify 2026-11-13 (Admin báo A000005): trước đây gate DUY NHẤT vào
+  // `r.bio_vi_saved` (cột people.bio_vi) — chỉ 1 trong ~10 trường Hán của
+  // DILA card — nên ID đã dịch đủ qua translation_cache source_type=
+  // 'dila_card' (vd A000005: translation_id 1899, missing_fields=[]) vẫn bị
+  // báo "Chưa dịch". Cùng nguyên nhân/cùng fix đã áp dụng cho
+  // translation_progress.html (BUG-052): dùng `dila_card_done`/
+  // `dila_card_cached`/`dila_card_missing` — tính THẬT ở backend
+  // (app.py api_dila_persons_search → _t148_dila_missing_fields, so khớp
+  // đúng field Hán ↔ field Việt theo schema /dila_translate), không suy từ
+  // label UI hay chỉ bio_vi. Giữ `bio_vi_saved`/`draft_status` cũ làm fallback
+  // hiển thị cho dòng chưa từng dịch dila_card (tương thích ngược).
+  if (r.dila_card_done) return '<span class="status-badge status-saved">✓ Đã dịch đầy đủ</span>';
+  if (r.dila_card_cached) {
+    const missing = r.dila_card_missing || [];
+    return '<span class="status-badge status-draft" title="Thiếu: ' + missing.join(', ') + '">⚠ Thiếu ' + missing.length + ' trường</span>';
+  }
   if (r.bio_vi_saved) return '<span class="status-badge status-saved">✓ Đã lưu</span>';
   if (r.draft_status) return '<span class="status-badge status-draft">✎ Nháp AI (' + (r.draft_status === 'reported' ? 'có báo lỗi' : r.draft_status) + ')</span>';
   if (!r.has_bio_zh) return '<span class="status-badge status-none">— Không có Hán văn</span>';
   return '<span class="status-badge status-none">Chưa dịch</span>';
+}
+
+function dynastyCell(r) {
+  // Bug: cột "Triều đại" hiển thị thẳng r.dynasty (Hán gốc) — không qua bảng
+  // dịch Việt nào. Nay API đã tra qua dila_catalog_works (dynasty_zh ->
+  // dynasty_vi) và trả r.dynasty_vi + r.dynasty_matched (cùng nguồn/cùng
+  // cách T50-person đã áp dụng cho translation_progress.html). Khớp đủ ->
+  // hiện tên Việt; không khớp (hoặc rỗng) -> GIỮ Hán gốc kèm ⚠, KHÔNG tự
+  // phiên âm.
+  const raw = r.dynasty || '';
+  if (!raw) return { text: '', title: '' };
+  if (r.dynasty_matched) return { text: r.dynasty_vi || '', title: raw };
+  return { text: '⚠ ' + raw, title: 'Chưa có trong bảng dịch triều đại (dila_catalog_works) — hiển thị Hán gốc' };
 }
 
 function hvCell(r) {
@@ -236,12 +265,13 @@ function renderTable(items) {
     const nameVi = r.name_vi ? `<span class="name-vi">${r.name_vi}</span>` : '<span style="color:var(--da-muted);font-size:11px">—</span>';
     const sect = r.sect ? `<span class="cat-badge">${r.sect}</span>` : '';
     const yrs = (r.birth_year || r.death_year) ? `${r.birth_year || '?'}–${r.death_year || '?'}` : '';
+    const dyn = dynastyCell(r);
     return `<tr>
       <td class="id-cell"><a href="/daoanh/admin/person.html?id=${encodeURIComponent(r.id)}" style="color:var(--da-cyan)">${r.id}</a></td>
       <td>${r.name_zh || ''}</td>
       <td>${nameVi}</td>
       <td>${sect}</td>
-      <td class="dist-cell" title="${r.dynasty || ''}">${r.dynasty || ''}</td>
+      <td class="dist-cell" title="${dyn.title}">${dyn.text}</td>
       <td style="font-size:10px;color:var(--da-muted)">${yrs}</td>
       <td style="text-align:center">${hvCell(r)}</td>
       <td>${statusBadge(r)}</td>
