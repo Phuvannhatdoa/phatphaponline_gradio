@@ -717,6 +717,10 @@
                 <button id="lineage-fit" title="Vừa khung" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:4px 9px;cursor:pointer">⤢ Fit</button>
                 <button id="lineage-center" title="Canh giữa tăng nhân đang chọn" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:4px 9px;cursor:pointer">◎ Tâm</button>
                 <button id="lineage-fullscreen" title="Toàn màn hình" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:4px 9px;cursor:pointer">⛶</button>
+                <!-- T523-lineage22-layout2 (2026-11-12): nút hiện/ẩn khối "Cách đọc cây truyền thừa"
+                     nổi trên canvas — mặc định ẨN (xem #lineage-edge-legend-float display:none
+                     ở dưới) để đỡ che cây; Admin bấm nút này khi cần xem lại chú giải màu. -->
+                <button id="lineage-legend-toggle-btn" title="Hiện/ẩn chú giải Cách đọc cây truyền thừa" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:4px 9px;cursor:pointer">❓ Chú giải</button>
                 <span style="flex:1"></span>
                 <button id="lineage-toggle-right" title="Ẩn/hiện panel chi tiết bên phải" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:4px 9px;cursor:pointer">Chi tiết ▶</button>
               </div>
@@ -735,7 +739,7 @@
                 <!-- T410 (2026-10-19): chú thích nổi trên giao diện cây (thu gọn/mở được, không che nút).
                      ĐẶT NGOÀI #lineage-canvas vì code cũ gán canvas.innerHTML = '' ở mỗi lần render
                      (xem 6326/6340/6794/7887/8417/8426) — đặt bên trong sẽ bị xoá mất. -->
-                <div id="lineage-edge-legend-float" style="position:absolute;left:10px;bottom:10px;z-index:8;max-width:290px;background:var(--da-card,#0b1220ee);border:1px solid var(--da-border);border-radius:8px;padding:6px 8px;font-size:11px;box-shadow:0 4px 14px rgba(0,0,0,.35)">
+                <div id="lineage-edge-legend-float" style="display:none;position:absolute;left:10px;bottom:10px;z-index:8;max-width:290px;background:var(--da-card,#0b1220ee);border:1px solid var(--da-border);border-radius:8px;padding:6px 8px;font-size:11px;box-shadow:0 4px 14px rgba(0,0,0,.35)">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
                     <span style="font-weight:700;color:var(--da-muted);text-transform:uppercase;letter-spacing:.05em;font-size:10.5px">Cách đọc cây truyền thừa</span>
                     <button id="lineage-edge-legend-toggle" style="background:none;border:1px solid var(--da-border);border-radius:4px;color:var(--da-text);font-size:10px;padding:1px 6px;cursor:pointer">–</button>
@@ -6761,6 +6765,24 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             });
             _t410RenderEdgeLegend(null);
         })();
+        // T523-lineage22-layout2 (2026-11-12): nút "❓ Chú giải" trên toolbar — hiện/ẩn TOÀN BỘ
+        // khối #lineage-edge-legend-float (mặc định ẩn, xem style inline display:none ở HTML).
+        // window._lineageLegendVisible ghi nhớ ý muốn của user qua các lần đổi node/mode, vì
+        // _lineage22DeactivateVisual (rời chế độ tổng quan 22 dòng) cũng đọc/ghi display của
+        // cùng 1 phần tử — phải đồng bộ qua biến này, không hard-code lại '' (sẽ làm nó tự
+        // hiện lại mỗi khi chọn người, trái với yêu cầu "mặc định không hiện").
+        window._lineageLegendVisible = false;
+        (function () {
+            const btn = document.getElementById('lineage-legend-toggle-btn');
+            const box = document.getElementById('lineage-edge-legend-float');
+            if (!btn || !box) return;
+            btn.addEventListener('click', function () {
+                window._lineageLegendVisible = !window._lineageLegendVisible;
+                box.style.display = window._lineageLegendVisible ? '' : 'none';
+                btn.style.background = window._lineageLegendVisible ? 'var(--da-gold,#ad7c1c)' : 'var(--da-card)';
+                btn.style.color = window._lineageLegendVisible ? '#1a1a28' : 'var(--da-muted)';
+            });
+        })();
         // T411/BUG-036 (2026-10-19): đã xóa hàm _t381PersonYForkBadges(pid) — khối text liệt kê
         // "Nguồn truyền thừa (Y-fork)" từng cạnh thầy/trò theo yêu cầu Admin (quá kỹ thuật/rối).
         // Thông tin nguồn vẫn hiển thị qua màu nét trên cây (_t127EdgeStyle, T410) + legend panel trái.
@@ -8116,7 +8138,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                         if (hidden.length > 0) {
                             const ovId = '__ov__' + pid;
                             visNodes.push({
-                                id: ovId, label: '+' + hidden.length + '\nđệ tử khác',
+                                id: ovId, label: 'Các đệ tử khác\n(+' + hidden.length + ')',
                                 level: depth + 1,
                                 title: 'Nhấn để xem thêm ' + hidden.length + ' đệ tử',
                                 color: { background: TREE_PALETTE.overflow.bg, border: TREE_PALETTE.overflow.border, highlight: { background: '#2d4a2d', border: '#6a9a6a' } },
@@ -8215,18 +8237,36 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 // BUG-047: cùng lý do trên — ax() cũng đệ quy qua vk[] nên cần guard chống
                 // viếng lại node đang xử lý (cycle an toàn, không đổi kết quả cây hợp lệ).
                 var _axVisiting = new Set();
+                // BUG-031 / Admin 2026-11-12: trước đây dùng interl() xen 2 bên center theo
+                // subtreeWidth — khi "đệ tử khác" mang nhiều đời/hậu duệ, nhánh đó lại bị đặt
+                // LẪN vào Center (sai quy tắc Admin: chỉ 1 nhánh chính thật — nhiều hậu duệ
+                // nhất — được quyền ở Center; mọi đệ tử còn lại luôn dồn hẳn sang bên PHẢI,
+                // không interleave 2 bên). Không đổi dữ liệu/kidsOf — chỉ đổi thuật toán x.
                 function ax(p,cx){
                     if(_axVisiting.has(p))return; // cycle guard
                     _axVisiting.add(p);
                     var ks=(vk[p]||[]).slice().sort(function(a,b){return(descCounts[b.id]||0)-(descCounts[a.id]||0);});
                     if(!ks.length){_axVisiting.delete(p);return;}
-                    var ord=interl(ks),tw=ord.reduce(function(s,k){return s+w(k.id);},0),x=cx-(tw/2)*sp;
-                    ord.forEach(function(k){var kw=w(k.id),kx=x+(kw/2)*sp;xPos[k.id]=kx;x+=kw*sp;ax(k.id,kx);});
+                    var main=ks[0], rest=ks.slice(1);
+                    xPos[main.id]=cx; // nhánh chính (nhiều hậu duệ nhất) — thẳng cột, giữ Center
+                    ax(main.id,cx);
+                    var mainW=w(main.id), x=cx+(mainW/2)*sp; // mép phải nhánh chính
+                    rest.forEach(function(k){ // "các đệ tử khác" — dồn hết sang phải, tuần tự
+                        var kw=w(k.id),kx=x+(kw/2)*sp;xPos[k.id]=kx;x+=kw*sp;ax(k.id,kx);
+                    });
                     _axVisiting.delete(p);
                 }
                 ax(center,0);
-                // overflow node (__ov__<parentId>) theo x của parent
-                nodes.forEach(function(n){if(typeof n.id==='string'&&n.id.startsWith('__ov__')){var p=n.id.slice(6);if(xPos[p]!==undefined)xPos[n.id]=xPos[p];}});
+                // overflow node (__ov__<parentId>) — đặt bên PHẢI của mọi đệ tử hiển thị khác
+                // của cha, KHÔNG center theo cha (cùng quy tắc BUG-031 ở trên).
+                var _ovParents={};
+                nodes.forEach(function(n){if(typeof n.id==='string'&&n.id.startsWith('__ov__'))_ovParents[n.id.slice(6)]=n.id;});
+                Object.keys(_ovParents).forEach(function(p){
+                    var ovId=_ovParents[p], kidsVisible=(vk[p]||[]).map(function(k){return k.id;}), maxX=null;
+                    kidsVisible.forEach(function(kid){if(xPos[kid]!==undefined&&(maxX===null||xPos[kid]>maxX))maxX=xPos[kid];});
+                    if(maxX===null)maxX=(xPos[p]!==undefined?xPos[p]:0);
+                    xPos[ovId]=maxX+sp;
+                });
                 // trả về map id→x để _renderHierarchyTree áp sau khi vis.js hierarchical layout xong
                 return xPos;
             }
@@ -8839,7 +8879,9 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             const cv = document.getElementById('lineage-canvas');
             if (cv) cv.style.background = '#0a1422';
             const floatLegend22 = document.getElementById('lineage-edge-legend-float');
-            if (floatLegend22) floatLegend22.style.display = '';
+            // T523-lineage22-layout2 (2026-11-12): không hard-code '' nữa — chỉ hiện lại nếu
+            // user đã bấm nút "❓ Chú giải" để mở (mặc định ẩn khi chọn người/rời tổng quan).
+            if (floatLegend22) floatLegend22.style.display = window._lineageLegendVisible ? '' : 'none';
         }
         async function _renderLineage22Overview() {
             const ph = document.getElementById('lineage-placeholder');
