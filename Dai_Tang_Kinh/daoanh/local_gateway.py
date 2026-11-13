@@ -52,12 +52,20 @@ def proxy(port: int):
             data=request.get_data(),
             cookies=request.cookies,
             allow_redirects=False,
-            timeout=60,
+            # Dịch Codex thật mất 50–260s (dila_translate timeout 300s ở app.py) — 60s cũ cắt giữa chừng.
+            timeout=320,
         )
     except requests.exceptions.ConnectionError:
         return Response(
             f'{{"error":"backend on port {port} is not running"}}',
             status=502,
+            mimetype="application/json",
+        )
+    except requests.exceptions.Timeout:
+        # Luôn trả JSON (không để lộ trang HTML lỗi của Flask) để frontend parse được.
+        return Response(
+            f'{{"ok":false,"error":"backend on port {port} timeout"}}',
+            status=504,
             mimetype="application/json",
         )
     excluded = {"content-encoding", "transfer-encoding", "connection", "content-length"}
