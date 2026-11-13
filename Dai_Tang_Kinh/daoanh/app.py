@@ -9531,6 +9531,64 @@ def api_dila_stats():
         return jsonify({"ok": False, "error": str(e)}), 500
 
 
+# ── Dynasty Hán→Việt crosswalk cho tab "Dịch ID Person" (bug: cột "Triều đại"
+# hiển thị thẳng people.dynasty — chuỗi Hán gốc — không qua bảng dịch Việt nào).
+# Nguồn: dila_catalog_works.dynasty_zh/dynasty_vi — bảng Admin đã chốt (Cloud
+# session dịch, vi_source='cloud_session') khi import DILA authority_catalog
+# (T453). KHÔNG dùng để suy ra bản dịch mới — chỉ tra cứu cặp đã có sẵn.
+# people.dynasty có thể là 1 token ('唐') hoặc nhiều token nối bằng \n/、/,/ (vd
+# '元\n    明') — mỗi token phải khớp trong bảng mới coi là "đã dịch"; nếu có
+# token lạ (ví dụ tên quốc gia như 日本/印度, hoặc triều đại DILA catalog không
+# có như 漢/金/秦) thì KHÔNG tự phiên âm — trả về matched=False để UI giữ
+# nguyên Hán gốc kèm cảnh báo.
+_T453_DYNASTY_VI_MAP = {}
+_T453_DYNASTY_VI_LOADED = False
+
+
+def _t453_load_dynasty_vi_map():
+    global _T453_DYNASTY_VI_MAP, _T453_DYNASTY_VI_LOADED
+    try:
+        conn = get_db_connection()
+        rows = conn.execute(
+            "SELECT DISTINCT dynasty_zh, dynasty_vi FROM dila_catalog_works "
+            "WHERE dynasty_zh IS NOT NULL AND dynasty_zh != '' "
+            "AND dynasty_vi IS NOT NULL AND dynasty_vi != ''"
+        ).fetchall()
+        conn.close()
+        _T453_DYNASTY_VI_MAP = {r[0]: r[1] for r in rows}
+    except Exception as e:
+        app.logger.error(f"_t453_load_dynasty_vi_map error: {e}")
+        _T453_DYNASTY_VI_MAP = {}
+    finally:
+        _T453_DYNASTY_VI_LOADED = True
+
+
+_T453_DYNASTY_SPLIT_RE = re.compile(r'[\n\r、,，/]+')
+
+
+def _t453_translate_dynasty(raw_zh):
+    """Tra bảng dila_catalog_works cho 1 giá trị people.dynasty (có thể ghép
+    nhiều token). Trả về (dynasty_vi_or_None, matched_bool).
+    matched=False khi raw_zh rỗng, hoặc có ít nhất 1 token không có trong bảng
+    — lúc đó caller phải hiển thị Hán gốc, không tự phiên âm/suy diễn.
+    """
+    if not _T453_DYNASTY_VI_LOADED:
+        _t453_load_dynasty_vi_map()
+    raw = (raw_zh or '').strip()
+    if not raw:
+        return None, False
+    tokens = [t.strip() for t in _T453_DYNASTY_SPLIT_RE.split(raw) if t.strip()]
+    if not tokens:
+        return None, False
+    vi_tokens = []
+    for t in tokens:
+        vi = _T453_DYNASTY_VI_MAP.get(t)
+        if not vi:
+            return None, False
+        vi_tokens.append(vi)
+    return ' / '.join(vi_tokens), True
+
+
 # ── DILA Person Index API (mirror T10 DILA Place Index, additive 0 ALTER) ─────
 # Reuses `people` (DILA person authority) + `translation_cache` (T73/T123 draft
 # AI translation status, source_type='person_bio', entity_id=people.id) để
@@ -9688,6 +9746,14 @@ def api_dila_persons_search():
             it['dila_card_cached'] = bool(raw_vi)
             it['dila_card_missing'] = missing_i
             it['dila_card_done'] = (len(missing_i) == 0)
+            # Bug: cột "Triều đại" (tab Dịch ID Person) hiển thị thẳng
+            # people.dynasty (Hán gốc) — nay tra qua dila_catalog_works
+            # (xem _t453_translate_dynasty). dynasty_vi=None khi không khớp
+            # đủ token -> UI phải giữ nguyên Hán gốc (it['dynasty']) kèm cảnh
+            # báo, KHÔNG tự phiên âm.
+            dyn_vi_i, dyn_matched_i = _t453_translate_dynasty(it.get('dynasty'))
+            it['dynasty_vi'] = dyn_vi_i
+            it['dynasty_matched'] = dyn_matched_i
         # T186: bổ sung danh tăng VN từ ttl_persons khi có query q
         if q and fmt != 'csv':
             try:
@@ -9701,6 +9767,7 @@ def api_dila_persons_search():
                     items.append({
                         "id": tr['id'], "name_zh": tr['name_zh'] or '', "name_vi": tr['name_vi'],
                         "name_en": None, "sect": None, "dynasty": None,
+                        "dynasty_vi": None, "dynasty_matched": False,
                         "birth_year": None, "death_year": None,
                         "has_bio_zh": False, "bio_vi_saved": False, "draft_status": None,
                         "source_type": "ttl_local",

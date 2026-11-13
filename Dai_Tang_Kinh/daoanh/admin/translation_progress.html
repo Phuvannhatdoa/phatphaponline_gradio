@@ -1523,7 +1523,15 @@ function psRenderRows(items) {
     }
     const nameVi = it.name_vi ? '<span style="color:var(--ok)">' + esc(it.name_vi) + '</span>' : '<span style="color:var(--muted)">—</span>';
     const sect = it.sect ? '<span class="badge">' + esc(it.sect) + '</span>' : '<span style="color:var(--muted)">—</span>';
-    const dynasty = it.dynasty ? '<span style="color:var(--muted)">' + esc(it.dynasty) + '</span>' : '<span style="color:var(--muted)">—</span>';
+    // Bug fix: trước đây hiển thị thẳng it.dynasty (Hán gốc, vd '唐') —
+    // không qua bảng dịch Việt nào. Nay API đã tra qua dila_catalog_works
+    // (dynasty_zh -> dynasty_vi, bảng Admin đã chốt) và trả it.dynasty_vi +
+    // it.dynasty_matched. Khớp đủ -> hiện tên Việt; không khớp (hoặc bảng
+    // chưa có triều đại đó) -> GIỮ Hán gốc kèm ⚠ cảnh báo, không tự phiên âm.
+    const dynasty = !it.dynasty ? '<span style="color:var(--muted)">—</span>'
+      : it.dynasty_matched
+        ? '<span style="color:var(--muted)">' + esc(it.dynasty_vi) + '</span>'
+        : '<span style="color:var(--muted)" title="Chưa có trong bảng dịch triều đại (dila_catalog_works) — hiển thị Hán gốc">⚠ ' + esc(it.dynasty) + '</span>';
     return '<tr>' +
       '<td class="mono"><a href="/daoanh/admin/person.html?id=' + esc(it.id) + '" target="_blank" style="color:var(--gold)">' + esc(it.id) + '</a></td>' +
       '<td class="han">' + esc(it.name_zh || '') + '</td>' +
