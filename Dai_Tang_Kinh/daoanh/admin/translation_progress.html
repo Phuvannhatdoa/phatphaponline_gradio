@@ -405,6 +405,27 @@
 
   <div class="bar"><div id="ps-bar" style="width:0%"></div></div>
 
+  <div class="t50-section" style="margin-top:16px;">
+    <div class="t50-sec-title">Điều khiển chạy dịch</div>
+    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+      <label style="font-size:13px;color:var(--text)">Giới hạn số ID:
+        <input type="number" id="ps-limit" value="20" min="1" max="500"
+          style="width:70px;margin-left:6px;padding:5px 8px;border-radius:5px;border:1px solid var(--line);background:#0f172a;color:var(--text)">
+      </label>
+      <label style="font-size:13px;color:var(--text)">
+        <input type="checkbox" id="ps-skip-done" checked> Bỏ qua ID đã dịch đầy đủ (dila_card_done)
+      </label>
+      <label style="font-size:13px;color:var(--text)">
+        <input type="checkbox" id="ps-only-zh" checked> Chỉ dịch có bio_zh
+      </label>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button class="t50-btn-run" onclick="psStartTranslation()">▶ Bắt đầu dịch</button>
+      <button class="btn" onclick="psLoadStats()">Làm mới thống kê</button>
+    </div>
+    <div class="err" id="ps-err"></div>
+  </div>
+
   <div class="toolbar" style="margin-bottom:10px;">
     <button class="btn active" data-psf="all" onclick="psSetFilter(this)">Tất cả</button>
     <button class="btn" data-psf="pending" onclick="psSetFilter(this)">Chờ dịch</button>
@@ -453,27 +474,6 @@
       <button class="t50-btn-stop" style="background:#1e3a5f;border-color:#3b82f6;color:#93c5fd" onclick="psResumeJob()" id="ps-resume-btn" disabled>Tiếp tục</button>
       <button class="t50-btn-stop" style="background:#1e1b4b;border-color:#6366f1;color:#a5b4fc" onclick="psStopJob()">Dừng hẳn</button>
     </div>
-  </div>
-
-  <div class="t50-section" style="margin-top:16px;">
-    <div class="t50-sec-title">Điều khiển chạy dịch</div>
-    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
-      <label style="font-size:13px;color:var(--text)">Giới hạn số ID:
-        <input type="number" id="ps-limit" value="20" min="1" max="500"
-          style="width:70px;margin-left:6px;padding:5px 8px;border-radius:5px;border:1px solid var(--line);background:#0f172a;color:var(--text)">
-      </label>
-      <label style="font-size:13px;color:var(--text)">
-        <input type="checkbox" id="ps-skip-done" checked> Bỏ qua ID đã dịch đầy đủ (dila_card_done)
-      </label>
-      <label style="font-size:13px;color:var(--text)">
-        <input type="checkbox" id="ps-only-zh" checked> Chỉ dịch có bio_zh
-      </label>
-    </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <button class="t50-btn-run" onclick="psStartTranslation()">▶ Bắt đầu dịch</button>
-      <button class="btn" onclick="psLoadStats()">Làm mới thống kê</button>
-    </div>
-    <div class="err" id="ps-err"></div>
   </div>
 </div><!-- /tab-person -->
 
