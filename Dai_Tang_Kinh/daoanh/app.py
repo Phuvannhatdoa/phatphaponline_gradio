@@ -22401,7 +22401,7 @@ def api_person_dila_translate(person_id):
 
         force_retranslate = (request.method == 'POST' and
                              (request.args.get('force') == '1'
-                              or (request.is_json and (request.get_json() or {}).get('force'))))
+                              or (request.is_json and (request.get_json(silent=True) or {}).get('force'))))
 
         existing = _t165_lookup_cache(conn, src_hash, lock.get('constitution_hash'),
                                       lock['rules_version'], 'dila_card')
