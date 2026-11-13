@@ -139,4 +139,6 @@ nhiều token bằng `\n`/`、`/`,`/`/`):
 - Report cũ `docs/PERSON_DYNASTY_COLUMN_VERIFY_REPORT.md` trong cùng worktree được giữ
   nguyên (không xoá) — là bug-verify khác phạm vi, đã dẫn đúng tới feature này ở mục 7
   của nó.
-- Chưa commit trong worktree (chờ xác nhận Admin trước khi commit/ `wt_integrate.py`).
+- Đã commit trong worktree `wt/person-dynasty-col-verify`: commit `a68aed4a`
+  (parent `0d1a2552`). Chưa merge/tích hợp vào cây chính — chờ Admin duyệt rồi
+  mới chạy `scripts/wt_integrate.py`.
