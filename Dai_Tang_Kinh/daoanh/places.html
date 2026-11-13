@@ -198,6 +198,22 @@
 .qa-text .qa-question{--qa-accent:var(--accent-question)}
 .qa-text .qa-answer{--qa-accent:var(--accent-answer)}
 @media(max-width:639px){.qa-text{font-size:15px;max-width:100%;margin:16px auto;padding:0 4px}.qa-text .qa-turn{padding-left:.7rem}}
+/* T_LINEAGE_LIGHT_BG (2026-11-13, sửa lại cùng ngày): bản trước ở đây ĐỊNH NGHĨA
+   LẠI CỨNG các biến --pp-dark-bg/--da-*/--edge-* trên #lineage-main-panel và
+   #lineage-content, LUÔN sáng bất kể nút Toggle theme (ref #themeBtn, xem
+   script "Theme toggle (sáng/tối)" cuối file) đang ở trạng thái nào — vì
+   selector ID có specificity cao hơn :root[data-theme], nên khi bấm lại nút
+   về tối, tab Truyền Thừa vẫn kẹt sáng. Admin xác nhận yêu cầu THẬT là:
+   chọn sáng → Truyền Thừa sáng; chọn tối → Truyền Thừa vẫn tối (không phải
+   luôn-sáng cố định). Đã xoá bỏ block ép cứng này vì KHÔNG CẦN THIẾT —
+   --pp-dark-bg (dòng 23-26) và --da-bg/--da-* (styles/daoanh-design.css,
+   :root mặc định + :root:not([data-theme="light"]) + :root[data-theme="dark"])
+   đã tự đổi đúng theo [data-theme] trên <html> rồi; đã xác minh trực tiếp
+   bằng JS trên trình duyệt (getComputedStyle) — panel/sidebar/header/inspector
+   của Truyền Thừa đều chuyển sáng đúng khi bật light. Phần CÒN THIẾU duy nhất
+   là #lineage-canvas hard-code nền #0a1422 (không đọc biến nào) — xem fix
+   var(--da-bg,#0a1422) ở phần tử #lineage-canvas bên dưới và trong JS resetLineageView
+   (tìm "cv.style.background"). */
 </style></head>
 <body class="overflow-hidden" style="display:flex;flex-direction:column;height:100vh">
     <nav data-nav style="height:70px;background:#020617;border-bottom:1px solid rgba(255,255,255,0.05);display:flex;align-items:center;justify-content:space-between;padding:0 32px;z-index:1001;position:relative;flex-shrink:0">
@@ -592,7 +608,7 @@
                   </div>
                 </div>
                 <div style="margin-top:6px;font-size:10.5px;color:var(--da-muted)">Trục tổ sư chính chỉ vẽ <b>dày nét hơn</b> — không dùng màu riêng.</div>
-                <div id="lineage-edge-warning" style="margin-top:7px;font-size:11px;color:#fbbf24"></div>
+                <div id="lineage-edge-warning" style="margin-top:7px;font-size:11px;color:var(--da-amber,#fbbf24)"></div>
               </div>
               <div id="lineage-quicklist" style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:10px"></div>
               <!-- T410: đã gỡ legend cũ (màu theo số nguồn) — thay bằng "Cách đọc cây truyền thừa" -->
@@ -730,12 +746,12 @@
               <!-- Breadcrumb + summary header (T140) -->
               <div id="lineage-header" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 14px;border-bottom:1px solid var(--da-border);flex-shrink:0;font-size:11px;background:rgba(173,124,28,.06);color:var(--da-text);min-height:28px;box-sizing:border-box"></div>
               <!-- Alias-resolve banner: shown when user searched by appellation ≠ canonical name -->
-              <div id="aliasResolveLineageBanner" hidden style="padding:6px 14px;background:#f59e0b18;border-bottom:1px solid #f59e0b40;font-size:11px;color:#f59e0b;line-height:1.5;flex-shrink:0"></div>
+              <div id="aliasResolveLineageBanner" hidden style="padding:6px 14px;background:#f59e0b18;border-bottom:1px solid #f59e0b40;font-size:11px;color:var(--da-amber,#f59e0b);line-height:1.5;flex-shrink:0"></div>
               <!-- From-place context banner: shown when lineage opened from entity tab persons list -->
-              <div id="lineageFromPlaceBanner" hidden style="padding:5px 14px;background:#3a9e6e18;border-bottom:1px solid #3a9e6e40;font-size:10px;color:#5dbf88;line-height:1.5;flex-shrink:0"></div>
+              <div id="lineageFromPlaceBanner" hidden style="padding:5px 14px;background:#3a9e6e18;border-bottom:1px solid #3a9e6e40;font-size:10px;color:var(--da-green,#5dbf88);line-height:1.5;flex-shrink:0"></div>
               <!-- Canvas + Inspector row. T410: wrapper này là containing block cho chú thích nổi -->
               <div style="flex:1;display:flex;min-height:0;position:relative">
-                <div id="lineage-canvas" style="flex:1;min-width:0;background:#0a1422;position:relative;overflow:hidden"></div>
+                <div id="lineage-canvas" style="flex:1;min-width:0;background:var(--da-bg,#0a1422);position:relative;overflow:hidden"></div>
                 <!-- T410 (2026-10-19): chú thích nổi trên giao diện cây (thu gọn/mở được, không che nút).
                      ĐẶT NGOÀI #lineage-canvas vì code cũ gán canvas.innerHTML = '' ở mỗi lần render
                      (xem 6326/6340/6794/7887/8417/8426) — đặt bên trong sẽ bị xoá mất. -->
@@ -6261,6 +6277,48 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             }
         }
 
+        // BUG (2026-11-13, Admin "Hi Vận không có dấu +"): node còn đệ tử đời sau (API
+        // lineage-tree đã trả has_more_down=true, app.py :7481 / :7360-7361) nhưng ở
+        // biên độ sâu depth===down của BFS nên cạnh đệ tử thật CHƯA nằm trong st.edges —
+        // _ftHasKids trước đây chỉ đọc kidsOf (dựng từ st.edges) nên không hiện "+" (VD
+        // Hi Vận A000490, 12 đệ tử DILA thật trong v_tree_dila, đã kiểm trực tiếp DB/API).
+        // Hàm này tải ĐÚNG 1 đời con của nodeId (up=0&down=1, giữ nguyên tree source đang
+        // chọn — dila/marcus/ttl/overlay/consensus), merge vào st.nodes/st.edges (dedup
+        // theo from/to/direction, cùng cách _lineageFetchOneMoreAncestor làm cho chiều
+        // lên) — không centerLineageOn, không mất cây đang dựng. Caller (onNodeClick)
+        // tự expanded.add(nodeId) + rerender().
+        async function _lineageFetchOneMoreGenDown(nodeId) {
+            const st = _lineageState;
+            if (!st || st._genFetching) return false;
+            st._genFetching = true;
+            try {
+                let treeParams = 'up=0&down=1&include_single=1';
+                if (typeof window._currentTreeSource !== 'undefined' && window._currentTreeSource !== 'consensus') {
+                    if (window._currentTreeSource === 'overlay') treeParams += '&overlay=1';
+                    else treeParams += '&trees=' + window._currentTreeSource;
+                }
+                const r = await fetch('/daoanh/api/monk/' + encodeURIComponent(nodeId) + '/lineage-tree?' + treeParams);
+                const d = await r.json();
+                if (!d || !d.ok) return false;
+                const nm = st.nodes || (st.nodes = {});
+                const es = st.edges || (st.edges = []);
+                // Ghi đè (không chỉ setdefault) để nodeId tự cập nhật has_more_down mới nhất.
+                (d.nodes || []).forEach(n => { if (n && n.id) nm[n.id] = n; });
+                (d.edges || []).forEach(e => {
+                    if (e && e.from && e.to) {
+                        const dup = es.some(x => x.from === e.from && x.to === e.to && x.direction === e.direction);
+                        if (!dup) es.push(e);
+                    }
+                });
+                st._labelCompact = undefined;
+                return true;
+            } catch (e) {
+                return false;
+            } finally {
+                st._genFetching = false;
+            }
+        }
+
         // BUG-041 vòng 2 (2026-10-19): điểm dùng chung để đồng bộ hiện/ẩn
         // #lineage-canvas và #lineage-empty theo edges hiện có trong _lineageState.
         // Dùng ở cả loadLineageTree (lần tải đầu, nhánh no-edge) và centerLineageOn
@@ -6799,7 +6857,11 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             };
             var def = map[token] || map.unknown;
             try {
-                var v = getComputedStyle(document.documentElement).getPropertyValue(def[0]).trim();
+                // T_LINEAGE_LIGHT_BG (2026-11-13): đọc var trên #lineage-main-panel (nếu có) trước
+                // document.documentElement — để lấy đúng giá trị edge color đã override SCOPED
+                // cho nền sáng của tab Truyền Thừa, không phụ thuộc theme toàn cục (vẫn tối).
+                var _scopeEl = document.getElementById('lineage-main-panel') || document.documentElement;
+                var v = getComputedStyle(_scopeEl).getPropertyValue(def[0]).trim();
                 return v || def[1];
             } catch (err) { return def[1]; }
         }
@@ -8098,7 +8160,16 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     const totalDesc = descCounts[pid] || 0;
                     const hasConflict = _t86NodeDirMismatchCount(pid) > 0;
                     const isMainChain = !isCenter && mainChainNodes.has(pid);
-                    const isSubBranch = !isCenter && !isMainChain && kids.length === 0 && totalDesc === 0;
+                    // BUG (2026-11-13, Admin): kids.length chỉ đếm đệ tử ĐÃ fetch trong
+                    // st.edges (tới depth 'down' hiện tại). Node ở biên độ sâu (depth===down,
+                    // VD Hi Vận A000490) có đệ tử thật nhưng API lineage-tree chưa trả cạnh —
+                    // chỉ trả cờ n.has_more_down=true (app.py :7481-7482/:7360-7361). Trước
+                    // đây frontend không đọc cờ này nên node không hiện "+" và còn bị tô
+                    // isSubBranch (nhánh cụt) sai. needsFetch/hasKidsOrMore gộp cả 2 nguồn —
+                    // dùng cho _ftHasKids (badge "+"/"−"), nhãn ▸/▾ và màu node.
+                    const needsFetch = kids.length === 0 && !!(n && n.has_more_down);
+                    const hasKidsOrMore = kids.length > 0 || needsFetch;
+                    const isSubBranch = !isCenter && !isMainChain && !hasKidsOrMore && totalDesc === 0;
                     const nodeColor = _t127NodeColor(n, {
                         center: isCenter,
                         selected: st.selectedNode === pid,
@@ -8108,13 +8179,14 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     const L = TREE_LABEL(n);
                     let label = L.vi + (isCenter ? ' ★' : (isMainChain ? ' ◉' : ''));
                     if (L.han) label += '\n\n<i>' + L.han + '</i>';
-                    if (kids.length && !isExp) label += '\n▸';
-                    else if (kids.length && isExp) label += '\n▾';
+                    if (hasKidsOrMore && !isExp) label += '\n▸';
+                    else if (hasKidsOrMore && isExp) label += '\n▾';
                     visNodes.push({
                         id: pid, label: label, level: depth,
                         _lblFull: label,
                         _lblShort: _treeShortLabel(n, L, kids.length, isExp),
-                        _ftHasKids: kids.length > 0,
+                        _ftHasKids: hasKidsOrMore,
+                        _ftNeedsFetch: needsFetch,
                         _ftExpanded: isExp,
                         title: _t129NodeTitle(n, { gen: depth, nT: nT[pid] || 0, nS: nS[pid] || 0, ev: evCnt(pid) }),
                         color: {
@@ -8368,6 +8440,14 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                         if (expanded.has(pid)) { expanded.delete(pid); fullExp.delete(pid); }
                         else expanded.add(pid);
                         rerender();
+                    } else {
+                        // BUG (2026-11-13, Admin): node chưa có đệ tử trong kidsOf (depth===down
+                        // của BFS) nhưng API đã đánh dấu has_more_down=true (xem
+                        // _lineageFetchOneMoreGenDown) — tải đúng 1 đời tại nodeId rồi mở.
+                        const n = st.nodes[pid];
+                        if (n && n.has_more_down) {
+                            _lineageFetchOneMoreGenDown(pid).then(ok => { if (ok) expanded.add(pid); rerender(); });
+                        }
                     }
                 },
                 onOverflow: (pid) => {
@@ -8877,7 +8957,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             const btn = document.getElementById('lineage-22-btn');
             if (btn) { btn.style.background = 'var(--da-card)'; btn.style.color = 'var(--da-muted)'; }
             const cv = document.getElementById('lineage-canvas');
-            if (cv) cv.style.background = '#0a1422';
+            if (cv) cv.style.background = 'var(--da-bg,#0a1422)';
             const floatLegend22 = document.getElementById('lineage-edge-legend-float');
             // T523-lineage22-layout2 (2026-11-12): không hard-code '' nữa — chỉ hiện lại nếu
             // user đã bấm nút "❓ Chú giải" để mở (mặc định ẩn khi chọn người/rời tổng quan).
