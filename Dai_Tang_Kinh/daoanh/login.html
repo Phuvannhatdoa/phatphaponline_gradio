@@ -264,6 +264,17 @@
             }
         }
         
+        // T-fix 2026-11-14: hiện thông báo khi bị chuyển về đây vì phiên hết hạn
+        // (translation_progress.html và các trang admin khác gắn ?reason=expired).
+        (function showExpiredReasonIfAny() {
+            try {
+                const reason = new URLSearchParams(location.search).get('reason');
+                if (reason === 'expired') {
+                    showError('Phiên đăng nhập đã hết hạn, hãy đăng nhập lại.');
+                }
+            } catch (e) { /* bỏ qua lỗi parse query */ }
+        })();
+
         // Check if already logged in
         document.addEventListener('DOMContentLoaded', async () => {
             const session = localStorage.getItem('admin_session');
