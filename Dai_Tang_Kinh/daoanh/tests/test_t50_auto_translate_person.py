@@ -172,6 +172,10 @@ class TestT50AutoTranslatePerson(unittest.TestCase):
             'cursor_id': '', 'started_at': None, 'last_update_at': None,
             'retry_at': None, 'stop_requested': False, 'last_log': [],
             'thread_alive': False,
+            # Thêm 2026-11-14 (quota guard) — reset để test không ăn trạng thái
+            # còn sót của test trước (module-level dict dùng chung cả file).
+            'consecutive_fail_count': 0, 'calls_in_window': 0,
+            'window_started_at': None, '_window_started_epoch': None,
         })
         app_module._T50AUTO_THREAD = None
         app_module._T50AUTO_STOP_EVENT = None
@@ -243,20 +247,29 @@ class TestT50AutoTranslatePerson(unittest.TestCase):
         self.assertEqual(wl, 0, 'PASS không được tạo waitlist entry')
 
     # ── Case 2: FAIL -> waitlist, KHÔNG ghi cache ────────────────────────
+    # CẬP NHẬT 2026-11-14: thêm guard "N=3 lỗi FAIL liên tiếp -> dừng worker"
+    # (_T50AUTO_MAX_CONSECUTIVE_FAIL). Fixture này có đúng len(PEOPLE_IDS)==3 ID và
+    # provider giả fail 100% -> cả 3 ID fail liên tiếp ngay ở giai đoạn "fresh" nên
+    # worker DỪNG tại đó (phase='stopped'), KHÔNG còn chạy tới lượt thử lại waitlist
+    # nữa như hành vi cũ (assertion cũ 'attempts==2'/'fail_count==2*3' đã lỗi thời,
+    # xem docs/sessions/2026-11-14/… report cho chi tiết thay đổi hành vi này).
     def test_fail_goes_to_waitlist_not_cache(self):
         self._set_fake_codex(lambda prompt, timeout, key=None: ('không phải JSON', None))
 
         ok, err = self.app_module._t50_auto_start_worker()
         self.assertTrue(ok, err)
-        self._wait_until(lambda: self._status()['phase'] == 'completed', timeout=5)
+        self._wait_until(lambda: self._status()['phase'] == 'stopped', timeout=5)
 
         st = self._status()
         self.assertEqual(st['pass_count'], 0)
-        # Mỗi ID fail 2 lần trong 1 lần chạy worker: 1 lần ở giai đoạn "fresh" (lúc đó
-        # vào waitlist), 1 lần ở giai đoạn "waitlist" (worker chạy đúng 1 lượt lại hàng
-        # chờ ngay sau khi hết fresh — xem docstring _t50_auto_worker_loop). fail_count
-        # đếm THEO LẦN THỬ, không phải theo ID duy nhất.
-        self.assertEqual(st['fail_count'], 2 * len(PEOPLE_IDS))
+        # Guard dừng NGAY khi đạt N=3 lỗi liên tiếp -> mỗi ID chỉ bị thử 1 lần
+        # (chưa kịp sang giai đoạn thử lại waitlist) -> fail_count == len(PEOPLE_IDS).
+        self.assertEqual(st['fail_count'], len(PEOPLE_IDS))
+        self.assertEqual(st['consecutive_fail_count'],
+                          self.app_module._T50AUTO_MAX_CONSECUTIVE_FAIL)
+        self.assertTrue(
+            any('Dừng' in line and 'lỗi liên tiếp' in line for line in st['last_log']),
+            'Phải có log lý do dừng rõ ràng')
 
         conn = self._conn()
         cache_n = conn.execute("SELECT COUNT(*) n FROM translation_cache").fetchone()['n']
@@ -268,8 +281,40 @@ class TestT50AutoTranslatePerson(unittest.TestCase):
         self.assertEqual([r['person_id'] for r in wl_rows], PEOPLE_IDS)
         self.assertTrue(all(r['status'] == 'pending' for r in wl_rows))
         self.assertTrue(all(r['reason'] for r in wl_rows))
-        self.assertTrue(all(r['attempts'] == 2 for r in wl_rows),
-                         'Mỗi ID phải được thử đúng 2 lần (fresh + 1 lượt waitlist)')
+        self.assertTrue(all(r['attempts'] == 1 for r in wl_rows),
+                         'Guard dừng trước khi có lượt thử lại waitlist -> mỗi ID 1 lần')
+
+    # ── Guard N=3 lỗi liên tiếp: PASS xen giữa phải reset bộ đếm, KHÔNG dừng ──
+    def test_consecutive_fail_reset_on_pass_does_not_stop(self):
+        seq = {'n': 0}
+        FAIL_TEXT = 'không phải JSON'
+        PASS_TEXT = '{"bio_concise_vi": "Bản dịch mẫu."}'
+
+        def fake_call(prompt, timeout, key=None):
+            seq['n'] += 1
+            n = seq['n']
+            # Thứ tự thật tế: 1=A000001(fresh,fail) 2=A000002(fresh,fail)
+            # 3=A000003(fresh,PASS -> reset bộ đếm) 4=A000001(waitlist retry,fail)
+            # 5=A000002(waitlist retry,fail) -> tối đa 2 lỗi liên tiếp mỗi nhịp,
+            # không bao giờ chạm N=3 -> KHÔNG được dừng sớm.
+            if n in (1, 2, 4, 5):
+                return (FAIL_TEXT, None)
+            return (PASS_TEXT, None)
+
+        self._set_fake_codex(fake_call)
+        ok, err = self.app_module._t50_auto_start_worker()
+        self.assertTrue(ok, err)
+        self._wait_until(lambda: self._status()['phase'] == 'completed', timeout=5)
+
+        st = self._status()
+        self.assertEqual(st['phase'], 'completed',
+                          'Reset-on-PASS phải tránh dừng sớm dù có lỗi rải rác')
+        self.assertEqual(st['pass_count'], 1)
+        self.assertEqual(st['fail_count'], 4)
+        self.assertLess(st['consecutive_fail_count'],
+                         self.app_module._T50AUTO_MAX_CONSECUTIVE_FAIL)
+        self.assertEqual(st['calls_in_window'], 5,
+                          'calls_in_window phải đếm cả PASS lẫn FAIL, mỗi lượt gọi 1 lần')
 
     # ── Case 3: quota -> "ngủ" (giả lập thời gian) rồi tự tiếp tục ───────
     def test_quota_waits_then_resumes_same_id(self):
@@ -390,12 +435,62 @@ class TestT50AutoTranslatePerson(unittest.TestCase):
         self.assertEqual(d['pass_count'], 3)
         self.assertEqual(d['waitlist_pending'], 0)
         self.assertEqual(d['remaining_fresh'], 0)
+        # Thêm 2026-11-14: /status phải trả 2 khoá mới.
+        self.assertEqual(d['calls_in_window'], 3)
+        self.assertIsNotNone(d['window_started_at'])
 
         r2 = self.client.get('/daoanh/api/admin/person_auto_translate/waitlist?status=all',
                               headers=self._auth())
         d2 = r2.get_json()
         self.assertTrue(d2['ok'])
         self.assertEqual(d2['count'], 0)
+
+    # ── Thêm 2026-11-14 (1/3): mở rộng từ khoá nhận diện quota ───────────────
+    # Test THUẦN HÀM (_t50_auto_is_quota_error), không gọi Codex thật, không chạy
+    # worker — đúng yêu cầu "chỉ kiểm bằng test giả lập, KHÔNG gọi Codex thật".
+    def test_quota_keyword_expansion_heuristic(self):
+        f = self.app_module._t50_auto_is_quota_error
+        # Nhóm cũ (2026-11-13), phải vẫn nhận đúng.
+        self.assertTrue(f('Error: quota exceeded'))
+        self.assertTrue(f('HTTP 429 Too Many Requests'))
+        self.assertTrue(f('rate_limit_exceeded: thu lai sau'))
+        # Mở rộng 2026-11-14 — ĐOÁN MẪU, CHƯA xác nhận chuỗi lỗi thật của Codex CLI.
+        self.assertTrue(f('Usage limit exceeded for this session'))
+        self.assertTrue(f('You have reached your limit. Limit reached.'))
+        self.assertTrue(f('You have hit your limit, please try again later.'))
+        # 'try again later' một mình (không kèm limit/quota) KHÔNG được coi là
+        # quota — cụm này quá chung, lỗi mạng/timeout tạm thời cũng dùng.
+        self.assertFalse(f('Connection reset, please try again later'))
+        self.assertFalse(f('timeout, try again later'))
+        self.assertFalse(f(''))
+        self.assertFalse(f(None))
+
+    # ── Thêm 2026-11-14 (3/3): đếm calls_in_window + reset theo cửa sổ 5h ───
+    # Gọi trực tiếp _t50_auto_record_call() (hàm nội bộ) — không cần chạy worker
+    # thật / không gọi Codex thật.
+    def test_calls_in_window_counts_and_resets_on_new_window(self):
+        rec = self.app_module._t50_auto_record_call
+        rec()
+        st = self._status()
+        self.assertEqual(st['calls_in_window'], 1)
+        self.assertIsNotNone(st['window_started_at'])
+
+        rec()
+        rec()
+        st = self._status()
+        self.assertEqual(st['calls_in_window'], 3, 'Cùng cửa sổ phải cộng dồn')
+        old_started_at = st['window_started_at']
+
+        # Giả lập đã qua cửa sổ 5h bằng cách lùi mốc epoch nội bộ về quá khứ —
+        # KHÔNG sleep thật (_T50AUTO_CALL_WINDOW_SECONDS mặc định 5*3600s).
+        with self.app_module._T50AUTO_LOCK:
+            self.app_module._T50AUTO_STATE['_window_started_epoch'] -= (
+                self.app_module._T50AUTO_CALL_WINDOW_SECONDS + 10)
+        rec()
+        st2 = self._status()
+        self.assertEqual(st2['calls_in_window'], 1,
+                          'Qua cửa sổ 5h phải reset về 1, không cộng dồn tiếp')
+        self.assertNotEqual(st2['window_started_at'], old_started_at)
 
 
 if __name__ == '__main__':
