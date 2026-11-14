@@ -1206,11 +1206,14 @@ function handleSearch(e) {
       const monks = (d && d.monks) || [];
       const works = (d && d.works) || [];
       const places = (d && d.places) || [];
-      if (places.length) { window.location.href = placesUrl; return; }
+      // Admin 2026-11: có catalog DILA thì LIST hết ở trang chủ (kèm link "Xem Pháp Hệ →"),
+      // không tự nhảy sang trang địa danh nữa. Chỉ nhảy khi có địa danh mà KHÔNG có catalog.
+      const hasCatalog = dWorks.length > 0 || dPeople.length > 0;
+      if (places.length && !hasCatalog) { window.location.href = placesUrl; return; }
       document.getElementById('dilaWorks').innerHTML = ''; // xóa kết quả tìm trước (2 renderer dùng chung khung #dilaWorks)
-      if (dWorks.length || dPeople.length) renderDilaWorks(dWorks, q, placesUrl, dPeople, d.dila_works_total);
+      if (hasCatalog) renderDilaWorks(dWorks, q, placesUrl, dPeople, d.dila_works_total);
       if (!monks.length && !works.length) {
-        if (!dWorks.length && !dPeople.length) window.location.href = placesUrl; // không có gì để hiện → đi trang địa danh như cũ
+        if (!hasCatalog) window.location.href = placesUrl; // không có gì để hiện → đi trang địa danh như cũ
         return;
       }
       renderSearchResults(monks, works, q, placesUrl);
@@ -1504,7 +1507,7 @@ function renderDilaWorks(works, q, placesUrl, people, total) {
     </div>`;
   }).join('');
   box.innerHTML = `<div class="dw-head"><span>Kinh lục DILA: ${countText}</span>
-    <a href="${placesUrl}">Tìm địa danh →</a></div>${renderDilaPeople(people || [])}${items}`;
+    <a href="${placesUrl}">Xem Pháp Hệ →</a></div>${renderDilaPeople(people || [])}${items}`;
   box.hidden = false;
   box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
