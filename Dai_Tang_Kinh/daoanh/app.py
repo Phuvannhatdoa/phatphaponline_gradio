@@ -3513,7 +3513,7 @@ def _call_gemini(prompt, timeout=15):
     (không qua t167_gateway) để tách hẳn khỏi đường dịch — adapter groq của
     t167_gateway chỉ dùng cho translate_unit/translate_prompt và luôn bị chặn cứng.
     Trả text hoặc None."""
-    if not LEGACY_GROQ_FEATURES:
+    if (not LEGACY_GROQ_FEATURES) or LEGACY_LLM_DISABLED:
         return None
     cfg = _llm_config_read()
     key = cfg.get('groq_key') or GROQ_KEY
