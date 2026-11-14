@@ -32,6 +32,11 @@ DB_PATH = os.environ.get('T167_DB_PATH') or os.path.join(DAOANH_DIR, 'data', 'li
 # D1: mặc định Groq cho passage; Codex/Gemini là dự phòng.
 DEFAULT_PROVIDER = os.environ.get('T167_PROVIDER', 'groq')
 
+# 2026-11-14: dự án đã chuyển hẳn sang Codex (cổng dịch chung T167). Groq/Gemini
+# TẮT theo mặc định ở tầng adapter (không xoá code). Đặt LEGACY_LLM_DISABLED=0
+# trong env để bật lại khi cần rollback khẩn cấp.
+LEGACY_LLM_DISABLED = os.environ.get('LEGACY_LLM_DISABLED', '1') != '0'
+
 # Giới hạn ký tự Hán mỗi cửa sổ (D5). Có thể đổi qua biến môi trường.
 WINDOW_MAX_CHARS = int(os.environ.get('T167_WINDOW_MAX_CHARS', '1500'))
 CONTEXT_TAIL_CHARS = 200
@@ -199,6 +204,8 @@ def _http_json(url, payload, headers, timeout):
 
 
 def _call_groq(prompt, timeout, key=None):
+    if LEGACY_LLM_DISABLED:
+        return None, 'legacy_llm_disabled: provider groq đã tắt, dùng codex'
     key = key or os.environ.get('GROQ_API_KEY') or os.environ.get('GROQ_KEY')
     if not key:
         return None, 'no_groq_key'
@@ -221,6 +228,8 @@ def _call_groq(prompt, timeout, key=None):
 
 
 def _call_gemini(prompt, timeout, key=None):
+    if LEGACY_LLM_DISABLED:
+        return None, 'legacy_llm_disabled: provider gemini đã tắt, dùng codex'
     key = key or os.environ.get('GEMINI_API_KEY')
     if not key:
         return None, 'no_gemini_key'

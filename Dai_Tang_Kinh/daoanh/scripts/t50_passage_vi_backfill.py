@@ -260,6 +260,11 @@ def clean_llm_output(text):
 def call_groq(prompt, key, model, max_attempts=8):
     """Gọi Groq với retry + backoff trên 429 (rate limit free tier) và 5xx/network.
     Trả về text hoặc None (chỉ None khi đã cạn số lần thử)."""
+    # 2026-11-14: nhánh legacy (T167_LEGACY_T50=1) đã tắt — dự án chuyển sang
+    # Codex. Đặt LEGACY_LLM_DISABLED=0 trong env để bật lại khi cần.
+    if os.environ.get('LEGACY_LLM_DISABLED', '1') != '0':
+        print('    ✗ call_groq: legacy_llm_disabled (đặt LEGACY_LLM_DISABLED=0 để bật lại)')
+        return None
     import urllib.request
     import urllib.error
     payload = json.dumps({

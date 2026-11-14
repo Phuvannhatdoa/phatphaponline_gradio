@@ -135,6 +135,10 @@ def llm_key_model():
 def call_groq(system, user, key, model, retries=MAX_RETRIES, timeout=120):
     """Gọi Groq, trả (text, model_id, error_type). error_type: None ok |
     'key_error' | 'rate_limit' | 'api_error' | 'http_error'."""
+    # 2026-11-14: nhánh legacy (T167_LEGACY_WORKER=1) đã tắt — dự án chuyển sang
+    # Codex. Đặt LEGACY_LLM_DISABLED=0 trong env để bật lại khi cần.
+    if os.environ.get('LEGACY_LLM_DISABLED', '1') != '0':
+        return None, model, 'legacy_llm_disabled'
     if not requests:
         return None, model, 'http_error'
     last = None
