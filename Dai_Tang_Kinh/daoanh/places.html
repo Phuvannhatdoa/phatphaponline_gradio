@@ -8301,11 +8301,20 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                         const nodeColor2 = _t127NodeColor(n2, { role: 'ancestor', selected: st.selectedNode === extraId });
                         let label2 = L2.vi;
                         if (L2.han) label2 += '\n\n<i>' + L2.han + '</i>';
+                        // FIX (2026-11-14, Admin BUG nét đứt giả cho thầy phụ): trước đây node/cạnh
+                        // ở đây bị gắn cứng borderDashes:[4,3] / _isSpine:false / _edgeDashed:true /
+                        // _isAltTeacher:true — KHÔNG theo dữ liệu, chỉ vì cạnh này ghi sau trong
+                        // st.edges và bị _lineageTreeParents() đè mất khỏi chain chính. Theo quy
+                        // định dự án (T410, dòng ~6868-6898), nét đứt CHỈ dành cho cạnh 0 nguồn
+                        // (unknownDir) — Huyền Trang A002406/A002409 đều edge_dashed=false,
+                        // n_sources=1, cùng nguồn DILA. Dùng ĐÚNG công thức _t410TokenForEdge()
+                        // như cạnh main chain (dòng ~8277) để thầy phụ vẽ ngang hàng, nét liền
+                        // như mọi cạnh có nguồn khác — không suy đoán, không phân biệt chính/phụ.
+                        const _r410Extra = _t410TokenForEdge(e);
                         visNodes.push({
                             id: extraId, label: label2, level: exLevel,
                             _lblFull: label2,
                             _lblShort: _treeShortLabel(n2, L2, 0, false),
-                            _ftAltTeacher: true,
                             title: _t129NodeTitle(n2, { gen: exLevel }) + '\n(Đồng thầy — nguồn: ' + (e.source_badge || 'DILA') + ')',
                             color: { background: nodeColor2.bg, border: nodeColor2.border, highlight: { background: TREE_PALETTE.selected.bg, border: TREE_PALETTE.selected.border } },
                             font: { color: nodeColor2.font, face: 'Inter', size: 13, multi: 'html',
@@ -8313,11 +8322,10 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                             shape: 'box',
                             margin: { top: 9, bottom: 9, left: 14, right: 14 },
                             borderWidth: st.selectedNode === extraId ? 3 : 1.5,
-                            borderDashes: [4, 3],
                             widthConstraint: { minimum: 150, maximum: 240 },
                             heightConstraint: { minimum: 58 }
                         });
-                        visEdges.push(Object.assign({ id: eid++, from: extraId, to: exChildId, _hasRef: !!e.has_ref, _sources: e.edge_sources || e.sources || [], _edgeToken: _t410TokenForEdge(e).token, _isSpine: false, _nSources: e.n_sources != null ? e.n_sources : ((e.edge_sources || e.sources || []).length), _edgeDashed: true, _isDivergence: _t410TokenForEdge(e).oneSource, _isSingle: _t410TokenForEdge(e).oneSource, _conflict: false, _isAltTeacher: true, title: _t129EdgeTitle(extraId, exChildId, e) }, _t127EdgeStyle(e, !!e.has_ref, false)));
+                        visEdges.push(Object.assign({ id: eid++, from: extraId, to: exChildId, _hasRef: !!e.has_ref, _sources: e.edge_sources || e.sources || [], _edgeToken: _r410Extra.token, _isSpine: !_r410Extra.hasConsensus, _nSources: e.n_sources != null ? e.n_sources : ((e.edge_sources || e.sources || []).length), _edgeDashed: _r410Extra.unknownDir, _isDivergence: _r410Extra.oneSource, _isSingle: _r410Extra.oneSource, _conflict: false, title: _t129EdgeTitle(extraId, exChildId, e) }, _t127EdgeStyle(e, !!e.has_ref, false)));
                     });
                 }
                 // T276: Stop-at-broken HONEST — khi spine dừng vì thiếu cạnh xác minh (rejected) /
