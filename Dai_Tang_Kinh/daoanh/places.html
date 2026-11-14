@@ -8403,6 +8403,29 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     _axVisiting.delete(p);
                 }
                 ax(center,0);
+                // FIX (2026-11-14, Admin BUG chồng label Thắng Quân/Giới Hiền trên Cây DILA
+                // Huyền Trang A000294): node "thầy phụ" (đồng cấp thầy chính trên main chain,
+                // thêm ở _buildFtVisTree dòng ~8286-8330, level = exLevel = level của ancestors[i])
+                // KHÔNG nằm trong kidsOf/vk (không phải quan hệ cha-con của cây hậu duệ) nên ax()
+                // ở trên không gán x cho nó — nó giữ nguyên x do vis.js hierarchical tự tính
+                // (blockShifting/edgeMinimization/parentCentralization bật ở layout hierarchical,
+                // dòng ~7013), trong khi dòng ngay trên (ancestors.forEach ép xPos[p]=0) đã ép
+                // thầy chính cùng level về x=0 — 2 giá trị x khác nguồn, đo thực tế trên cổng 8080
+                // ra x=0 (Thắng Quân, main chain) và x=110 (Giới Hiền, thầy phụ), box rộng ~190
+                // world-unit/node → chồng lấn 80 world-unit (đã đo). Gán x cho node thầy phụ ở
+                // đây, dùng ĐÚNG công thức "rest sibling width=1" mà ax() dùng cho đệ tử phụ —
+                // không đổi main chain, không đổi dữ liệu, không đụng layout "tổng quan 22 dòng"
+                // (network riêng, dòng ~9152, không gọi hàm này).
+                var _ancestorSet = new Set(ancestors); _ancestorSet.add(center);
+                var _extraAncByLevel = {};
+                nodes.forEach(function(n){
+                    if (typeof n.level === 'number' && n.level < 0 && !_ancestorSet.has(n.id) && xPos[n.id] === undefined) {
+                        (_extraAncByLevel[n.level] = _extraAncByLevel[n.level] || []).push(n.id);
+                    }
+                });
+                Object.keys(_extraAncByLevel).forEach(function(lvl){
+                    _extraAncByLevel[lvl].forEach(function(id, idx){ xPos[id] = (idx + 1) * sp; });
+                });
                 // overflow node (__ov__<parentId>) — đặt bên PHẢI của mọi đệ tử hiển thị khác
                 // của cha, KHÔNG center theo cha (cùng quy tắc BUG-031 ở trên).
                 var _ovParents={};
