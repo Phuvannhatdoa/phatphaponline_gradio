@@ -22578,9 +22578,16 @@ def api_person_dila_translate(person_id):
 #     trên KHÔNG đổi, vẫn ghi cache dù còn thiếu trường (hành vi BUG-052 cũ).
 #   - Fail (thiếu trường / JSON hỏng / lỗi API) → KHÔNG ghi cache, đưa vào bảng
 #     t50_auto_translate_waitlist kèm lý do; KHÔNG xoá dữ liệu cũ nào.
-# Hết quota (heuristic theo chuỗi lỗi chứa 'quota'/'rate limit'/'429') → ngủ
-# ~5 giờ (poll ngắn để nút Dừng phản hồi nhanh, không ngủ nguyên khối) rồi thử
-# lại ĐÚNG ID đang dở. Chỉ 1 worker tại 1 thời điểm (khoá qua _T50AUTO_LOCK).
+# Hết quota (heuristic theo chuỗi lỗi chứa 'quota'/'rate limit'/'429', mở rộng
+# 2026-11-14 — xem _T50AUTO_QUOTA_KEYWORDS) → ngủ ~5 giờ (poll ngắn để nút Dừng
+# phản hồi nhanh, không ngủ nguyên khối) rồi thử lại ĐÚNG ID đang dở. Chỉ 1
+# worker tại 1 thời điểm (khoá qua _T50AUTO_LOCK).
+# Thêm 2026-11-14 (Admin yêu cầu, bảo vệ quota):
+#   - N=3 (_T50AUTO_MAX_CONSECUTIVE_FAIL) lỗi FAIL liên tiếp (không tính quota)
+#     -> worker tự dừng (phase='stopped'), không tiếp tục đốt lượt Codex vào ID
+#     khác; đếm lại về 0 khi có PASS hoặc khi Start lại.
+#   - calls_in_window/window_started_at: đếm số lượt gọi Codex thật trong cửa sổ
+#     5h hiện tại (PASS+FAIL+quota), trả qua GET .../status.
 # ============================================================
 import threading as _t50auto_threading
 
@@ -22597,11 +22604,22 @@ _T50AUTO_STATE = {
     'stop_requested': False,
     'last_log': [],
     'thread_alive': False,
+    # Thêm 2026-11-14 (quota guard — xem comment các hàm liên quan phía dưới):
+    'consecutive_fail_count': 0,   # lỗi FAIL liên tiếp (không tính quota) — reset khi PASS
+    'calls_in_window': 0,          # số lượt gọi Codex trong cửa sổ 5h hiện tại (PASS+FAIL+quota)
+    'window_started_at': None,     # mốc bắt đầu cửa sổ hiện tại (ISO, UTC)
 }
 # Admin xác nhận: quota Codex (đăng nhập ChatGPT) reset mỗi 5 giờ.
 _T50AUTO_QUOTA_SLEEP_SECONDS = 5 * 3600
 # Poll ngắn trong lúc chờ quota để nút Dừng phản hồi nhanh (không ngủ nguyên khối 5h).
 _T50AUTO_POLL_SECONDS = 30
+# Thêm 2026-11-14: số ID lỗi FAIL liên tiếp (không tính quota) để worker tự dừng —
+# đặt hằng số ở đây để dễ đổi. Admin CHƯA xác nhận N=3 là ngưỡng phù hợp.
+_T50AUTO_MAX_CONSECUTIVE_FAIL = 3
+# Thêm 2026-11-14: độ rộng cửa sổ đếm 'calls_in_window' — cùng 5h với quota Codex
+# (Admin xác nhận quota reset mỗi 5h), nhưng là hằng số riêng vì ý nghĩa khác
+# _T50AUTO_QUOTA_SLEEP_SECONDS (đó là thời gian NGỦ khi đã biết hết quota).
+_T50AUTO_CALL_WINDOW_SECONDS = 5 * 3600
 _T50AUTO_THREAD = None
 _T50AUTO_STOP_EVENT = None
 
@@ -22626,15 +22644,38 @@ def _t50_auto_ensure_schema(conn):
     conn.commit()
 
 
+#: Từ khoá nhận diện quota/rate-limit. Nhóm đầu (2026-11-13) đã từng thấy trong lỗi
+#: HTTP provider thông thường. Nhóm "mở rộng 2026-11-14" là ĐOÁN MẪU theo cách
+#: Codex CLI / ChatGPT thường báo hết lượt — CHƯA xác nhận bằng lỗi thật của Codex
+#: (không được gọi Codex thật để kiểm tra lỗi này — xem yêu cầu Admin 2026-11-14,
+#: tránh treo lại như lần agent gọi Codex thật trên server). Chỉ kiểm bằng test giả
+#: lập (tests/test_t50_auto_translate_person.py).
+_T50AUTO_QUOTA_KEYWORDS = (
+    'quota', 'rate_limit', 'rate limit', '429', 'too many request',
+    # mở rộng 2026-11-14 — đoán mẫu, chưa xác nhận chuỗi lỗi thật của Codex CLI:
+    'usage limit', 'limit reached',
+)
+
+
 def _t50_auto_is_quota_error(err):
     """Heuristic nhận diện lỗi hết hạn mức/rate-limit từ chuỗi lỗi nhà cung cấp. Cổng
     _call_codex (scripts/t167_gateway.py) hiện không trả mã lỗi có cấu trúc riêng cho
     quota — chỉ suy được qua từ khoá trong thông báo lỗi (test dùng provider giả để
-    mô phỏng, xem tests/test_t50_auto_translate_person.py)."""
+    mô phỏng, xem tests/test_t50_auto_translate_person.py).
+
+    Mở rộng 2026-11-14 (Admin yêu cầu, CHƯA xác nhận chuỗi lỗi thật của Codex CLI):
+    thêm 'usage limit' / 'limit reached' (khớp luôn, giống nhóm cũ) và 'try again
+    later' — chuỗi này một mình quá chung (nhiều lỗi tạm thời không phải quota cũng
+    dùng), nên CHỈ coi là quota khi đi kèm 1 từ khoá giới hạn khác ('limit' hoặc
+    'quota') trong cùng thông báo, đúng yêu cầu 'khi đi kèm giới hạn'."""
     if not err:
         return False
     e = str(err).lower()
-    return any(k in e for k in ('quota', 'rate_limit', 'rate limit', '429', 'too many request'))
+    if any(k in e for k in _T50AUTO_QUOTA_KEYWORDS):
+        return True
+    if 'try again later' in e and ('limit' in e or 'quota' in e):
+        return True
+    return False
 
 
 def _t50_auto_pick_next_id(conn, cursor_id):
@@ -22747,6 +22788,10 @@ def _t50_auto_translate_dila_card(conn, person_id):
 
     prompt = _build_dila_card_prompt(source_data, lock, person_name_lock)
     res = _t167.translate_prompt('person', prompt, f'dila:{person_id}', 'codex', timeout=300)
+    # Đếm lượt gọi Codex thật (PASS/FAIL/quota đều tính) — KHÔNG tính 2 nhánh
+    # early-return phía trên (no_source / gateway_unavailable) vì chưa có lệnh gọi
+    # nào thực sự xảy ra ở đó. Xem _t50_auto_record_call().
+    _t50_auto_record_call()
 
     if not res['ok']:
         err = res.get('error') or ''
@@ -22831,6 +22876,26 @@ def _t50_auto_snapshot():
         return dict(_T50AUTO_STATE)
 
 
+def _t50_auto_record_call():
+    """Tăng bộ đếm 'đã gọi Codex bao nhiêu lần trong cửa sổ 5h hiện tại' — gọi ngay
+    sau MỖI lần gọi thật tới _t167.translate_prompt(...) trong _t50_auto_translate_dila_card
+    (PASS/FAIL/quota đều tính, vì cả 3 đều đi qua đúng 1 lệnh gọi mạng/API đó).
+    KHÔNG dùng _T50AUTO_STATE['window_started_at'] (chuỗi ISO) để tính khoảng cách
+    thời gian — parse lại ISO rồi .timestamp() trên datetime naive dễ lệch theo
+    timezone máy chạy; dùng epoch float riêng ('_window_started_epoch', không trả
+    ra API) làm nguồn so sánh, chỉ sinh chuỗi ISO để hiển thị."""
+    now_epoch = time.time()
+    with _T50AUTO_LOCK:
+        start_epoch = _T50AUTO_STATE.get('_window_started_epoch')
+        if start_epoch is None or (now_epoch - start_epoch) >= _T50AUTO_CALL_WINDOW_SECONDS:
+            _T50AUTO_STATE['_window_started_epoch'] = now_epoch
+            _T50AUTO_STATE['window_started_at'] = datetime.utcnow().isoformat()
+            _T50AUTO_STATE['calls_in_window'] = 1
+        else:
+            _T50AUTO_STATE['calls_in_window'] = _T50AUTO_STATE.get('calls_in_window', 0) + 1
+        _T50AUTO_STATE['last_update_at'] = datetime.utcnow().isoformat()
+
+
 def _t50_auto_worker_loop(stop_event):
     """Chạy trong thread daemon riêng. 1 sqlite connection riêng cho cả đời worker
     (đóng ở finally). KHÔNG raise ra ngoài — mọi lỗi/exception khi dịch 1 ID được bắt
@@ -22908,12 +22973,25 @@ def _t50_auto_worker_loop(stop_event):
             if status == 'pass':
                 _t50_auto_resolve_waitlist(conn, pid)
                 _t50_auto_increment(pass_count=1)
-                _t50_auto_set_state(log='PASS ' + pid)
+                # PASS -> reset bộ đếm lỗi liên tiếp (Admin chốt 2026-11-14).
+                _t50_auto_set_state(consecutive_fail_count=0, log='PASS ' + pid)
             else:
                 _t50_auto_upsert_waitlist(conn, pid, result.get('reason'), result.get('detail'))
                 _t50_auto_increment(fail_count=1)
+                consec = _t50_auto_snapshot().get('consecutive_fail_count', 0) + 1
                 _t50_auto_set_state(
+                    consecutive_fail_count=consec,
                     log='FAIL ' + pid + ' (' + str(result.get('reason')) + ') -> hàng chờ')
+                # Dừng guard (Admin yêu cầu 2026-11-14): N lỗi FAIL liên tiếp (không
+                # tính quota, vì nhánh quota ở trên đã `continue` trước khi tới đây)
+                # -> dừng worker ngay, KHÔNG xử lý ID tiếp theo. Admin phải kiểm tra
+                # thủ công trước khi bấm Start lại (lúc đó bộ đếm mới reset về 0).
+                if consec >= _T50AUTO_MAX_CONSECUTIVE_FAIL:
+                    _t50_auto_set_state(
+                        phase='stopped',
+                        log='Dừng: {} ID lỗi liên tiếp, kiểm tra admin'.format(
+                            _T50AUTO_MAX_CONSECUTIVE_FAIL))
+                    break
 
             if stop_event.wait(0.3):
                 break
@@ -22937,6 +23015,10 @@ def _t50_auto_start_worker():
             'phase': 'running', 'current_id': None, 'stop_requested': False,
             'started_at': datetime.utcnow().isoformat(), 'retry_at': None,
             'thread_alive': True,
+            # Start lại coi như admin đã xem xét -> reset bộ đếm lỗi liên tiếp.
+            # KHÔNG reset calls_in_window/window_started_at — đó đếm theo cửa sổ
+            # 5h thật của Codex, không theo lần bấm Start/Stop.
+            'consecutive_fail_count': 0,
         })
     t = _t50auto_threading.Thread(target=_t50_auto_worker_loop, args=(stop_event,), daemon=True)
     _T50AUTO_THREAD = t
@@ -23014,6 +23096,10 @@ def api_admin_person_auto_translate_status():
         'retry_at': snap.get('retry_at'),
         'last_update_at': snap.get('last_update_at'),
         'log': snap.get('last_log', []),
+        # Thêm 2026-11-14: số lượt gọi Codex trong cửa sổ 5h hiện tại + mốc bắt đầu
+        # cửa sổ đó (xem _t50_auto_record_call()). Không phải số lần START/STOP.
+        'calls_in_window': snap.get('calls_in_window', 0),
+        'window_started_at': snap.get('window_started_at'),
     })
 
 
