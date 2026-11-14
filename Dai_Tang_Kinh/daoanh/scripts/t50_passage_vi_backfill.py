@@ -260,6 +260,15 @@ def clean_llm_output(text):
 def call_groq(prompt, key, model, max_attempts=8):
     """Gọi Groq với retry + backoff trên 429 (rate limit free tier) và 5xx/network.
     Trả về text hoặc None (chỉ None khi đã cạn số lần thử)."""
+    # 2026-11-14: nhánh legacy (T167_LEGACY_T50=1) đã tắt — dự án chuyển sang
+    # Codex. Đặt LEGACY_LLM_DISABLED=0 trong env để bật lại khi cần.
+    # LƯU Ý (T167 Codex/Groq split): worker này là ĐƯỜNG DỊCH, KHÔNG đọc
+    # LEGACY_GROQ_FEATURES (cờ đó chỉ cho "chức năng khác" ở app.py) — luôn
+    # Codex, nhánh legacy ở đây chỉ còn bật qua LEGACY_LLM_DISABLED=0 khi
+    # rollback khẩn cấp (admin chủ ý), không có đường nào khác.
+    if os.environ.get('LEGACY_LLM_DISABLED', '1') != '0':
+        print('    ✗ call_groq: legacy_llm_disabled (đặt LEGACY_LLM_DISABLED=0 để bật lại)')
+        return None
     import urllib.request
     import urllib.error
     payload = json.dumps({
@@ -486,9 +495,13 @@ def main():
 
     # ---- Dry-run / translate ----
     ensure_schema(conn)
+    use_gateway = _T167_OK and os.environ.get('T167_LEGACY_T50') != '1'
     key = args.api_key or resolve_groq_key()
     model = resolve_groq_model()
-    if not key:
+    # 2026-11-14 (T167 Codex/Groq split): đường mặc định (use_gateway) dùng Codex,
+    # không cần GROQ key — chỉ đòi key khi chạy nhánh legacy (T167_LEGACY_T50=1,
+    # và khi đó cũng cần LEGACY_LLM_DISABLED=0 ở call_groq mới thật sự gọi được).
+    if not use_gateway and not key:
         print('✗ Không tìm thấy GROQ key (env/llm_config.json/app.py). Dùng --api-key. Abort.')
         conn.close()
         return 1
@@ -509,13 +522,12 @@ def main():
         conn.close()
         return 0
 
-    # Dịch
-    use_gateway = _T167_OK and os.environ.get('T167_LEGACY_T50') != '1'
+    # Dịch (use_gateway đã tính ở trên, trước gate key)
     if use_gateway:
         g_rules = _t167.load_active_rules(DB_PATH)
         rv = _t167.rules_version(g_rules)
-        model = _t167.groq_model_id()
-        print(f'  [T167 cổng] rules={len(g_rules)} rules_version={rv} provider=groq model={model}')
+        model = _t167.PROVIDERS['codex']['model_id']()
+        print(f'  [T167 cổng] rules={len(g_rules)} rules_version={rv} provider=codex model={model}')
     else:
         rv = rules_version(conn)
     ok = fail = 0
@@ -526,7 +538,7 @@ def main():
             ref = f"{r['text_id']} {r['loc_ref']}"
         if use_gateway:
             res = _t167.translate_unit(
-                'passage', raw, ref, 'groq', rules=g_rules, key=key, timeout=120,
+                'passage', raw, ref, 'codex', rules=g_rules, key=key, timeout=120,
                 context_tail=_prev_passage_tail(conn, r['text_id'], r['passage_id']),
                 unit_id=str(r['text_id']), chunk_range=f"passage {r['passage_id']}")
             if not res['ok']:

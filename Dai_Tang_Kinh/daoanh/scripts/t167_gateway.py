@@ -29,8 +29,28 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 DAOANH_DIR = os.path.abspath(os.path.join(_HERE, '..'))
 DB_PATH = os.environ.get('T167_DB_PATH') or os.path.join(DAOANH_DIR, 'data', 'lineage.db')
 
-# D1: mặc định Groq cho passage; Codex/Gemini là dự phòng.
-DEFAULT_PROVIDER = os.environ.get('T167_PROVIDER', 'groq')
+# D1 (2026-09-24): mặc định Groq cho passage; Codex/Gemini là dự phòng.
+# 2026-11-14 (T167 Codex/Groq split): ĐÃ ĐỔI — dự án chuyển hẳn đường dịch sang
+# Codex; Groq/Gemini bị CHẶN CỨNG dưới đây (FORBIDDEN_TRANSLATE_PROVIDERS),
+# không còn là "dự phòng". Default đổi 'groq' → 'codex' cho khớp; nếu env
+# T167_PROVIDER vẫn còn đặt 'groq'/'gemini' từ cấu hình cũ thì chặn cứng vẫn
+# từ chối (xem translate_unit/translate_prompt).
+DEFAULT_PROVIDER = os.environ.get('T167_PROVIDER', 'codex')
+
+# Chặn cứng: đường dịch (translate_unit/translate_prompt) KHÔNG BAO GIỜ được
+# gọi Groq/Gemini, bất kể cờ LEGACY_LLM_DISABLED hay LEGACY_GROQ_FEATURES
+# (2 cờ đó chỉ áp cho "chức năng khác" ở app.py — tóm tắt/giải thích/dịch
+# mượt/gợi ý AKA/hỏi đáp — KHÔNG phải đường dịch). Không có cách bật lại qua
+# cờ; muốn đổi phải sửa code tại đây.
+FORBIDDEN_TRANSLATE_PROVIDERS = {'groq', 'gemini'}
+
+# 2026-11-14: dự án đã chuyển hẳn sang Codex (cổng dịch chung T167). Groq/Gemini
+# TẮT theo mặc định ở tầng adapter (không xoá code). Đặt LEGACY_LLM_DISABLED=0
+# trong env để bật lại khi cần rollback khẩn cấp. LƯU Ý: cờ này KHÔNG ảnh hưởng
+# đường dịch — translate_unit/translate_prompt chặn Groq/Gemini cứng ở trên,
+# độc lập với cờ này; cờ này chỉ còn tác dụng cho ai gọi _call_groq/_call_gemini
+# TRỰC TIẾP ngoài translate_unit/translate_prompt (không có trong T167 hiện nay).
+LEGACY_LLM_DISABLED = os.environ.get('LEGACY_LLM_DISABLED', '1') != '0'
 
 # Giới hạn ký tự Hán mỗi cửa sổ (D5). Có thể đổi qua biến môi trường.
 WINDOW_MAX_CHARS = int(os.environ.get('T167_WINDOW_MAX_CHARS', '1500'))
@@ -199,6 +219,8 @@ def _http_json(url, payload, headers, timeout):
 
 
 def _call_groq(prompt, timeout, key=None):
+    if LEGACY_LLM_DISABLED:
+        return None, 'legacy_llm_disabled: provider groq đã tắt, dùng codex'
     key = key or os.environ.get('GROQ_API_KEY') or os.environ.get('GROQ_KEY')
     if not key:
         return None, 'no_groq_key'
@@ -221,6 +243,8 @@ def _call_groq(prompt, timeout, key=None):
 
 
 def _call_gemini(prompt, timeout, key=None):
+    if LEGACY_LLM_DISABLED:
+        return None, 'legacy_llm_disabled: provider gemini đã tắt, dùng codex'
     key = key or os.environ.get('GEMINI_API_KEY')
     if not key:
         return None, 'no_gemini_key'
@@ -316,8 +340,16 @@ def translate_unit(kind, source_text, ref, provider=None, *, context_tail='',
                    gateway_version, unit_id, chunk_range, ref, kind},
       validation: {status, checks}
     write_allowed chỉ True khi status == PASS (D2).
+
+    2026-11-14 (T167 Codex/Groq split): provider ∈ FORBIDDEN_TRANSLATE_PROVIDERS
+    (groq/gemini) bị TỪ CHỐI CỨNG — raise PermissionError, không có cờ nào bật lại
+    được qua tham số/env (đường dịch chỉ dùng codex).
     """
     provider = provider or DEFAULT_PROVIDER
+    if provider in FORBIDDEN_TRANSLATE_PROVIDERS:
+        raise PermissionError(
+            f"Provider '{provider}' bị chặn cứng cho đường dịch T167 (2026-11-14) — "
+            "chỉ dùng 'codex'. Xem FORBIDDEN_TRANSLATE_PROVIDERS trong t167_gateway.py.")
     if provider not in PROVIDERS:
         raise ValueError(f'Provider không hỗ trợ: {provider}')
     if rules is None:
@@ -362,8 +394,15 @@ def translate_prompt(kind, prompt, ref, provider=None, *, validator=None, timeou
                      key=None, rules=None):
     """Dịch với PROMPT ĐÃ DỰNG SẴN (ví dụ thẻ hồ sơ người). Cùng hợp đồng với translate_unit:
     không ghi DB, write_allowed chỉ khi PASS. `validator(text) -> {status, checks}`;
-    mặc định dùng validate_json_card."""
+    mặc định dùng validate_json_card.
+
+    2026-11-14 (T167 Codex/Groq split): cùng chặn cứng provider groq/gemini như
+    translate_unit — xem FORBIDDEN_TRANSLATE_PROVIDERS."""
     provider = provider or DEFAULT_PROVIDER
+    if provider in FORBIDDEN_TRANSLATE_PROVIDERS:
+        raise PermissionError(
+            f"Provider '{provider}' bị chặn cứng cho đường dịch T167 (2026-11-14) — "
+            "chỉ dùng 'codex'. Xem FORBIDDEN_TRANSLATE_PROVIDERS trong t167_gateway.py.")
     if provider not in PROVIDERS:
         raise ValueError(f'Provider không hỗ trợ: {provider}')
     if rules is None:
