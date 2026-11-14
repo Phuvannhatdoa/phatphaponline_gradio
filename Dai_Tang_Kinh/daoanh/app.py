@@ -13871,6 +13871,18 @@ def api_global_search():
                 Quan" reads from)
     """
     q = request.args.get('q', '').strip()
+    # Bug tái phát (vd "Huyền Trang" không ra kết quả): DB lưu chữ Việt dạng
+    # Unicode NFC (đã đo: people.name_vi/dila_catalog_contributors.name_vi
+    # đều NFC), nhưng một số bàn gõ tiếng Việt (vd Unikey chế độ "Unicode tổ
+    # hợp" trên Windows) gửi lên chuỗi NFD (dấu là ký tự combining riêng).
+    # SQL LIKE so khớp theo byte/char nên NFD không khớp NFC dù nhìn giống
+    # nhau → monks/dila_people/dila_works rỗng. Các route search khác trong
+    # file này (suggest, places_search, _pali_sanskrit_lookup...) đều tránh
+    # được lỗi này vì dùng normalize_text() (decompose + bỏ dấu) cho CẢ hai
+    # phía trước khi so sánh; route này lại so khớp LIKE trực tiếp trên dữ
+    # liệu thô nên không tự miễn nhiễm — ép NFC ngay tại đây để khớp với
+    # cách DB lưu, không đổi hành vi với input đã là NFC (đa số trường hợp).
+    q = unicodedata.normalize('NFC', q)
     lang = request.args.get('lang', '').strip().lower()
     if not q or len(q) < 2:
         return jsonify({"success": True, "monks": [], "places": [], "works": []})

@@ -11912,7 +11912,11 @@ window.onload = function() {
     loadInitialPlaces('');
     const up = new URLSearchParams(window.location.search);
     const flyParam  = up.get('fly');
-    const selectParam = up.get('select') || up.get('q');
+    // Bug Huyền Trang: trước đây `?q=<tên>` bị coi như ID thực thể → selectItem("Huyền Trang")
+    // → /entity/<tên>/unified 404 + /places/<tên> lỗi. Chỉ `select` mới là ID; `q` là từ khóa
+    // tìm kiếm → chạy doSearch như ô tìm kiếm.
+    const selectParam = up.get('select');
+    const qParam = up.get('q');
     // T92-P3: shared nexus link params
     const nexusRoot = up.get('nexus_root');
     const nexusType = up.get('nexus_type');
@@ -11938,6 +11942,9 @@ window.onload = function() {
         }, 800);
     } else if (selectParam) {
         selectItem(selectParam, null, null);
+    } else if (qParam && qParam.length >= 2) {
+        searchInput.value = qParam;
+        doSearch(qParam);
     }
 };
 
