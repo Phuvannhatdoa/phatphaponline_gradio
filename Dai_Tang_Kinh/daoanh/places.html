@@ -9027,7 +9027,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     font: { multi: 'html', face: 'Inter', size: 13, color: '#0f172a', italic: { color: '#475569', size: 11 } },
                     color: { background: '#ffffff', border: '#0369a1', highlight: { background: '#e0f2fe', border: '#0284c7' } },
                     margin: { top: 8, bottom: 8, left: 12, right: 12 },
-                    widthConstraint: { minimum: 130, maximum: 165 }
+                    widthConstraint: { minimum: 75, maximum: 105 }
                 }));
                 const visEdges = items.filter(it => it.parent).map(it => ({
                     from: it.parent, to: it.id,
@@ -9035,19 +9035,36 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     color: { color: '#64748b', opacity: 0.9 }, width: 1.6,
                     smooth: { type: 'cubicBezier', forceDirection: 'vertical', roundness: 0.5 }
                 }));
-                // T523-lineage22-readable-fit: nodeSpacing/treeSpacing rộng (170/140) làm hàng lá
-                // (14 node) trải ra ~2360px graph-unit; network.fit() sau đó phải thu scale xuống
-                // ~0.214 để nhét vừa canvas ~560px — ở scale đó font 13px vẽ ra ~2.8px, không đọc
-                // được (đã đo bằng _lineageNetwork.getScale() ngay sau fit trên cổng 8080, commit
-                // a7321cf4: scale=0.2142, fontSize=13). Lăn chuột zoom thêm 1-2 nấc mới lên ~0.26,
-                // vẫn chưa đủ (đo lại 0.4 vẫn mờ, 0.6 mới rõ hẳn). Thay vì ép scale tối thiểu sau fit
-                // (sẽ cắt mất một phần cây, không còn thấy đủ 22 dòng), giảm nodeSpacing/treeSpacing/
-                // levelSeparation để toàn cây hẹp hơn theo graph-unit — fit() tự chọn scale cao hơn
-                // mà vẫn vừa đủ khung. Đo lại tại chỗ (network.setOptions + fit, cùng cổng 8080,
-                // cùng viewport): 90/80/120 → scale 0.381 (còn mờ); 60/50/100 → scale 0.537, chữ rõ
-                // ngay lần mở đầu, không chồng lấn node, vẫn thấy đủ 22 dòng không cần pan.
+                // T523-lineage22-layout2 round2 (2026-11-14): nodeSpacing/treeSpacing=60/50 (round1,
+                // commit 018b4191) đo lại bằng _lineageNetwork.getBoundingBox() trên cổng 8080 cho
+                // thấy box rộng ~166-174 world-unit nhưng nodeSpacing chỉ 60 — vis.js hierarchical
+                // đặt khoảng cách TÂM node đúng bằng nodeSpacing, không trừ theo bề rộng box thật,
+                // nên box chồng lấn ~100-110 world-unit bất kể scale xem (đã đo 15 cặp chồng lấn ở
+                // scale 0.915 trên viewport 1440px). Root cause: nodeSpacing/treeSpacing phải >= bề
+                // rộng box thật, nhưng box rộng (130-165) + hàng rộng nhất 6 node thì world-width cần
+                // để hết chồng lấn (~1050-1470) khiến fit() luôn thu scale < 0.5 trên canvas ~560px
+                // (đã đo: canvas thật ở layout mặc định = 560×452, baseline 60/50/100 fit ra scale
+                // 0.616 NHƯNG 15 cặp chồng lấn; xoá chồng lấn bằng nodeSpacing=180 → scale rơi về
+                // 0.44-0.48, dưới ngưỡng đọc được 0.6 mà Admin yêu cầu). Không thể vừa hết chồng lấn
+                // vừa đọc được bằng fit() mặc định (fit luôn co scale theo toàn bộ world-width).
+                // Fix 2 phần:
+                // 1) Thu hẹp widthConstraint 130-165 → 75-105 (label wrap nhiều dòng hơn, vẫn font
+                //    13px không đổi) + tăng nodeSpacing/treeSpacing 60/50 → 130/130, tắt blockShifting/
+                //    edgeMinimization/parentCentralization (các bước làm đẹp lặp theo thời gian của
+                //    vis.js có thể dịch node sát lại gần ngưỡng va chạm, không ổn định giữa các lần
+                //    fit — đã đo tái lập 3 lần liên tiếp sau khi tắt 3 cờ này, scale/overlap không đổi).
+                //    Kết quả đo tại cổng 8080: 0 cặp chồng lấn, ổn định.
+                // 2) fit() vẫn luôn co scale theo toàn bộ world-width để vừa khung — ở canvas hẹp
+                //    (~560px) scale sau fit chỉ ~0.46-0.48 (mờ). Thay vì để fit() tự chọn scale, chốt
+                //    sàn scale tối thiểu 0.62 (đọc được) sau fit — nếu fit() ra scale thấp hơn sàn thì
+                //    zoom lại đúng mức sàn, giữ nguyên tâm khung (network.getViewPosition()). Hệ quả:
+                //    trên màn rộng (≥ ~1300px canvas) vẫn thấy đủ 22 dòng không cần pan (đã đo scale
+                //    0.617-0.62); trên canvas hẹp mặc định (560px) không còn thấy hết chiều ngang
+                //    trong 1 khung (đã đo hụt ~32-64 world-unit mỗi bên trái/phải ở hàng rộng nhất) —
+                //    cần kéo ngang (dragView đã bật sẵn) để xem các dòng ở rìa. Không hụt theo chiều
+                //    dọc (đã đo dư ~31 world-unit trên/dưới, thấy đủ 7 tầng).
                 const network = new vis.Network(canvas, { nodes: visNodes, edges: visEdges }, {
-                    layout: { hierarchical: { enabled: true, direction: 'UD', sortMethod: 'directed', levelSeparation: 100, nodeSpacing: 60, treeSpacing: 50 } },
+                    layout: { hierarchical: { enabled: true, direction: 'UD', sortMethod: 'directed', levelSeparation: 100, nodeSpacing: 130, treeSpacing: 130, blockShifting: false, edgeMinimization: false, parentCentralization: false } },
                     physics: false,
                     interaction: { hover: true, dragNodes: true, zoomView: true, dragView: true },
                     nodes: { shape: 'box' },
@@ -9091,7 +9108,21 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     pickerPanel.style.display = 'block';
                     pickerPanel.querySelectorAll('.l22-row').forEach(row => row.addEventListener('click', () => focus22(row.dataset.id)));
                 }
-                requestAnimationFrame(() => requestAnimationFrame(() => { if (_lineageNetwork === network) network.fit({ animation: false }); }));
+                // T523-lineage22-layout2 round2: fit() luôn co scale theo toàn bộ world-width —
+                // trên canvas hẹp (~560px) ra scale ~0.46-0.48 (mờ, đã đo). Chốt sàn 0.62 (đọc được,
+                // đã đo không chồng lấn) sau fit; nếu canvas đủ rộng để fit() tự ra scale cao hơn sàn
+                // thì giữ nguyên (vẫn thấy đủ 22 dòng không cần pan). Nếu phải zoom lên sàn, giữ
+                // nguyên tâm khung hiện tại (không đổi phần đang nhìn), chấp nhận cần kéo ngang để
+                // thấy hết các dòng ở rìa trái/phải — trade-off đã nêu với Admin.
+                const L22_MIN_READABLE_SCALE = 0.62;
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    if (_lineageNetwork !== network) return;
+                    network.fit({ animation: false });
+                    if (network.getScale() < L22_MIN_READABLE_SCALE) {
+                        const center = network.getViewPosition();
+                        network.moveTo({ position: center, scale: L22_MIN_READABLE_SCALE, animation: false });
+                    }
+                }));
                 document.getElementById('lineage-inspector-body').innerHTML = 'Nhấn vào một dòng/tông để xem chi tiết. Dữ liệu tĩnh — 22 dòng thiền (nguồn: tư liệu niêm ấn nội bộ truyền thừa, không qua resolver DILA/Marcus).';
                 const evEl = document.getElementById('lineage-inspector-evidence');
                 if (evEl) evEl.innerHTML = '<span style="color:var(--da-muted)">— Chế độ tổng quan không gắn với 1 nguồn chứng cứ cụ thể.</span>';
