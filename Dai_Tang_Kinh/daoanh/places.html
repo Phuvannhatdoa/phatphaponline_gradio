@@ -6994,7 +6994,18 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 visDiv.innerHTML = '<div style="padding:24px;font-size:12px;color:var(--da-muted)">Không có dữ liệu truyền thừa phù hợp bộ lọc để vẽ.</div>';
                 return null;
             }
-            if (_lineageNetwork) { _lineageNetwork.destroy(); _lineageNetwork = null; }
+            // BUG (2026-11-14, Admin "bung +1 đời tự nhảy về Root"): mỗi lần rerender (kể cả
+            // chỉ bung/thu 1 đời tại chỗ qua icon +/-) hàm này huỷ network cũ rồi luôn
+            // focus(center,...) — center là gốc cây (root), không phải node vừa bấm. Khi
+            // caller (onNodeClick/onOverflow/onAncestorMore trong _renderLineageChain) truyền
+            // options.focusNode = node vừa bấm, ưu tiên focus đúng node đó và giữ nguyên scale
+            // đang xem thay vì luôn ép về 0.8 — chỉ fallback về center+0.8 khi không có
+            // focusNode (tải cây mới, đổi nguồn cây, đổi chế độ…) để không đổi hành vi các luồng đó.
+            let _priorScale = null;
+            if (_lineageNetwork) {
+                try { _priorScale = _lineageNetwork.getScale(); } catch (e) { _priorScale = null; }
+                _lineageNetwork.destroy(); _lineageNetwork = null;
+            }
             const base = TREE_MODE_CONFIG[options.mode] || TREE_MODE_CONFIG.lineage;
             // Strip vis.js style properties — afterDrawing callback handles all rendering
             const cleanEdges = visEdges.map(function(e) { return { id: e.id, from: e.from, to: e.to, title: e.title }; });
@@ -7005,7 +7016,14 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 edges: { smooth: false, color: { opacity: 0 }, arrows: { to: { enabled: false } }, hoverWidth: 0, selectionWidth: 0 },
                 nodes: { shape: 'box', borderWidth: 1.5, widthConstraint: { minimum: base.lines.minW, maximum: base.lines.maxW }, heightConstraint: { minimum: base.lines.minH } }
             });
-            // T235: áp custom x-positions sau khi vis.js hierarchical layout xong, rồi focus center
+            const _doFocus = () => {
+                if (!_lineageNetwork) return;
+                const _fn = options.focusNode;
+                const _target = (_fn && network.body && network.body.nodes && network.body.nodes[_fn]) ? _fn : center;
+                const _scale = (_fn && _priorScale) ? _priorScale : 0.8;
+                _lineageNetwork.focus(_target, { scale: _scale, animation: false });
+            };
+            // T235: áp custom x-positions sau khi vis.js hierarchical layout xong, rồi focus
             if (options.mainChainX) {
                 let _t235xDone = false;
                 function _t235AfterDraw() {
@@ -7016,14 +7034,12 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                         network.redraw();
                     } else {
                         network.off('afterDrawing', _t235AfterDraw);
-                        if (_lineageNetwork) _lineageNetwork.focus(center, { scale: 0.8, animation: false });
+                        _doFocus();
                     }
                 }
                 network.on('afterDrawing', _t235AfterDraw);
             } else {
-                network.once('afterDrawing', () => {
-                    if (_lineageNetwork) _lineageNetwork.focus(center, { scale: 0.8, animation: false });
-                });
+                network.once('afterDrawing', _doFocus);
             }
             // Vẽ cạnh ống nước vuông góc (orthogonal/Manhattan routing) thay vis.js default
             network.on('afterDrawing', function(ctx) {
@@ -8062,6 +8078,12 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
         // === FAMILY TREE VIEW (Pháp mạch — vis.js hierarchical top-down tree) ===
         function _renderLineageChain() {
             const st = _lineageState;
+            // BUG (2026-11-14, Admin): node vừa bấm "+"/"-"/"tra thêm" tại chỗ (xem onNodeClick/
+            // onOverflow/onAncestorMore dưới) — đọc 1 lần rồi xoá ngay để KHÔNG rò rỉ sang các
+            // rerender khác không do click (đổi filter, merge ancestor-spine nền, v.v. vẫn giữ
+            // hành vi focus(center) cũ). Truyền xuống _renderHierarchyTree qua options.focusNode.
+            const _ftFocusNode = st._ftPendingFocus || null;
+            st._ftPendingFocus = null;
             const canvas = document.getElementById('lineage-canvas');
             canvas.innerHTML = '';
             canvas.style.overflow = 'hidden';
@@ -8254,6 +8276,50 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     const edge = (st.edges || []).find(e => e.from === pid && e.to === childId);
                     visEdges.push(Object.assign({ id: eid++, from: pid, to: childId, _hasRef: !!(edge && edge.has_ref), _sources: edge ? (edge.edge_sources || edge.sources || []) : [], _edgeToken: _t410TokenForEdge(edge).token, _isSpine: !_t410TokenForEdge(edge).hasConsensus, _nSources: edge ? (edge.n_sources != null ? edge.n_sources : ((edge.edge_sources || edge.sources || []).length)) : 0, _edgeDashed: _t410TokenForEdge(edge).unknownDir, _isDivergence: _t410TokenForEdge(edge).oneSource, _isSingle: _t410TokenForEdge(edge).oneSource, _conflict: false, title: _t129EdgeTitle(pid, childId, edge) }, _t127EdgeStyle(edge, !!(edge && edge.has_ref), false)));
                 });
+                // FIX (2026-11-14, Admin BUG đa thầy Huyền Trang A000294): _lineageTreeParents()
+                // dùng par[e.to]=e.from — khi 1 đệ tử có >1 cạnh thầy hợp lệ trong st.edges (VD
+                // Huyền Trang: A002406 Giới Hiền + A002409 Thắng Quân, cả 2 đều dila_asserted=1,
+                // API trees=dila trả đủ cả 2), cạnh ghi sau đè cạnh trước → chain chỉ giữ 1 thầy.
+                // Vẽ thêm các thầy còn lại (đồng cấp, cùng childId) tại CÙNG level với thầy chính
+                // trong main chain — không đổi main chain/_ancTopId, không suy đoán cạnh mới,
+                // chỉ dùng cạnh đã có trong st.edges (giữ nguyên nguồn + source_badge gốc).
+                const extraAncSeen = new Set();
+                for (let i = 0; i < nAnc; i++) {
+                    const mainPid = ancestors[i];
+                    const exLevel = -(nAnc - i);
+                    const exChildId = i < nAnc - 1 ? ancestors[i + 1] : center;
+                    const extraEdges = (st.edges || []).filter(e =>
+                        (e.direction === 'student' || e.direction === 'teacher') &&
+                        e.to === exChildId && e.from !== mainPid);
+                    extraEdges.forEach(e => {
+                        const extraId = e.from;
+                        if (extraId === center || ancestors.includes(extraId)) return; // đã vẽ ở main chain
+                        if (extraAncSeen.has(extraId) || seen.has(extraId)) return;
+                        extraAncSeen.add(extraId); seen.add(extraId);
+                        const n2 = st.nodes[extraId] || { id: extraId };
+                        const L2 = TREE_LABEL(n2);
+                        const nodeColor2 = _t127NodeColor(n2, { role: 'ancestor', selected: st.selectedNode === extraId });
+                        let label2 = L2.vi;
+                        if (L2.han) label2 += '\n\n<i>' + L2.han + '</i>';
+                        visNodes.push({
+                            id: extraId, label: label2, level: exLevel,
+                            _lblFull: label2,
+                            _lblShort: _treeShortLabel(n2, L2, 0, false),
+                            _ftAltTeacher: true,
+                            title: _t129NodeTitle(n2, { gen: exLevel }) + '\n(Đồng thầy — nguồn: ' + (e.source_badge || 'DILA') + ')',
+                            color: { background: nodeColor2.bg, border: nodeColor2.border, highlight: { background: TREE_PALETTE.selected.bg, border: TREE_PALETTE.selected.border } },
+                            font: { color: nodeColor2.font, face: 'Inter', size: 13, multi: 'html',
+                                italic: { color: nodeColor2.font, size: 11, face: 'Inter' } },
+                            shape: 'box',
+                            margin: { top: 9, bottom: 9, left: 14, right: 14 },
+                            borderWidth: st.selectedNode === extraId ? 3 : 1.5,
+                            borderDashes: [4, 3],
+                            widthConstraint: { minimum: 150, maximum: 240 },
+                            heightConstraint: { minimum: 58 }
+                        });
+                        visEdges.push(Object.assign({ id: eid++, from: extraId, to: exChildId, _hasRef: !!e.has_ref, _sources: e.edge_sources || e.sources || [], _edgeToken: _t410TokenForEdge(e).token, _isSpine: false, _nSources: e.n_sources != null ? e.n_sources : ((e.edge_sources || e.sources || []).length), _edgeDashed: true, _isDivergence: _t410TokenForEdge(e).oneSource, _isSingle: _t410TokenForEdge(e).oneSource, _conflict: false, _isAltTeacher: true, title: _t129EdgeTitle(extraId, exChildId, e) }, _t127EdgeStyle(e, !!e.has_ref, false)));
+                    });
+                }
                 // T276: Stop-at-broken HONEST — khi spine dừng vì thiếu cạnh xác minh (rejected) /
                 // chạm safety 80 hops, KHÔNG vẽ banner rời nữa — gắn icon "+"/"⋯" vào góc 1 giờ
                 // của chính node đầu mạch (xem _ancMode/_ancTopId áp dụng sau visit() dưới đây).
@@ -8434,11 +8500,15 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 ancestorBar: TREE_MODE_CONFIG.lineage.ancestorBar,
                 ancestors: ancestors,
                 controls: () => ctrlBar,
+                focusNode: _ftFocusNode,
                 onNodeClick: (pid) => {
                     const kids = kidsOf[pid] || [];
                     if (kids.length) {
                         if (expanded.has(pid)) { expanded.delete(pid); fullExp.delete(pid); }
                         else expanded.add(pid);
+                        // BUG (2026-11-14, Admin): giữ view tại node vừa bấm +/- , không
+                        // centerLineageOn/focus về root — xem _renderHierarchyTree.focusNode.
+                        st._ftPendingFocus = pid;
                         rerender();
                     } else {
                         // BUG (2026-11-13, Admin): node chưa có đệ tử trong kidsOf (depth===down
@@ -8446,7 +8516,11 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                         // _lineageFetchOneMoreGenDown) — tải đúng 1 đời tại nodeId rồi mở.
                         const n = st.nodes[pid];
                         if (n && n.has_more_down) {
-                            _lineageFetchOneMoreGenDown(pid).then(ok => { if (ok) expanded.add(pid); rerender(); });
+                            _lineageFetchOneMoreGenDown(pid).then(ok => {
+                                if (ok) expanded.add(pid);
+                                st._ftPendingFocus = pid;
+                                rerender();
+                            });
                         }
                     }
                 },
@@ -8455,11 +8529,15 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     const parentId = pid.slice(6);
                     fullExp.add(parentId);
                     expanded.add(parentId);
+                    st._ftPendingFocus = parentId;
                     rerender();
                 },
                 // T276: click icon "+" (góc 1 giờ, node đầu mạch) — tra thêm 1 đời tổ sư tại chỗ.
                 onAncestorMore: (topId) => {
-                    _lineageFetchOneMoreAncestor(topId).then(rerender);
+                    _lineageFetchOneMoreAncestor(topId).then(() => {
+                        st._ftPendingFocus = topId;
+                        rerender();
+                    });
                 },
                 onEdgeClick: (edgeId) => {
                     // vis edge id = eid local (BFS thứ tự); map qua _eid về st.edges
