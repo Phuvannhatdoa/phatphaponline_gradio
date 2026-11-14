@@ -29,6 +29,16 @@ GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '')
 # Đặt LEGACY_LLM_DISABLED=0 trong env để bật lại khi cần rollback khẩn cấp.
 LEGACY_LLM_DISABLED = os.environ.get('LEGACY_LLM_DISABLED', '1') != '0'
 
+# 2026-11-14 (T167 Codex/Groq split): ĐƯỜNG DỊCH (passage/place/person/cbdb/
+# translate_context/T85) đã khóa cứng vào Codex ở scripts/t167_gateway.py —
+# KHÔNG đọc cờ này, không có cách nào bật Groq lại cho đường dịch qua cờ.
+# Cờ LEGACY_GROQ_FEATURES chỉ điều khiển CÁC CHỨC NĂNG KHÁC (tóm tắt, giải
+# thích, dịch mượt, gợi ý AKA, hỏi đáp /daoanh/api/daitang/qa) — độc lập với
+# LEGACY_LLM_DISABLED ở trên: đặt =1 để các hàm này gọi Groq như trước khi có
+# cờ, dù LEGACY_LLM_DISABLED vẫn giữ nguyên giá trị mặc định '1'. Mặc định
+# '0' = TẮT (Admin sẽ quyết bật sau khi dịch xong toàn bộ bằng Codex).
+LEGACY_GROQ_FEATURES = os.environ.get('LEGACY_GROQ_FEATURES', '0') == '1'
+
 # Hán-Việt normalization module (local, no API)
 import sys as _sys
 _scripts_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'scripts')
@@ -3496,13 +3506,34 @@ def translate_context():
 
 
 def _call_gemini(prompt, timeout=15):
-    """Helper dùng chung cho tóm tắt/giải thích (KHÔNG phải dịch thuật nên không qua cổng
-    kiểm tra quy tắc). T167 bước 5: gọi qua adapter Groq của cổng thay cho HTTP trực tiếp.
+    """Helper dùng chung cho tóm tắt/giải thích/dịch mượt/gợi ý AKA (KHÔNG phải đường
+    dịch T167 nên không qua cổng kiểm tra quy tắc, và KHÔNG dùng Codex).
+    2026-11-14 (T167 Codex/Groq split): điều khiển bằng cờ LEGACY_GROQ_FEATURES
+    (mặc định TẮT — trả None, giữ hành vi hiện tại). Gọi Groq TRỰC TIẾP qua HTTP
+    (không qua t167_gateway) để tách hẳn khỏi đường dịch — adapter groq của
+    t167_gateway chỉ dùng cho translate_unit/translate_prompt và luôn bị chặn cứng.
     Trả text hoặc None."""
-    if not _T167_APP_OK:
+    if (not LEGACY_GROQ_FEATURES) or LEGACY_LLM_DISABLED:
         return None
-    text, _err = _t167.PROVIDERS['groq']['call'](prompt, timeout, GROQ_KEY)
-    return text or None
+    cfg = _llm_config_read()
+    key = cfg.get('groq_key') or GROQ_KEY
+    model = cfg.get('groq_model') or GROQ_MODEL
+    if not key:
+        return None
+    try:
+        resp = requests.post(
+            GROQ_URL,
+            headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
+            json={'model': model, 'messages': [{'role': 'user', 'content': prompt}],
+                  'temperature': 0.1, 'max_tokens': 2048},
+            timeout=timeout)
+        data = resp.json()
+    except Exception:
+        return None
+    if data.get('choices'):
+        text = (data['choices'][0]['message'].get('content') or '').strip()
+        return text or None
+    return None
 
 
 def clean_gemini_output(text):
@@ -21672,8 +21703,16 @@ def _t73_call_gemini(prompt, source_type=None, source_text=None, conn=None,
     ngay — 429 thật 3/5 lần theo đo T177 D7). Backoff 2s rồi 4s. Sau lần cuối vẫn trả
     `rate_limit` như cũ ⇒ KHÔNG đổi contract cho callers. Mỗi lần 429 persist 1 row metrics
     (token=0) để Admin thấy số lần xịt. KHÔNG có hard-gate token (baseline 3.400–3.700).
+
+    2026-11-14 (T167 Codex/Groq split): hàm này là "chức năng khác" (KHÔNG phải
+    đường dịch chính passage/place/person/cbdb qua t167_gateway — các callsite của
+    hàm này là relation_evidence/person_bio/web_summary, nay coi là legacy). Điều
+    khiển bằng CẢ HAI cờ: chỉ gọi Groq khi LEGACY_GROQ_FEATURES=1 VÀ
+    LEGACY_LLM_DISABLED không chặn (tức LEGACY_LLM_DISABLED=0) — mặc định cả hai
+    đều ở trạng thái tắt nên hàm này vẫn tắt. Giữ nguyên error string
+    'legacy_llm_disabled' khi tắt để không đổi contract cho caller cũ.
     """
-    if LEGACY_LLM_DISABLED:
+    if (not LEGACY_GROQ_FEATURES) or LEGACY_LLM_DISABLED:
         return None, None, 'legacy_llm_disabled'
     cfg = _llm_config_read()
     key = cfg.get('groq_key') or GROQ_KEY
@@ -24430,7 +24469,7 @@ def _t85_get_segments(conn, units):
 
 
 def _t85_translate_unit(conn, u, key, model, total, force):
-    """Dịch 1 unit text_passages bằng Groq, lưu vào translation_segments (T85 v2).
+    """Dịch 1 unit text_passages qua cổng T167 (Codex), lưu vào translation_segments (T85 v2).
     Pattern mirror T96 (/api/segments/translate): queued → translating → done/failed.
     Khi force=True → đánh dấu bản 'done' cũ là superseded, tạo bản mới revision_no+1."""
     import uuid as _uuid
@@ -24464,13 +24503,16 @@ def _t85_translate_unit(conn, u, key, model, total, force):
         f"Đoạn {u['sequence_no']}/{total} — {u['canonical_ref']}:\n{zh}",
         lock, label='đoạn kinh', json_mode=True)
     prompt_version = lock['rules_version'] or 't96v1'
+    # 2026-11-14 (T167 Codex/Groq split): translator_type/provider đổi 'ai_groq'/'groq'
+    # → 'ai_codex'/'codex' — đây là provenance thật (đường dịch dưới đã luôn là codex từ
+    # 2026-11-12; nhãn cũ sai, không phản ánh nhà cung cấp thật sự gọi).
     conn.execute(
         """INSERT INTO translation_segments
            (translation_id, work_id, language, translation_text, translator_type,
             model_name, prompt_version, source_passage_ids, translation_status,
             passage_id, provider, source_original_hash, quality_status, revision_no,
             supersedes_translation_id, created_at, updated_at)
-           VALUES (?, ?, 'vi', '', 'ai_groq', ?, ?, ?, 'queued', ?, 'groq', ?,
+           VALUES (?, ?, 'vi', '', 'ai_codex', ?, ?, ?, 'queued', ?, 'codex', ?,
                    'unreviewed', ?, ?, ?, ?)""",
         (tid, u['work_id'], model, prompt_version, unit_id, unit_id, u['raw_zh_hash'],
          rev, old_tid, now, now)
@@ -24485,8 +24527,9 @@ def _t85_translate_unit(conn, u, key, model, total, force):
         # T167 bước 5: dịch qua cổng. Chỉ ghi khi PASS (D2); REVIEW/FAIL/lỗi -> 'failed'.
         if not _T167_APP_OK:
             raise RuntimeError("Cổng dịch T167 không khả dụng")
+        # Admin 2026-11-12/14: T85 on-demand dùng Codex (không còn Groq) — xem T167-codex-translate-split.
         res = _t167.translate_unit('passage', zh, f"{u['canonical_ref']}#{u['sequence_no']}",
-                                   'groq', key=key, timeout=30,
+                                   'codex', key=key, timeout=30,
                                    unit_id=unit_id, chunk_range=f"seq {u['sequence_no']}")
         if not res['ok']:
             raise ValueError(f"lỗi cổng: {res['error']}")
@@ -24512,13 +24555,19 @@ def _t85_translate_unit(conn, u, key, model, total, force):
 
 
 def _t85_post_segments(conn, legacy_pid, units, force=False, max_units=40):
-    """POST on-demand cho passage có text_passages: dịch các unit còn thiếu qua Groq,
-    ghi translation_segments, phản chiếu passage.vi_text. Partial khi passage quá dài."""
+    """POST on-demand cho passage có text_passages: dịch các unit còn thiếu qua Codex
+    (qua cổng T167 — xem _t85_translate_unit), ghi translation_segments, phản chiếu
+    passage.vi_text. Partial khi passage quá dài.
+    2026-11-14: gate cũ đòi GROQ_API_KEY đã SAI từ khi đổi sang Codex (2026-11-12) —
+    _t85_translate_unit không còn dùng `key`/`model` để gọi nhà cung cấp (Codex không
+    cần key); đổi điều kiện sang _T167_APP_OK. `key`/`model` giữ lại chỉ để không đổi
+    chữ ký _t85_translate_unit (dùng làm model_name khởi tạo trước khi ghi đè bằng
+    provenance thật của Codex)."""
     cfg = _llm_config_read()
     key = cfg.get('groq_key') or GROQ_KEY
     model = cfg.get('groq_model') or GROQ_MODEL
-    if not key:
-        return jsonify({'ok': False, 'error': 'GROQ_API_KEY chưa cấu hình'}), 503
+    if not _T167_APP_OK:
+        return jsonify({'ok': False, 'error': 'Cổng dịch T167 không khả dụng'}), 503
     total = len(units)
     slice_units = units[:max_units]
     out_units = []
@@ -24579,9 +24628,9 @@ def _t85_post_segments(conn, legacy_pid, units, force=False, max_units=40):
 
 @app.route('/daoanh/api/passage/<passage_id>/translate', methods=['GET', 'POST'])
 def api_passage_translate(passage_id):
-    """GET = cache-only, POST = cache + Groq call on miss (T85).
+    """GET = cache-only, POST = cache + Codex call on miss (T85).
     Passage có text_passages (schema T94/T95) → dịch qua translation_segments (SSOT).
-    Passage chưa có text_passages → dịch TOÀN PHẦN passage bằng Groq (legacy, vi_text)."""
+    Passage chưa có text_passages → dịch TOÀN PHẦN passage qua cổng T167 (legacy, vi_text)."""
     conn = get_db_connection()
     try:
         p = conn.execute(
@@ -24599,11 +24648,14 @@ def api_passage_translate(passage_id):
             body = request.get_json(silent=True) or {}
             return _t85_post_segments(conn, passage_id, units, bool(body.get('force')))
         # --- Legacy fallback: passage chưa có text_passages (vd T51n2076) ---
-        # Dịch TOÀN PHẦN passage bằng Groq (giữ hành vi endpoint cũ /daoanh/api/passage/<int>/translate)
-        # + cache bằng passage.vi_text. force=True → bỏ qua cached, dịch lại.
-        cfg = _llm_config_read()
-        key = cfg.get('groq_key') or GROQ_KEY
-        model = cfg.get('groq_model') or GROQ_MODEL
+        # Dịch TOÀN PHẦN passage qua cổng T167 (Codex) (giữ hành vi endpoint cũ
+        # /daoanh/api/passage/<int>/translate) + cache bằng passage.vi_text.
+        # force=True → bỏ qua cached, dịch lại.
+        # 2026-11-14 (T167 Codex/Groq split): nhánh này TRƯỚC ĐÓ gọi Groq TRỰC TIẾP
+        # qua requests.post, không qua cổng t167_gateway và KHÔNG đọc cờ nào — lỗ hổng
+        # phát hiện khi audit đường dịch (mọi đường dịch phải luôn là Codex). Đã chuyển
+        # sang _t167.translate_unit(..., 'codex', ...) cho nhất quán với nhánh text_passages
+        # (_t85_translate_unit) ở trên. Xem docs/<slug>_REPORT.md.
         body = request.get_json(silent=True) or {}
         force = bool(body.get('force'))
         cached_vt = None
@@ -24625,27 +24677,16 @@ def api_passage_translate(passage_id):
                 "ok": True, "mode": "legacy", "from_cache": True,
                 "vi_text": cached_vt, "translation_id": None, "status": "cached",
             })
-        if not key:
-            return jsonify({'ok': False, 'error': 'GROQ_API_KEY chưa cấu hình'}), 503
+        if not _T167_APP_OK:
+            return jsonify({'ok': False, 'error': 'Cổng dịch T167 không khả dụng'}), 503
         preview = raw_text[:4000]
-        try:
-            # T123 — Style Constitution unified builder (thay system tĩnh _BUDDHIST_SYSTEM_PROMPT)
-            prompt = _t73_build_style_prompt(preview, _t73_style_lock(conn, source_text=preview),
-                                             label='passage')
-            resp = requests.post(
-                GROQ_URL,
-                headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
-                json={'model': model,
-                      'messages': [{'role': 'user', 'content': prompt}],
-                      'temperature': 0.1, 'max_tokens': 2048},
-                timeout=30
-            )
-            result = resp.json()
-        except Exception as e:
-            return jsonify({"ok": False, "error": f"Groq error: {str(e)}"}), 500
-        if not result.get('choices'):
-            return jsonify({'ok': False, 'error': f'Groq API lỗi: {result.get("error", {}).get("message", "unknown")}'}), 500
-        vi_text = result['choices'][0]['message']['content'].strip()
+        res = _t167.translate_unit('passage', preview, f'passage:{passage_id}', 'codex', timeout=60)
+        if not res['ok']:
+            return jsonify({"ok": False, "error": f"Dịch thất bại: {res['error']}"}), 503
+        if not res['write_allowed']:
+            status = res['validation']['status'] if res['validation'] else 'ERROR'
+            return jsonify({"ok": False, "error": f'Cổng không đạt ({status})'}), 503
+        vi_text = res['text_vi']
         if not vi_text:
             return jsonify({"ok": False, "error": "Dịch thất bại — kết quả rỗng"}), 500
         conn.execute(
@@ -26902,15 +26943,16 @@ def api_segments_list(canonical_ref):
 @app.route('/daoanh/api/segments/translate', methods=['POST'])
 def api_segment_translate():
     """POST /daoanh/api/segments/translate
-    Dịch 1 segment text_passages bằng Groq. Lưu vào translation_segments.
+    Dịch 1 segment text_passages qua cổng T167 (Codex). Lưu vào translation_segments.
     Body: {"passage_id": "daoanh:cbeta:T50n2060:0457a:p0001"}
     Dedup: nếu đã có bản dịch status=done thì trả ngay, không gọi API.
+    2026-11-14 (T167 Codex/Groq split): route T96 này TRƯỚC ĐÓ gọi Groq TRỰC TIẾP qua
+    requests.post, không qua cổng t167_gateway và KHÔNG đọc cờ nào — lỗ hổng phát hiện
+    khi audit đường dịch. Đã chuyển sang _t167.translate_unit(..., 'codex', ...) như
+    T85 (_t85_translate_unit) để nhất quán.
     """
-    cfg = _llm_config_read()
-    _groq_key = cfg.get('groq_key') or GROQ_KEY
-    _groq_model = cfg.get('groq_model') or GROQ_MODEL
-    if not _groq_key:
-        return jsonify({'ok': False, 'error': 'GROQ_API_KEY chưa cấu hình'}), 503
+    if not _T167_APP_OK:
+        return jsonify({'ok': False, 'error': 'Cổng dịch T167 không khả dụng'}), 503
     body = request.get_json(silent=True) or {}
     passage_id = (body.get('passage_id') or '').strip()
     if not passage_id:
@@ -26962,52 +27004,28 @@ def api_segment_translate():
                (translation_id, work_id, language, translation_text, translator_type,
                 model_name, prompt_version, source_passage_ids, translation_status,
                 passage_id, created_at, updated_at)
-               VALUES (?, ?, 'vi', '', 'ai_groq', ?, 't96v1', ?, 'queued', ?, ?, ?)""",
-            (tid, seg['work_id'], _groq_model, passage_id, passage_id, now, now)
+               VALUES (?, ?, 'vi', '', 'ai_codex', 'codex-cli', 't96v1', ?, 'queued', ?, ?, ?)""",
+            (tid, seg['work_id'], passage_id, passage_id, now, now)
         )
         conn.commit()
-        # Gọi Groq
-        total_count = conn.execute(
-            "SELECT COUNT(*) FROM text_passages WHERE canonical_ref = ?",
-            (seg['canonical_ref'],)
-        ).fetchone()[0]
-        prompt = (
-            f"Bạn là dịch giả Hán-Việt chuyên ngành Phật học. Dịch đoạn Hán văn sau sang tiếng Việt.\n\n"
-            f"Quy tắc:\n"
-            f"- Chỉ dịch đoạn này, không giải thích thêm\n"
-            f"- Giữ nguyên tên riêng Hán-Việt phổ thông (Thiếu Lâm, Bồ Đề Đạt Ma, Huyền Trang, v.v.)\n"
-            f"- Không dịch ID hay mã kỹ thuật\n"
-            f"- Trả về JSON: {{\"translation_vi\": \"...\"}}\n\n"
-            f"Đoạn {seg['sequence_no']}/{total_count} — {seg['canonical_ref']}:\n{zh_text}"
-        )
         try:
             conn.execute(
                 "UPDATE translation_segments SET translation_status='translating', updated_at=? "
                 "WHERE translation_id=?", (datetime.now().isoformat(), tid)
             )
             conn.commit()
-            import json as _json
-            resp = requests.post(
-                GROQ_URL,
-                headers={'Authorization': f'Bearer {_groq_key}', 'Content-Type': 'application/json'},
-                json={'model': _groq_model, 'messages': [{'role': 'user', 'content': prompt}],
-                      'temperature': 0.2, 'max_tokens': 1024},
-                timeout=30
-            )
-            result = resp.json()
-            raw_content = result.get('choices', [{}])[0].get('message', {}).get('content', '')
-            vi_text = None
-            try:
-                parsed = _json.loads(raw_content.strip())
-                vi_text = parsed.get('translation_vi', '').strip()
-            except Exception:
-                vi_text = raw_content.strip()
-            if not vi_text:
-                raise ValueError("LLM trả về nội dung rỗng")
+            res = _t167.translate_unit('passage', zh_text, passage_id, 'codex', timeout=30,
+                                       unit_id=seg['work_id'], chunk_range=f"seq {seg['sequence_no']}")
+            if not res['ok']:
+                raise ValueError(f"lỗi cổng: {res['error']}")
+            if not res['write_allowed']:
+                raise ValueError(f"cổng {res['validation']['status']}: không ghi (D2)")
+            vi_text = res['text_vi']
+            model_id = res['provenance']['model_id']
             conn.execute(
                 "UPDATE translation_segments SET translation_text=?, translation_status='done', "
                 "model_name=?, updated_at=? WHERE translation_id=?",
-                (vi_text, _groq_model, datetime.now().isoformat(), tid)
+                (vi_text, model_id, datetime.now().isoformat(), tid)
             )
             conn.commit()
             return jsonify({
@@ -27015,7 +27033,7 @@ def api_segment_translate():
                 'passage_id': passage_id,
                 'translation_id': tid,
                 'translation_vi': vi_text,
-                'model_name': _groq_model,
+                'model_name': model_id,
                 'status': 'done',
             })
         except Exception as e:
@@ -27026,7 +27044,7 @@ def api_segment_translate():
             )
             conn.commit()
             app.logger.error(f"[T96] translate segment {passage_id} failed: {e}")
-            return jsonify({'ok': False, 'error': f'Groq error: {str(e)}', 'passage_id': passage_id}), 500
+            return jsonify({'ok': False, 'error': f'Lỗi dịch: {str(e)}', 'passage_id': passage_id}), 500
     finally:
         conn.close()
 
@@ -27332,8 +27350,15 @@ def _t126_build_qa_prompt(question, evidence, entities, lock):
 
 
 def _t126_call_groq(prompt):
-    """Gọi Groq QA. Trả về (text, model, error) — error None=ok."""
-    if LEGACY_LLM_DISABLED:
+    """Gọi Groq QA. Trả về (text, model, error) — error None=ok.
+    2026-11-14 (T167 Codex/Groq split): "chức năng khác" (hỏi đáp công khai
+    /daoanh/api/daitang/qa, KHÔNG có kiểm tra đăng nhập) — điều khiển bằng CẢ
+    HAI cờ: chỉ gọi Groq khi LEGACY_GROQ_FEATURES=1 VÀ LEGACY_LLM_DISABLED
+    không chặn (=0) — mặc định cả hai đều tắt nên hàm này vẫn tắt.
+    CẢNH BÁO: route này không có auth — bật cả hai cờ sẽ tiêu quota Groq cho
+    MỌI người gọi được route công khai; chưa có giới hạn, Admin chưa chọn
+    cách bảo vệ (xem báo cáo T167-codex-translate-split)."""
+    if (not LEGACY_GROQ_FEATURES) or LEGACY_LLM_DISABLED:
         return None, None, 'legacy_llm_disabled'
     cfg = _llm_config_read()
     key = cfg.get('groq_key') or GROQ_KEY
