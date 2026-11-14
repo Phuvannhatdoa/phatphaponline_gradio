@@ -24,6 +24,11 @@ except ImportError:
 ANTHROPIC_KEY = os.environ.get('ANTHROPIC_KEY', '')
 GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '')
 
+# 2026-11-14: dự án đã chuyển sang Codex (cổng dịch chung T167). Mọi đường gọi
+# Gemini/Groq còn sót trong luồng chạy thật đọc cờ này để tắt — KHÔNG xoá code.
+# Đặt LEGACY_LLM_DISABLED=0 trong env để bật lại khi cần rollback khẩn cấp.
+LEGACY_LLM_DISABLED = os.environ.get('LEGACY_LLM_DISABLED', '1') != '0'
+
 # Hán-Việt normalization module (local, no API)
 import sys as _sys
 _scripts_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'scripts')
@@ -21668,6 +21673,8 @@ def _t73_call_gemini(prompt, source_type=None, source_text=None, conn=None,
     `rate_limit` như cũ ⇒ KHÔNG đổi contract cho callers. Mỗi lần 429 persist 1 row metrics
     (token=0) để Admin thấy số lần xịt. KHÔNG có hard-gate token (baseline 3.400–3.700).
     """
+    if LEGACY_LLM_DISABLED:
+        return None, None, 'legacy_llm_disabled'
     cfg = _llm_config_read()
     key = cfg.get('groq_key') or GROQ_KEY
     model = cfg.get('groq_model') or GROQ_MODEL
@@ -27326,6 +27333,8 @@ def _t126_build_qa_prompt(question, evidence, entities, lock):
 
 def _t126_call_groq(prompt):
     """Gọi Groq QA. Trả về (text, model, error) — error None=ok."""
+    if LEGACY_LLM_DISABLED:
+        return None, None, 'legacy_llm_disabled'
     cfg = _llm_config_read()
     key = cfg.get('groq_key') or GROQ_KEY
     model = cfg.get('groq_model') or GROQ_MODEL
