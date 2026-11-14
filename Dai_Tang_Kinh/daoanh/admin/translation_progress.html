@@ -621,6 +621,29 @@ function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'
 function fmt(n) { return (typeof n === 'number') ? n.toLocaleString('vi-VN') : '—'; }
 function showErr(msg) { document.getElementById('err').textContent = msg || ''; }
 
+// ── Auth (T-fix 2026-11-14): kiểm phiên khi mở trang, giống person.html:151-154.
+// Trước đây trang này không kiểm — session hết hạn/server.py restart chỉ hiện
+// "Lỗi: Unauthorized" trơ trọi trên nút Dịch tự động, không rõ nguyên nhân. ──
+const SESSION_EXPIRED_MSG = 'Phiên đăng nhập đã hết hạn, hãy đăng nhập lại.';
+function goToLoginExpired() {
+  try { localStorage.removeItem('admin_session'); } catch (e) {}
+  location.href = '/daoanh/login.html?reason=expired';
+}
+// Dùng ở các fetch API admin (start/stop/status...) khi backend trả {error:'Unauthorized'}:
+// hiện thông báo thân thiện rồi chuyển về login, thay vì in "Unauthorized" trơ trọi.
+function isUnauthorizedResp(d) { return !!d && d.error === 'Unauthorized'; }
+(function checkSessionOnLoad() {
+  var s = token();
+  if (!s) { goToLoginExpired(); return; }
+  fetch('/daoanh/api/login/check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_token: s })
+  }).then(function (r) { return r.json(); })
+    .then(function (d) { if (!d.valid) goToLoginExpired(); })
+    .catch(function () { /* lỗi mạng tạm thời — không đăng xuất oan */ });
+})();
+
 async function load() {
   showErr('');
   // Bug fix 2026-11-14: /daoanh/api/admin/gemini-progress chưa từng tồn tại
@@ -1848,7 +1871,10 @@ async function psAutoTranslateStart() {
       body: JSON.stringify({ action: 'start' })
     });
     const d = await r.json();
-    if (!d.ok) { el.textContent = 'Lỗi: ' + (d.error || 'không bắt đầu được'); return; }
+    if (!d.ok) {
+      if (isUnauthorizedResp(d)) { el.textContent = SESSION_EXPIRED_MSG; goToLoginExpired(); return; }
+      el.textContent = 'Lỗi: ' + (d.error || 'không bắt đầu được'); return;
+    }
     psAutoTranslateStartPolling();
   } catch (e) {
     el.textContent = 'Lỗi: ' + e.message;
@@ -1864,7 +1890,10 @@ async function psAutoTranslateStop() {
       body: JSON.stringify({ action: 'stop' })
     });
     const d = await r.json();
-    if (!d.ok) { el.textContent = 'Lỗi: ' + (d.error || 'không dừng được'); return; }
+    if (!d.ok) {
+      if (isUnauthorizedResp(d)) { el.textContent = SESSION_EXPIRED_MSG; goToLoginExpired(); return; }
+      el.textContent = 'Lỗi: ' + (d.error || 'không dừng được'); return;
+    }
     el.textContent = 'Đã gửi lệnh dừng — sẽ dừng sau khi xong ID hiện tại…';
     psAutoTranslateFetchStatus();
   } catch (e) {
@@ -1902,7 +1931,15 @@ async function psAutoTranslateFetchStatus() {
     const r = await fetch(API + '/daoanh/api/admin/person_auto_translate/status',
       { headers: { 'X-Session-Token': token() } });
     const d = await r.json();
-    if (!d.ok) return;
+    if (!d.ok) {
+      if (isUnauthorizedResp(d)) {
+        const el = document.getElementById('ps-auto-status');
+        if (el) el.textContent = SESSION_EXPIRED_MSG;
+        if (_psAutoTimer) { clearInterval(_psAutoTimer); _psAutoTimer = null; }
+        goToLoginExpired();
+      }
+      return;
+    }
     psAutoTranslateRenderStatus(d);
     if (d.phase === 'running' || d.phase === 'waiting_quota') {
       psAutoTranslateStartPolling();
