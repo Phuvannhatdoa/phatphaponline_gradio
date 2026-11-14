@@ -9004,8 +9004,24 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 }
                 const items = _lineage22Data;
                 const byId22 = {}; items.forEach(it => { byId22[it.id] = it; });
+                // T523-lineage22-layout2: vis.js hierarchical (sortMethod:'directed') tự suy level
+                // từ cạnh chỉ bảo đảm level >= parent.level+1 — node LÁ (không có con) bị đẩy
+                // xuống level sâu nhất của toàn cây (để giảm giao cắt cạnh), không giữ đúng
+                // level = parent.level+1. Hệ quả: Vân Môn/Pháp Nhãn (lá, con Thạch Đầu) bị vẽ
+                // ngang hàng với Tào Động Việt Nam (cháu Thạch Đầu qua Tào Động) thay vì ngang
+                // hàng với Tào Động. Fix: tính level thật từ chuỗi parent trong JSON rồi gán
+                // thẳng vào node — vis.js dùng level đã cho thay vì tự suy từ cạnh.
+                const _l22Level = (id, seen) => {
+                    seen = seen || new Set();
+                    if (seen.has(id)) return 0; // chặn vòng lặp parent hỏng dữ liệu
+                    seen.add(id);
+                    const it = byId22[id];
+                    if (!it || !it.parent || !byId22[it.parent]) return 0;
+                    return 1 + _l22Level(it.parent, seen);
+                };
                 const visNodes = items.map(it => ({
                     id: it.id,
+                    level: _l22Level(it.id),
                     label: it.label + (it.founder ? ('\n<i>' + it.founder + '</i>') : ''),
                     shape: 'box',
                     font: { multi: 'html', face: 'Inter', size: 13, color: '#0f172a', italic: { color: '#475569', size: 11 } },
@@ -9019,9 +9035,19 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     color: { color: '#64748b', opacity: 0.9 }, width: 1.6,
                     smooth: { type: 'cubicBezier', forceDirection: 'vertical', roundness: 0.5 }
                 }));
-                // Giãn khoảng cách (levelSeparation/nodeSpacing/treeSpacing) để các nhánh không dồn chồng nhau
+                // T523-lineage22-readable-fit: nodeSpacing/treeSpacing rộng (170/140) làm hàng lá
+                // (14 node) trải ra ~2360px graph-unit; network.fit() sau đó phải thu scale xuống
+                // ~0.214 để nhét vừa canvas ~560px — ở scale đó font 13px vẽ ra ~2.8px, không đọc
+                // được (đã đo bằng _lineageNetwork.getScale() ngay sau fit trên cổng 8080, commit
+                // a7321cf4: scale=0.2142, fontSize=13). Lăn chuột zoom thêm 1-2 nấc mới lên ~0.26,
+                // vẫn chưa đủ (đo lại 0.4 vẫn mờ, 0.6 mới rõ hẳn). Thay vì ép scale tối thiểu sau fit
+                // (sẽ cắt mất một phần cây, không còn thấy đủ 22 dòng), giảm nodeSpacing/treeSpacing/
+                // levelSeparation để toàn cây hẹp hơn theo graph-unit — fit() tự chọn scale cao hơn
+                // mà vẫn vừa đủ khung. Đo lại tại chỗ (network.setOptions + fit, cùng cổng 8080,
+                // cùng viewport): 90/80/120 → scale 0.381 (còn mờ); 60/50/100 → scale 0.537, chữ rõ
+                // ngay lần mở đầu, không chồng lấn node, vẫn thấy đủ 22 dòng không cần pan.
                 const network = new vis.Network(canvas, { nodes: visNodes, edges: visEdges }, {
-                    layout: { hierarchical: { enabled: true, direction: 'UD', sortMethod: 'directed', levelSeparation: 120, nodeSpacing: 170, treeSpacing: 140 } },
+                    layout: { hierarchical: { enabled: true, direction: 'UD', sortMethod: 'directed', levelSeparation: 100, nodeSpacing: 60, treeSpacing: 50 } },
                     physics: false,
                     interaction: { hover: true, dragNodes: true, zoomView: true, dragView: true },
                     nodes: { shape: 'box' },
