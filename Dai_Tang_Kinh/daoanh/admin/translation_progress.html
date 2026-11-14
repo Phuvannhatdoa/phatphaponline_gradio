@@ -177,6 +177,15 @@
 <div id="tab-progress" class="tab-pane active">
 <div id="err" class="err"></div>
 
+<!-- Bug fix 2026-11-14: route /daoanh/api/admin/gemini-progress KHÔNG tồn tại
+     trong app.py và KHÔNG có bảng DB nào lưu gemini_vi/approved cho place
+     (đã grep app.py + scripts, 0 kết quả). Luồng Gemini bị bỏ sau T167 (cổng
+     dịch chung Codex) — tab này ("Tiến Độ Dịch" Gemini duyệt tên địa danh) là
+     di tích cũ, chưa từng có backend. Việc dịch/duyệt tên địa danh hiện tại
+     nằm ở tab "Dịch ID Place". Tắt gọi network ở load() (xem dưới) để hết lỗi
+     404 đỏ trong console — KHÔNG tạo route mới. -->
+<div class="nx-note">Tab "Tiến Độ Dịch" (Gemini duyệt tên địa danh) đã ngừng dùng — route backend chưa từng tồn tại và luồng Gemini đã bị thay bằng cổng dịch Codex (T167). Dùng tab "Dịch ID Place" để dịch/duyệt tên địa danh.</div>
+
 <div class="tiles">
   <div class="tile"><b id="t-total">—</b><span>Địa danh DILA</span></div>
   <div class="tile"><b id="t-done">—</b><span>Gemini đã dịch</span></div>
@@ -612,41 +621,51 @@ function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'
 function fmt(n) { return (typeof n === 'number') ? n.toLocaleString('vi-VN') : '—'; }
 function showErr(msg) { document.getElementById('err').textContent = msg || ''; }
 
+// ── Auth (T-fix 2026-11-14): kiểm phiên khi mở trang, giống person.html:151-154.
+// Trước đây trang này không kiểm — session hết hạn/server.py restart chỉ hiện
+// "Lỗi: Unauthorized" trơ trọi trên nút Dịch tự động, không rõ nguyên nhân. ──
+const SESSION_EXPIRED_MSG = 'Phiên đăng nhập đã hết hạn, hãy đăng nhập lại.';
+function goToLoginExpired() {
+  try { localStorage.removeItem('admin_session'); } catch (e) {}
+  location.href = '/daoanh/login.html?reason=expired';
+}
+// Dùng ở các fetch API admin (start/stop/status...) khi backend trả {error:'Unauthorized'}:
+// hiện thông báo thân thiện rồi chuyển về login, thay vì in "Unauthorized" trơ trọi.
+function isUnauthorizedResp(d) { return !!d && d.error === 'Unauthorized'; }
+(function checkSessionOnLoad() {
+  var s = token();
+  if (!s) { goToLoginExpired(); return; }
+  fetch('/daoanh/api/login/check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_token: s })
+  }).then(function (r) { return r.json(); })
+    .then(function (d) { if (!d.valid) goToLoginExpired(); })
+    .catch(function () { /* lỗi mạng tạm thời — không đăng xuất oan */ });
+})();
+
 async function load() {
   showErr('');
-  try {
-    const r = await fetch(API + '/daoanh/api/admin/gemini-progress?page=' + page + '&size=50&filter=' + filter,
-      { headers: { 'X-Session-Token': token() } });
-    // Bug verify 2026-11-07: route /daoanh/api/admin/gemini-progress KHÔNG tồn
-    // tại trong app.py (grep không ra, xác nhận bằng curl -i → 404 HTML).
-    // r.json() trên thân HTML ném "Unexpected token '<'..." khó hiểu. Kiểm
-    // content-type trước để báo đúng nguyên nhân thật (route thiếu), không
-    // bịa số liệu và không đổi hành vi khi route tồn tại.
-    const ct = (r.headers.get('content-type') || '');
-    if (!ct.includes('application/json')) {
-      throw new Error('route /daoanh/api/admin/gemini-progress chưa tồn tại trên server (HTTP ' + r.status +
-        ') — tab "Tiến Độ Dịch" (Gemini duyệt tên địa danh) chưa có API này. Cần Admin quyết định: tạo route' +
-        ' mới hay dùng nguồn khác (tab "Dịch ID Place" dùng /daoanh/api/dila/stats đã hoạt động).');
-    }
-    const d = await r.json();
-    if (!d.ok) throw new Error(d.error || 'API lỗi');
-    const s = d.summary;
-    document.getElementById('t-total').textContent = fmt(s.total_places);
-    document.getElementById('t-done').textContent = fmt(s.gemini_done);
-    document.getElementById('t-approved').textContent = fmt(s.approved);
-    document.getElementById('t-pending').textContent = fmt(s.pending_review);
-    document.getElementById('t-orphan').textContent = fmt(s.gemini_orphan);
-    document.getElementById('t-last').textContent = s.last_dila_id ? (s.last_dila_id + ' · ' + s.last_created_at) : '—';
-    const pct = s.total_places ? (s.gemini_done * 100 / s.total_places) : 0;
-    document.getElementById('bar-done').style.width = Math.min(100, pct).toFixed(1) + '%';
-    document.getElementById('log').textContent = (s.log_tail || []).join('\n') || 'Chưa có nhật ký batch.';
-    document.getElementById('count').textContent = fmt(d.total) + ' dòng';
-    pages = d.pages || 1;
-    renderRows(d.items);
-    renderPager();
-  } catch (e) {
-    showErr('Không tải được tiến độ: ' + e.message);
-  }
+  // Bug fix 2026-11-14: /daoanh/api/admin/gemini-progress chưa từng tồn tại
+  // trên server (không route trong app.py, không bảng DB lưu gemini_vi cho
+  // place) — trước đây gọi fetch() mỗi lần vào trang (kể cả khi mở thẳng
+  // #t50) nên luôn 404 đỏ trong console/network. Tab này là di tích luồng
+  // Gemini cũ, đã bị thay bằng cổng dịch Codex (T167); không tạo route mới.
+  // Dừng gọi network ở đây — hiển thị tĩnh, các tab khác (Dịch ID Person,
+  // Dịch ID Place, Dịch Nexus, Catalog) không bị ảnh hưởng.
+  document.getElementById('t-total').textContent = '—';
+  document.getElementById('t-done').textContent = '—';
+  document.getElementById('t-approved').textContent = '—';
+  document.getElementById('t-pending').textContent = '—';
+  document.getElementById('t-orphan').textContent = '—';
+  document.getElementById('t-last').textContent = '—';
+  document.getElementById('bar-done').style.width = '0%';
+  document.getElementById('log').textContent = 'Tab đã ngừng dùng — xem ghi chú phía trên.';
+  document.getElementById('count').textContent = '0 dòng';
+  document.getElementById('body').innerHTML =
+    '<tr><td colspan="6" style="color:var(--muted);text-align:center;padding:18px">' +
+    'Tab "Tiến Độ Dịch" (Gemini) đã ngừng dùng — dùng tab "Dịch ID Place"</td></tr>';
+  document.getElementById('pager').innerHTML = '';
 }
 
 function renderRows(items) {
@@ -1852,7 +1871,10 @@ async function psAutoTranslateStart() {
       body: JSON.stringify({ action: 'start' })
     });
     const d = await r.json();
-    if (!d.ok) { el.textContent = 'Lỗi: ' + (d.error || 'không bắt đầu được'); return; }
+    if (!d.ok) {
+      if (isUnauthorizedResp(d)) { el.textContent = SESSION_EXPIRED_MSG; goToLoginExpired(); return; }
+      el.textContent = 'Lỗi: ' + (d.error || 'không bắt đầu được'); return;
+    }
     psAutoTranslateStartPolling();
   } catch (e) {
     el.textContent = 'Lỗi: ' + e.message;
@@ -1868,7 +1890,10 @@ async function psAutoTranslateStop() {
       body: JSON.stringify({ action: 'stop' })
     });
     const d = await r.json();
-    if (!d.ok) { el.textContent = 'Lỗi: ' + (d.error || 'không dừng được'); return; }
+    if (!d.ok) {
+      if (isUnauthorizedResp(d)) { el.textContent = SESSION_EXPIRED_MSG; goToLoginExpired(); return; }
+      el.textContent = 'Lỗi: ' + (d.error || 'không dừng được'); return;
+    }
     el.textContent = 'Đã gửi lệnh dừng — sẽ dừng sau khi xong ID hiện tại…';
     psAutoTranslateFetchStatus();
   } catch (e) {
@@ -1906,7 +1931,15 @@ async function psAutoTranslateFetchStatus() {
     const r = await fetch(API + '/daoanh/api/admin/person_auto_translate/status',
       { headers: { 'X-Session-Token': token() } });
     const d = await r.json();
-    if (!d.ok) return;
+    if (!d.ok) {
+      if (isUnauthorizedResp(d)) {
+        const el = document.getElementById('ps-auto-status');
+        if (el) el.textContent = SESSION_EXPIRED_MSG;
+        if (_psAutoTimer) { clearInterval(_psAutoTimer); _psAutoTimer = null; }
+        goToLoginExpired();
+      }
+      return;
+    }
     psAutoTranslateRenderStatus(d);
     if (d.phase === 'running' || d.phase === 'waiting_quota') {
       psAutoTranslateStartPolling();

@@ -21707,11 +21707,12 @@ def _t73_call_gemini(prompt, source_type=None, source_text=None, conn=None,
     2026-11-14 (T167 Codex/Groq split): hàm này là "chức năng khác" (KHÔNG phải
     đường dịch chính passage/place/person/cbdb qua t167_gateway — các callsite của
     hàm này là relation_evidence/person_bio/web_summary, nay coi là legacy). Điều
-    khiển bằng LEGACY_GROQ_FEATURES (mặc định TẮT), KHÔNG còn đọc LEGACY_LLM_DISABLED
-    — giữ nguyên error string 'legacy_llm_disabled' khi tắt để không đổi contract
-    cho caller cũ.
+    khiển bằng CẢ HAI cờ: chỉ gọi Groq khi LEGACY_GROQ_FEATURES=1 VÀ
+    LEGACY_LLM_DISABLED không chặn (tức LEGACY_LLM_DISABLED=0) — mặc định cả hai
+    đều ở trạng thái tắt nên hàm này vẫn tắt. Giữ nguyên error string
+    'legacy_llm_disabled' khi tắt để không đổi contract cho caller cũ.
     """
-    if not LEGACY_GROQ_FEATURES:
+    if (not LEGACY_GROQ_FEATURES) or LEGACY_LLM_DISABLED:
         return None, None, 'legacy_llm_disabled'
     cfg = _llm_config_read()
     key = cfg.get('groq_key') or GROQ_KEY
@@ -27351,12 +27352,13 @@ def _t126_build_qa_prompt(question, evidence, entities, lock):
 def _t126_call_groq(prompt):
     """Gọi Groq QA. Trả về (text, model, error) — error None=ok.
     2026-11-14 (T167 Codex/Groq split): "chức năng khác" (hỏi đáp công khai
-    /daoanh/api/daitang/qa, KHÔNG có kiểm tra đăng nhập) — điều khiển bằng
-    LEGACY_GROQ_FEATURES (mặc định TẮT), KHÔNG còn đọc LEGACY_LLM_DISABLED.
-    CẢNH BÁO: route này không có auth — bật cờ sẽ tiêu quota Groq cho MỌI
-    người gọi được route công khai; chưa có giới hạn, Admin chưa chọn cách
-    bảo vệ (xem báo cáo T167-codex-translate-split)."""
-    if not LEGACY_GROQ_FEATURES:
+    /daoanh/api/daitang/qa, KHÔNG có kiểm tra đăng nhập) — điều khiển bằng CẢ
+    HAI cờ: chỉ gọi Groq khi LEGACY_GROQ_FEATURES=1 VÀ LEGACY_LLM_DISABLED
+    không chặn (=0) — mặc định cả hai đều tắt nên hàm này vẫn tắt.
+    CẢNH BÁO: route này không có auth — bật cả hai cờ sẽ tiêu quota Groq cho
+    MỌI người gọi được route công khai; chưa có giới hạn, Admin chưa chọn
+    cách bảo vệ (xem báo cáo T167-codex-translate-split)."""
+    if (not LEGACY_GROQ_FEATURES) or LEGACY_LLM_DISABLED:
         return None, None, 'legacy_llm_disabled'
     cfg = _llm_config_read()
     key = cfg.get('groq_key') or GROQ_KEY

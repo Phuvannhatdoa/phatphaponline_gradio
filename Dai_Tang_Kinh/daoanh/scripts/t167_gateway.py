@@ -52,6 +52,11 @@ FORBIDDEN_TRANSLATE_PROVIDERS = {'groq', 'gemini'}
 # TRỰC TIẾP ngoài translate_unit/translate_prompt (không có trong T167 hiện nay).
 LEGACY_LLM_DISABLED = os.environ.get('LEGACY_LLM_DISABLED', '1') != '0'
 
+# 2026-11-14: dự án đã chuyển hẳn sang Codex (cổng dịch chung T167). Groq/Gemini
+# TẮT theo mặc định ở tầng adapter (không xoá code). Đặt LEGACY_LLM_DISABLED=0
+# trong env để bật lại khi cần rollback khẩn cấp.
+LEGACY_LLM_DISABLED = os.environ.get('LEGACY_LLM_DISABLED', '1') != '0'
+
 # Giới hạn ký tự Hán mỗi cửa sổ (D5). Có thể đổi qua biến môi trường.
 WINDOW_MAX_CHARS = int(os.environ.get('T167_WINDOW_MAX_CHARS', '1500'))
 CONTEXT_TAIL_CHARS = 200
