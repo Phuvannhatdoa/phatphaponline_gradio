@@ -19356,6 +19356,21 @@ def entity_canon(entity_id):
             return jsonify({"success": False, "has_data": False, "error": "Entity not found"}), 404
         entity = dict(entity_row)
 
+        # Admin 2026-11-14: với PERSON có bản ghi trong `people` (people.id = entity_id),
+        # tên chính (hiển thị) lấy từ people.name_zh/name_vi — KHÔNG lấy entity.alias_zh.
+        # alias_zh vẫn giữ nguyên trong cột DB và trong danh sách `aliases` phía dưới (chỉ
+        # không còn làm tên chính) vì build_integration_layer.py khớp liên kết đoạn văn CBETA
+        # bằng alias_zh — ghi đè cột sẽ hỏng liên kết khi ETL chạy lại. Với PLACE hoặc người
+        # không có trong `people`, giữ hành vi cũ hoàn toàn (name_zh = alias_zh).
+        person_canonical_zh = None
+        person_canonical_vi = None
+        if entity.get('entity_type') == 'PERSON':
+            people_row = conn.execute(
+                "SELECT name_zh, name_vi FROM people WHERE id = ?", (entity['entity_id'],)).fetchone()
+            if people_row:
+                person_canonical_zh = (people_row['name_zh'] or '').strip() or None
+                person_canonical_vi = (people_row['name_vi'] or '').strip() or None
+
         # Tên Việt ưu tiên từ bản đồ tên (namevi_map_places), fallback alias_vi
         name_vi_row = conn.execute(
             "SELECT name_vi FROM namevi_map_places WHERE dila_id = ? ORDER BY confidence DESC LIMIT 1",
@@ -19363,6 +19378,8 @@ def entity_canon(entity_id):
         name_vi = entity.get('alias_vi') or ''
         if name_vi_row and name_vi_row['name_vi']:
             name_vi = name_vi_row['name_vi']
+        if person_canonical_vi:
+            name_vi = person_canonical_vi
 
         # Danh sách alias từ places_dila (tên Hán chuẩn lưu trữ + raw_xml placeName nếu có)
         aliases = []
@@ -19514,7 +19531,7 @@ def entity_canon(entity_id):
                 "id": entity['entity_id'],
                 "entity_type": entity.get('entity_type'),
                 "name_vi": name_vi,
-                "name_zh": entity.get('alias_zh'),
+                "name_zh": person_canonical_zh or entity.get('alias_zh'),
                 "alias_vi": entity.get('alias_vi'),
                 "alias_zh": entity.get('alias_zh'),
                 "extra_alias": entity.get('extra_alias'),
@@ -19582,6 +19599,25 @@ def entity_unified(entity_id):
         entity = dict(hub)
         # canonical_name = Hán name; canonical_name_vi = Vietnamese name
         entity['canonical_name'] = entity.get('canonical_label')
+
+        # Admin 2026-11-14: với PERSON có bản ghi trong `people` (people.id = entity_id),
+        # tên chính lấy từ people.name_zh/name_vi — KHÔNG lấy entity.alias_zh (alias_zh chỉ
+        # là alias, giữ nguyên trong DB vì build_integration_layer.py khớp liên kết đoạn văn
+        # CBETA bằng cột này). Với PLACE hoặc người không có trong `people`, giữ hành vi cũ.
+        person_canonical_vi = None
+        if entity.get('entity_type') == 'PERSON':
+            people_row = conn.execute(
+                "SELECT name_zh, name_vi FROM people WHERE id = ?", (entity_id,)
+            ).fetchone()
+            if people_row:
+                _p_zh = (people_row['name_zh'] or '').strip()
+                _p_vi = (people_row['name_vi'] or '').strip()
+                if _p_zh:
+                    entity['canonical_name'] = _p_zh
+                    entity['canonical_label'] = _p_zh
+                if _p_vi:
+                    person_canonical_vi = _p_vi
+
         # canonical_name_vi: prefer namevi_map_places; fall back to alias_vi from entity table
         vi_name_row = conn.execute(
             "SELECT name_vi, confidence, source FROM namevi_map_places WHERE dila_id = ? LIMIT 1",
@@ -19591,6 +19627,8 @@ def entity_unified(entity_id):
             entity['canonical_name_vi'] = vi_name_row['name_vi']
         elif 'canonical_name_vi' not in entity:
             entity['canonical_name_vi'] = None
+        if person_canonical_vi:
+            entity['canonical_name_vi'] = person_canonical_vi
 
         # T360 — badge nguồn/độ tin cậy cho canonical_name_vi (cột source/confidence
         # THẬT của namevi_map_places — endpoint này là đường thực tế places.html
