@@ -448,6 +448,52 @@ class TestT50AutoTranslatePerson(unittest.TestCase):
     # ── Thêm 2026-11-14 (1/3): mở rộng từ khoá nhận diện quota ───────────────
     # Test THUẦN HÀM (_t50_auto_is_quota_error), không gọi Codex thật, không chạy
     # worker — đúng yêu cầu "chỉ kiểm bằng test giả lập, KHÔNG gọi Codex thật".
+    # ── 2026-11-15 (bước 1): stderr của codex exec được giữ lại và nhận diện quota ──
+    def test_codex_quota_stderr_is_detected(self):
+        import types
+        fake = types.SimpleNamespace(
+            returncode=1, stdout=b'',
+            stderr=b'ERROR: You have hit your usage limit. Try again later.')
+        orig = self.t167_module.subprocess.run
+        self.t167_module.subprocess.run = lambda *a, **k: fake
+        try:
+            text, err = self.t167_module._call_codex('prompt', 5)
+        finally:
+            self.t167_module.subprocess.run = orig
+        self.assertIsNone(text)
+        self.assertIn('usage limit', err)
+        self.assertTrue(self.app_module._t50_auto_is_quota_error(err))
+
+    # ── 2026-11-15 (bước 2): định danh 'failed' không được ghi cache, đi vào waitlist ──
+    def test_identity_failed_not_written_to_cache(self):
+        self._set_fake_codex(lambda prompt, timeout, key=None:
+                              ('{"bio_concise_vi": "Bản dịch mẫu."}', None))
+        orig = self.app_module._t166_post_check_translation
+
+        def failed_check(conn, src, out, policy=None):
+            return {'ok': False, 'output': '', 'error_code': 'REVIEW_REQUIRED',
+                    'identity_status': 'failed',
+                    'identity_issues': [{'code': 'CANONICAL_INVENTION'}],
+                    'identity_lock_hash': 'x'}
+        self.app_module._t166_post_check_translation = failed_check
+        try:
+            ok, err = self.app_module._t50_auto_start_worker()
+            self.assertTrue(ok, err)
+            self._wait_until(lambda: self._status()['phase'] == 'stopped', timeout=5)
+        finally:
+            self.app_module._t166_post_check_translation = orig
+
+        st = self._status()
+        self.assertEqual(st['pass_count'], 0)
+        conn = self._conn()
+        n_cache = conn.execute(
+            "SELECT COUNT(*) n FROM translation_cache WHERE source_type='dila_card'").fetchone()['n']
+        reasons = [r['reason'] for r in conn.execute(
+            "SELECT reason FROM t50_auto_translate_waitlist").fetchall()]
+        conn.close()
+        self.assertEqual(n_cache, 0, 'Định danh failed không được ghi translation_cache')
+        self.assertTrue(reasons and all(r == 'identity_failed' for r in reasons))
+
     def test_quota_keyword_expansion_heuristic(self):
         f = self.app_module._t50_auto_is_quota_error
         # Nhóm cũ (2026-11-13), phải vẫn nhận đúng.
