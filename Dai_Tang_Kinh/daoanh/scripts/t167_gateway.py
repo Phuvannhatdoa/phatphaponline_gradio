@@ -189,6 +189,16 @@ def build_prompt(kind, source_text, rules, context_tail=''):
 # ── 4. Nhà cung cấp (adapter) ─────────────────────────────────────────────
 # Mỗi adapter trả (text, error). Không retry ở đây; pacing/retry do nơi gọi (D4).
 
+def _codex_error_tail(proc, limit=300):
+    """Đuôi thông báo lỗi của codex exec (stderr trước, rồi stdout), đã gộp khoảng trắng.
+    Dùng để app.py nhận diện quota/rate-limit từ chính thông báo của Codex CLI."""
+    for raw in (proc.stderr, proc.stdout):
+        txt = (raw or b'').decode('utf-8', errors='replace').strip()
+        if txt:
+            return ' '.join(txt.split())[-limit:]
+    return ''
+
+
 def _call_codex(prompt, timeout, key=None):
     exe = shutil.which('codex') or 'codex'
     with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False, encoding='utf-8') as tf:
@@ -199,7 +209,12 @@ def _call_codex(prompt, timeout, key=None):
             cwd=DAOANH_DIR, capture_output=True, timeout=timeout,
             input=prompt.encode('utf-8'))
         if proc.returncode != 0:
-            return None, f'codex_exit_{proc.returncode}'
+            # 2026-11-15: trước đây chỉ trả 'codex_exit_<n>' và bỏ stderr, nên lỗi hết
+            # quota của Codex không bao giờ khớp từ khoá ở app.py (_t50_auto_is_quota_error)
+            # và worker không chờ 5h. Giữ đuôi stderr/stdout (300 ký tự) trong thông báo lỗi.
+            tail = _codex_error_tail(proc)
+            return None, (f'codex_exit_{proc.returncode}: {tail}' if tail
+                          else f'codex_exit_{proc.returncode}')
         if not os.path.isfile(out_file):
             return None, 'no_output_file'
         with open(out_file, 'r', encoding='utf-8') as f:

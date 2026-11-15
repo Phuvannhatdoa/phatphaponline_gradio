@@ -22928,6 +22928,14 @@ def _t50_auto_translate_dila_card(conn, person_id):
     t166 = _t166_post_check_translation(conn, _res_src, vi_json,
                                         policy=_t166_identity_lock_policy(conn))
 
+    # 2026-11-15: định danh 'failed' (tên bịa / Hán còn sót chặn cứng) KHÔNG được ghi DB
+    # dù cổng PASS — đưa vào hàng chờ để admin xem. Trước đây đoạn này vẫn ghi status='auto'.
+    if t166['identity_status'] == 'failed':
+        codes = ', '.join(sorted({str(i.get('code')) for i in (t166['identity_issues'] or [])}))
+        return {'status': 'fail', 'reason': 'identity_failed',
+                'detail': 'Định danh không đạt, chưa lưu: ' + (codes or 'không rõ'),
+                'missing_fields': []}
+
     rv = lock['rules_version']
     tid, _replaced = _t165_write_cache(
         conn, src_hash, 'dila_card', person_id,
