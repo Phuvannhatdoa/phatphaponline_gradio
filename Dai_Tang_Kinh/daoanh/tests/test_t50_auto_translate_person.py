@@ -495,6 +495,27 @@ class TestT50AutoTranslatePerson(unittest.TestCase):
         self.assertEqual(n_cache, 0, 'Định danh failed không được ghi translation_cache')
         self.assertTrue(reasons and all(r == 'identity_failed' for r in reasons))
 
+    # 2026-11-15: báo Admin khi 1 lượt dịch tự động xong (không báo khi Admin tự Dừng).
+    def test_worker_completion_notifies_once(self):
+        calls = []
+        orig = self.app_module._notify_translate_done
+        self.app_module._notify_translate_done = lambda title, msg: calls.append(title)
+        self._set_fake_codex(lambda prompt, timeout, key=None:
+                              ('{"bio_concise_vi": "Bản dịch mẫu."}', None))
+        try:
+            ok, err = self.app_module._t50_auto_start_worker()
+            self.assertTrue(ok, err)
+            self._wait_until(lambda: self._status()['phase'] == 'completed', timeout=5)
+            self._wait_until(lambda: not self._status()['thread_alive'], timeout=5)
+        finally:
+            self.app_module._notify_translate_done = orig
+        self.assertEqual(len(calls), 1)
+        self.assertIn('xong 1 lượt', calls[0])
+
+    def test_notify_endpoint_requires_session(self):
+        r = self.client.post('/daoanh/api/admin/notify-translate-done', json={'title': 't'})
+        self.assertEqual(r.status_code, 403)
+
     def test_stats_exposes_last_dila_card_at(self):
         # 2026-11-15: ô "Lần chạy gần nhất" trên UI lấy từ đây.
         conn = self._conn()

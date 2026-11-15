@@ -1862,8 +1862,21 @@ function psAbortJob(msg) {
   logEl.scrollTop = logEl.scrollHeight;
   _psJobQueue = [];
   _psJobIndex = 0;
+  psNotifyDone('Dịch ID Person: đã dừng', msg + ' Vào kiểm tra kết quả.');
   psLoadStats();
   psLoadList(false);
+}
+
+/* 2026-11-15: báo Admin qua notify_done.ps1 (server chạy script trên máy local). Lỗi gọi
+   không làm hỏng luồng dịch — chỉ ghi vào log. */
+function psNotifyDone(title, message) {
+  try {
+    fetch(API + '/daoanh/api/admin/notify-translate-done', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
+      body: JSON.stringify({ title: title, message: message })
+    }).catch(() => {});
+  } catch (e) { /* bỏ qua */ }
 }
 
 function psJobComplete() {
@@ -1875,6 +1888,7 @@ function psJobComplete() {
   const logEl = document.getElementById('ps-job-log');
   logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ✅ HOÀN TẤT: ' + _psJobStats.done + ' thành công, ' + _psJobStats.error + ' lỗi, ' + _psJobStats.rateLimit + ' rate-limit';
   logEl.scrollTop = logEl.scrollHeight;
+  psNotifyDone('Dịch ID Person: xong 1 lượt', 'Thành công ' + _psJobStats.done + ', lỗi ' + _psJobStats.error + '. Vào kiểm tra kết quả.');
   psLoadStats();
   psLoadList(false);
 }
