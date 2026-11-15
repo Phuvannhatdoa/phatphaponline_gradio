@@ -9769,6 +9769,13 @@ def api_dila_persons_search():
             it['dila_card_cached'] = bool(raw_vi)
             it['dila_card_missing'] = missing_i
             it['dila_card_done'] = (len(missing_i) == 0)
+            # BUG-NOZH-A000057 (2026-11-15) — has_bio_zh từ SQL (LENGTH(p.bio)>0)
+            # chỉ xét 1 cột; đè lại bằng kiểm tra TOÀN BỘ trường Hán nguồn
+            # (bio + extra DILA) qua _t148_dila_has_han_source(src_i), cùng
+            # nguồn src_i đã dùng tính dila_card_missing phía trên — để tab
+            # "Dịch ID Person" không gắn nhầm "Không Hán văn" cho id có Hán
+            # văn (ví dụ bio_extensive/listbibl/works_tripitaka) chỉ chưa dịch.
+            it['has_bio_zh'] = _t148_dila_has_han_source(src_i)
             # Bug: cột "Triều đại" (tab Dịch ID Person) hiển thị thẳng
             # people.dynasty (Hán gốc) — nay tra qua dila_catalog_works
             # (xem _t453_translate_dynasty). dynasty_vi=None khi không khớp
@@ -22393,6 +22400,28 @@ def _t148_dila_missing_fields(source_data, vi_dict):
         if not has_vi:
             missing.append(label)
     return missing
+
+
+def _t148_dila_has_han_source(source_data):
+    """BUG-NOZH-A000057 (2026-11-15) — true nếu `source_data` (bio + extra DILA:
+    bio_extensive, listbibl, works_tripitaka, works_by, death_note, ...) có ÍT
+    NHẤT 1 trường Hán văn, dùng ĐÚNG schema _DILA_FIELD_LABELS (không phải chỉ
+    cột people.bio). Tái dùng _t148_dila_missing_fields với vi_dict rỗng: field
+    nào có Hán nguồn sẽ luôn bị báo "thiếu" khi so với bản dịch rỗng, nên
+    len(...) > 0 tương đương "có ít nhất 1 trường Hán văn". Không nhân đôi
+    logic has_src để tránh lệch schema giữa 2 hàm.
+
+    Root cause bug: API /daoanh/api/dila/persons tính has_bio_zh bằng
+    LENGTH(COALESCE(people.bio,''))>0 — chỉ xét 1/~10 trường Hán. Person như
+    A000057 có people.bio NULL nhưng DILA XML (ttl_v2_source_records,
+    kind='DILA_XML') có <note type="extensive"> (tiểu sử Hán đầy đủ) +
+    <listBibl> (CBETA) + worksInTripitaka/worksBy — tức CÓ Hán văn thật,
+    chỉ chưa được dịch. UI (translation_progress.html psRenderRows) dùng
+    has_bio_zh để chọn nhãn "⏳ Chờ dịch" vs "— Không Hán văn" (và lọc
+    nozh/pending) — SAI nhãn thành "Không Hán văn" dù có Hán văn chưa dịch.
+    Fix tại lớp API/resolver (không patch UI): tính lại has_bio_zh từ CÙNG
+    nguồn src_i (bio + extra) đã dùng để tính dila_card_missing, ngay dưới."""
+    return len(_t148_dila_missing_fields(source_data, {})) > 0
 
 
 # T524 (BUG-052 follow-up, 2026-11-07): retry có chờ cho nhánh gọi Groq của
