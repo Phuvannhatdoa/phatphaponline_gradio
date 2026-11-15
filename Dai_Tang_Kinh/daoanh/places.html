@@ -761,6 +761,10 @@
                     <button id="lineage-edge-legend-toggle" style="background:none;border:1px solid var(--da-border);border-radius:4px;color:var(--da-text);font-size:10px;padding:1px 6px;cursor:pointer">–</button>
                   </div>
                   <div id="lineage-edge-legend-body" style="margin-top:6px"></div>
+                  <!-- fix_popup_legend_content (2026-11-15): mirror #lineage-edge-warning (mục 8,
+                       cảnh báo đồng thuận) từ Panel trái vào popup nổi — cùng 1 nguồn dữ liệu,
+                       không hard-code lại câu chữ. Xem _t410RenderEdgeLegend(). -->
+                  <div id="lineage-edge-warning-float" style="margin-top:7px;font-size:11px;color:var(--da-amber,#fbbf24);overflow-wrap:break-word"></div>
                 </div>
                 <div id="lineage-inspector" style="flex:0 0 300px;border-left:1px solid var(--da-border);background:var(--da-card);display:flex;flex-direction:column;min-height:0;align-self:stretch">
                   <div style="flex:1 1 50%;min-height:0;overflow-y:auto;padding:12px;box-sizing:border-box">
@@ -6796,11 +6800,18 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
         // Legend tĩnh nằm trong #lineage-edge-legend (panel trái); khối nổi trên canvas
         // (#lineage-edge-legend-float) copy nội dung từ đó để chỉ có 1 nguồn sự thật.
         // Không tự suy đoán divergence ở client — chỉ đọc tree_status từ API.
+        // fix_popup_legend_content (2026-11-15): trước đây chỉ copy div:nth-child(2) (6 mục màu),
+        // thiếu mục 7 "Trục tổ sư chính..." (div:nth-child(3)) và mục 8 cảnh báo đồng thuận
+        // (#lineage-edge-warning) -> popup hiển thị thiếu/không khớp Panel trái. Nay copy thêm
+        // nth-child(3) một lần (tĩnh) và mirror textContent cảnh báo mỗi lần render (động) —
+        // vẫn 1 nguồn sự thật duy nhất, không hard-code lại câu chữ ở nơi khác.
         function _t410RenderEdgeLegend(treeStatus) {
-            const src = document.querySelector('#lineage-edge-legend > div:nth-child(2)');
             const body = document.getElementById('lineage-edge-legend-body');
-            if (src && body && !body.childElementCount) {
-                body.innerHTML = src.innerHTML;
+            if (body && !body.childElementCount) {
+                const items = document.querySelector('#lineage-edge-legend > div:nth-child(2)');
+                const note = document.querySelector('#lineage-edge-legend > div:nth-child(3)');
+                if (items) body.innerHTML = items.innerHTML;
+                if (note) body.insertAdjacentHTML('beforeend', note.outerHTML);
             }
             const warn = document.getElementById('lineage-edge-warning');
             if (warn) {
@@ -6809,6 +6820,10 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 warn.textContent = hasDiv
                     ? ('⚠ ' + n + ' cạnh trong pháp hệ đang xem chỉ được 1 nguồn ghi nhận (chưa đồng thuận).')
                     : '';
+            }
+            const floatWarn = document.getElementById('lineage-edge-warning-float');
+            if (floatWarn && warn) {
+                floatWarn.textContent = warn.textContent;
             }
         }
         // T410: nút thu gọn/mở khối chú thích nổi trên canvas (không che nút).

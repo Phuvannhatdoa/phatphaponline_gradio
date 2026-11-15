@@ -7298,12 +7298,12 @@ def api_monk_lineage_tree(dila_id):
 
             # BFS lên (thầy)
             frontier = [dila_id]
-            depth = {dila_id: 0}
+            up_depth = {dila_id: 0}
             seen_up = {dila_id}
             while frontier:
                 nxt = []
                 for pid in frontier:
-                    if depth[pid] >= up:
+                    if up_depth[pid] >= up:
                         continue
                     nb, _cnt = _t426_neighbors_view(conn, pid, 'up', view_name)
                     for nbv in nb:
@@ -7311,7 +7311,7 @@ def api_monk_lineage_tree(dila_id):
                         if nid in seen_up:
                             continue
                         seen_up.add(nid)
-                        depth[nid] = depth[pid] + 1
+                        up_depth[nid] = up_depth[pid] + 1
                         nodes.setdefault(nid, _t86_person_info(conn, nid))
                         node_origin.setdefault(nid, _t86_origin_place(conn, nid))
                         # edge assertions từ lineage_edge_assertions để lấy màu/by source
@@ -7341,16 +7341,16 @@ def api_monk_lineage_tree(dila_id):
                             "is_divergence": _yfork['is_divergence'],
                         })
                         nxt.append(nid)
-                frontier = [x for x in nxt if depth.get(x, 999) < up]
+                frontier = [x for x in nxt if up_depth.get(x, 999) < up]
 
             # BFS xuống (trò)
             frontier = [dila_id]
-            depth = {dila_id: 0}
+            down_depth = {dila_id: 0}
             seen_dn = {dila_id}
             while frontier:
                 nxt = []
                 for pid in frontier:
-                    if depth[pid] >= down:
+                    if down_depth[pid] >= down:
                         continue
                     nb, _cnt = _t426_neighbors_view(conn, pid, 'down', view_name)
                     for nbv in nb:
@@ -7358,7 +7358,7 @@ def api_monk_lineage_tree(dila_id):
                         if nid in seen_dn:
                             continue
                         seen_dn.add(nid)
-                        depth[nid] = depth[pid] + 1
+                        down_depth[nid] = down_depth[pid] + 1
                         nodes.setdefault(nid, _t86_person_info(conn, nid))
                         node_origin.setdefault(nid, _t86_origin_place(conn, nid))
                         _e138_src = view_name.upper() if view_name in ('dila', 'marcus', 'ttl') else None
@@ -7385,27 +7385,30 @@ def api_monk_lineage_tree(dila_id):
                             "is_divergence": _yfork['is_divergence'],
                         })
                         nxt.append(nid)
-                frontier = [x for x in nxt if depth.get(x, 999) < down]
+                frontier = [x for x in nxt if down_depth.get(x, 999) < down]
 
             # đánh dấu expandable
+            # T532: up_excess phải dùng up_depth (BFS lên), down_excess phải dùng
+            # down_depth (BFS xuống) — trước đây cả hai dùng chung biến `depth`
+            # bị BFS xuống ghi đè, nên up_excess luôn tính nhầm theo độ sâu xuống.
             for pid in list(nodes.keys()):
                 _, uc = _t426_neighbors_view(conn, pid, 'up', view_name)
                 _, dc = _t426_neighbors_view(conn, pid, 'down', view_name)
-                if uc > 0 and depth.get(pid, 0) >= up:
+                if uc > 0 and up_depth.get(pid, 0) >= up:
                     up_excess.add(pid)
-                if dc > 0 and depth.get(pid, 0) >= down:
+                if dc > 0 and down_depth.get(pid, 0) >= down:
                     down_excess.add(pid)
 
             source_desc = f"VIEW T425: {view_name}" + (f" (trees={','.join(trees)})" if trees else "")
         else:
             # T158: BFS lên (thầy) — dùng lineage_edge_consensus
             frontier = [dila_id]
-            depth = {dila_id: 0}
+            up_depth = {dila_id: 0}
             seen_up = {dila_id}
             while frontier:
                 nxt = []
                 for pid in frontier:
-                    if depth[pid] >= up:
+                    if up_depth[pid] >= up:
                         continue
                     nb, _cnt = _t158_neighbors_consensus(conn, pid, 'up', inc_single)
                     # BUG-025 (2026-10-11): disciple có thể có >=2 ứng viên thầy (DILA/Marcus
@@ -7430,7 +7433,7 @@ def api_monk_lineage_tree(dila_id):
                         if nid in seen_up:
                             continue
                         seen_up.add(nid)
-                        depth[nid] = depth[pid] + 1
+                        up_depth[nid] = up_depth[pid] + 1
                         nodes.setdefault(nid, _t86_person_info(conn, nid))
                         node_origin.setdefault(nid, _t86_origin_place(conn, nid))
                         _e138 = _t138_edge_assertions(conn, nid, pid)
@@ -7455,16 +7458,16 @@ def api_monk_lineage_tree(dila_id):
                             "is_divergence": _yfork['is_divergence'],
                         })
                         nxt.append(nid)
-                frontier = [x for x in nxt if depth.get(x, 999) < up]
+                frontier = [x for x in nxt if up_depth.get(x, 999) < up]
 
             # T158: BFS xuống (trò) — dùng lineage_edge_consensus
             frontier = [dila_id]
-            depth = {dila_id: 0}
+            down_depth = {dila_id: 0}
             seen_dn = {dila_id}
             while frontier:
                 nxt = []
                 for pid in frontier:
-                    if depth[pid] >= down:
+                    if down_depth[pid] >= down:
                         continue
                     nb, _cnt = _t158_neighbors_consensus(conn, pid, 'down', inc_single)
                     for nbv in nb:
@@ -7472,7 +7475,7 @@ def api_monk_lineage_tree(dila_id):
                         if nid in seen_dn:
                             continue
                         seen_dn.add(nid)
-                        depth[nid] = depth[pid] + 1
+                        down_depth[nid] = down_depth[pid] + 1
                         nodes.setdefault(nid, _t86_person_info(conn, nid))
                         node_origin.setdefault(nid, _t86_origin_place(conn, nid))
                         _e138 = _t138_edge_assertions(conn, pid, nid)
@@ -7497,15 +7500,18 @@ def api_monk_lineage_tree(dila_id):
                             "is_divergence": _yfork['is_divergence'],
                         })
                         nxt.append(nid)
-                frontier = [x for x in nxt if depth.get(x, 999) < down]
+                frontier = [x for x in nxt if down_depth.get(x, 999) < down]
 
             # đánh dấu expandable dựa trên consensus (không phải marcus_networks)
+            # T532: tách up_depth/down_depth (xem chú thích ở nhánh VIEW T425 trên) —
+            # trước đây `depth` của BFS xuống ghi đè `depth` của BFS lên, nên
+            # up_excess/has_more_up tính nhầm theo độ sâu xuống.
             for pid in list(nodes.keys()):
                 _, uc = _t158_neighbors_consensus(conn, pid, 'up', inc_single)
                 _, dc = _t158_neighbors_consensus(conn, pid, 'down', inc_single)
-                if uc > 0 and depth.get(pid, 0) >= up:
+                if uc > 0 and up_depth.get(pid, 0) >= up:
                     up_excess.add(pid)
-                if dc > 0 and depth.get(pid, 0) >= down:
+                if dc > 0 and down_depth.get(pid, 0) >= down:
                     down_excess.add(pid)
 
             source_desc = "consensus:>=2/4 sources (DILA, Marcus, TTL, Lineage)"
@@ -7767,13 +7773,17 @@ def api_monk_ancestor_path(dila_id):
                 cur = parent.get(cur)
             # chain_ids = [root, ..., dila_id]
         else:
-            # Không tìm thấy root — trả partial chain từ người xa nhất đến dila_id
-            # Tìm node có depth lớn nhất (xa nhất, chưa có cha trong BFS)
-            top_nodes = [k for k, v in parent.items() if v is None and k != dila_id]
-            if not top_nodes:
-                top_nodes = [dila_id]
-            # Lấy chain từ top_node[0] (thường chỉ có 1 nhánh chính)
-            cur = top_nodes[0]
+            # Không tìm thấy root — trả partial chain từ người xa nhất đến dila_id.
+            # parent[k] chỉ là None cho chính dila_id (gốc BFS), nên không thể lọc theo
+            # v is None để tìm "đỉnh" — phải chọn node có depth_map lớn nhất (xa dila_id
+            # nhất theo chuỗi thầy đã duyệt được).
+            if depth_map:
+                max_d = max(depth_map.values())
+                top_candidates = [k for k, v in depth_map.items() if v == max_d]
+            else:
+                top_candidates = [dila_id]
+            # Nhiều node cùng depth lớn nhất (nhiều nhánh) → lấy node đầu tiên gặp trong BFS
+            cur = top_candidates[0]
             while cur is not None:
                 chain_ids.append(cur)
                 cur = parent.get(cur)
