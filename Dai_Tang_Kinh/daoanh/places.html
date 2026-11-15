@@ -574,8 +574,14 @@
             <div id="lineage-sidebar" style="border:1px solid var(--da-border);border-radius:8px;background:var(--da-card);padding:12px">
               <div style="font-size:15px;font-weight:800;color:var(--da-text);margin-bottom:6px" id="lineage-sidebar-title">Pháp hệ truyền thừa</div>
               <!-- T232: số đời inline (từ places-generation-v2.js, thay corner panel) -->
+              <!-- fix_lineage22_duplicate_text (2026-11-15): đã bỏ dòng tiêu đề tĩnh
+                   "Pháp mạch · theo từng hệ truyền thừa" theo yêu cầu Admin — nội dung dòng
+                   này + dòng "Chưa xác định số đời: ..." (sinh động trong
+                   admin/places-generation-v2.js) bị coi là dư thừa ở vị trí ngay dưới tiêu đề
+                   "Pháp hệ · ..." khi popup "❓ Chú giải" đã có đủ "Cách đọc cây truyền thừa".
+                   Vẫn giữ #lineage-gen-v2-body để hiển thị "Truyền Thừa X · Đời thứ N" (thông
+                   tin số đời hữu ích) khi tính được — xem renderInto() trong file JS đó. -->
               <div id="lineage-gen-v2-inline" style="display:none;margin-bottom:8px;padding-bottom:10px;border-bottom:1px solid var(--da-border)">
-                <div style="font-size:10px;font-weight:700;color:var(--da-muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:5px">Pháp mạch · theo từng hệ truyền thừa</div>
                 <div id="lineage-gen-v2-body"></div>
               </div>
               <!-- T410 (2026-10-19): "Cách đọc cây truyền thừa" — MÀU THEO NGUỒN -->

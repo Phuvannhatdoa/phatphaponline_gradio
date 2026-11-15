@@ -8,7 +8,6 @@ const inlineWrap=()=>document.getElementById('lineage-gen-v2-inline');
 /* Corner panel legacy — ẩn khi dùng inline mode */
 const panel=document.createElement('section');panel.id='lineage-generation-v2';panel.style.cssText='position:fixed;right:16px;bottom:18px;width:min(360px,calc(100vw - 32px));max-height:42vh;overflow:auto;padding:14px;background:#020617;color:#e2e8f0;border:1px solid #d97706;border-radius:10px;z-index:70;font-family:Inter,sans-serif;font-size:12px;box-shadow:0 8px 24px #0008';
 const cornerTitle=document.createElement('h3');cornerTitle.textContent='Pháp mạch · theo từng hệ truyền thừa';cornerTitle.style.cssText='margin:0 0 8px;font-size:14px;color:#fbbf24';panel.append(cornerTitle);const box=document.createElement('div');panel.append(box);panel.hidden=true;document.body.append(panel);
-const states={candidate:'Dự kiến',derived_reviewable:'Suy dẫn · cần trình duyệt',conflict:'Mâu thuẫn',unreachable:'Chưa nối tới mốc',missing_anchor:'Chưa khóa mốc',incomplete:'Thiếu dữ liệu',resource_limit:'Vượt giới hạn'};
 function renderInto(container,id,data,wrap){
   container.replaceChildren();
   /* Chỉ hiển thị dòng có số xác định (number !== null) và
@@ -18,24 +17,14 @@ function renderInto(container,id,data,wrap){
     return r.number!==null && !(r.label&&r.label.includes('Thích Ca 1'));
   });
   if(!visible.length){
-    if(!results.length){if(wrap)wrap.style.display='none';return;}
-    /* BUG-027: đã tính xong nhưng không hệ nào chốt được số đời — giải thích lý do theo status,
-       KHÔNG ẩn panel (trước đây wrap.style.display='none' khiến panel biến mất không lý do). */
-    var counts={};
-    results.forEach(function(r){var st=r.status||'incomplete';counts[st]=(counts[st]||0)+1;});
-    var parts=[];
-    if(counts.unreachable)parts.push(counts.unreachable+' tông chưa nối tới mốc');
-    if(counts.missing_anchor)parts.push(counts.missing_anchor+' tông thiếu mốc');
-    if(counts.conflict)parts.push(counts.conflict+' tông mâu thuẫn đường truyền');
-    Object.keys(counts).forEach(function(st){
-      if(st==='unreachable'||st==='missing_anchor'||st==='conflict')return;
-      var label=states[st]||st;
-      parts.push(counts[st]+' tông '+label.toLowerCase());
-    });
-    var msg=document.createElement('div');
-    msg.style.cssText='font-size:11px;color:var(--da-muted,#94a3b8);line-height:1.6;padding:4px 0;word-break:break-word;white-space:normal';
-    msg.textContent='Chưa xác định số đời: '+(parts.length?parts.join(', ')+'.':'không có hệ truyền thừa nào tính được.');
-    container.append(msg);
+    /* fix_lineage22_duplicate_text (2026-11-15): trước đây ở đây dựng câu "Chưa xác định số
+       đời: N tông chưa nối tới mốc, ..." — Admin yêu cầu bỏ hẳn (không chỉ ẩn bằng CSS) vì dư
+       thừa ngay dưới tiêu đề "Pháp hệ · ..." khi popup "❓ Chú giải" đã có đủ "Cách đọc cây
+       truyền thừa". Giữ nguyên hành vi chống BUG-027: khi ĐÃ có results (chỉ là không hệ nào
+       chốt được số đời), KHÔNG ẩn wrap (tránh tái diễn "panel biến mất không lý do") — chỉ để
+       container trống, không dựng câu giải thích nữa. Khi HOÀN TOÀN không có result nào thì vẫn
+       ẩn wrap như trước. */
+    if(!results.length){if(wrap)wrap.style.display='none';}
     return;
   }
   visible.forEach(function(r){
