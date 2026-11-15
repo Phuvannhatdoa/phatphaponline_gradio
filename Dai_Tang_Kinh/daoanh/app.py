@@ -23060,6 +23060,39 @@ def _t50_auto_record_call():
         _T50AUTO_STATE['last_update_at'] = datetime.utcnow().isoformat()
 
 
+def _notify_translate_done(title, message):
+    """2026-11-15: gọi scripts/notify_done.ps1 (nhân vật Tiểu Thiên + tiếng ting) để Admin
+    biết 1 lượt dịch đã xong/đã dừng và vào kiểm tra kết quả. Chạy nền (Popen), không
+    chặn worker/request; mọi lỗi chỉ ghi log, KHÔNG làm hỏng luồng dịch."""
+    try:
+        import subprocess
+        base = os.path.dirname(os.path.abspath(__file__))
+        script = os.path.join(base, 'scripts', 'notify_done.ps1')
+        if not os.path.isfile(script):
+            app.logger.warning('notify_done.ps1 không tồn tại: %s', script)
+            return
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        subprocess.Popen(
+            ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script,
+             '-Title', title, '-Message', message],
+            creationflags=flags)
+    except Exception as e:
+        app.logger.error('Không gọi được notify_done.ps1: %s', e)
+
+
+@app.route('/daoanh/api/admin/notify-translate-done', methods=['POST'])
+def api_notify_translate_done():
+    """POST {title?, message?} — tốp 20 thủ công gọi khi xong/dừng để Admin được báo."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    body = request.get_json(silent=True) or {}
+    title = (body.get('title') or 'Dịch ID Person: xong 1 lượt')[:120]
+    message = (body.get('message') or 'Vào Dịch ID Person để kiểm tra kết quả.')[:300]
+    _notify_translate_done(title, message)
+    return jsonify({'ok': True})
+
+
 def _t50_auto_worker_loop(stop_event):
     """Chạy trong thread daemon riêng. 1 sqlite connection riêng cho cả đời worker
     (đóng ở finally). KHÔNG raise ra ngoài — mọi lỗi/exception khi dịch 1 ID được bắt
@@ -23165,6 +23198,20 @@ def _t50_auto_worker_loop(stop_event):
                 _T50AUTO_STATE['phase'] = 'stopped'
             _T50AUTO_STATE['current_id'] = None
             _T50AUTO_STATE['thread_alive'] = False
+            snap = dict(_T50AUTO_STATE)
+        # 2026-11-15: báo Admin khi 1 lượt dịch tự động KẾT THÚC (hoàn tất hoặc dừng do lỗi),
+        # KHÔNG báo khi Admin tự bấm Dừng (stop_event đã set).
+        if not stop_event.is_set():
+            if snap.get('phase') == 'completed':
+                _notify_translate_done(
+                    'Dịch tự động: xong 1 lượt',
+                    'Đạt {} ID, lỗi {} (vào hàng chờ). Vào Dịch ID Person để kiểm tra.'.format(
+                        snap.get('pass_count', 0), snap.get('fail_count', 0)))
+            elif snap.get('phase') == 'stopped':
+                _notify_translate_done(
+                    'Dịch tự động: đã dừng',
+                    'Dừng do lỗi liên tiếp hoặc hết quota. Đạt {}, lỗi {}. Vào Dịch ID Person để kiểm tra.'.format(
+                        snap.get('pass_count', 0), snap.get('fail_count', 0)))
         conn.close()
 
 
