@@ -1475,6 +1475,11 @@ async function psLoadStats() {
     document.getElementById('ps-total').textContent = fmt(d.total);
     document.getElementById('ps-translated').textContent = fmt(d.translated_saved);
     document.getElementById('ps-card-cached').textContent = fmt(d.dila_card_cached || 0);
+    // 2026-11-15: ô "Lần chạy gần nhất" — thời điểm ghi bản dịch DILA card gần nhất
+    // (lấy từ server, không lưu localStorage để mọi máy/phiên đều thấy cùng một mốc).
+    const lastAt = d.last_dila_card_at ? new Date(d.last_dila_card_at) : null;
+    document.getElementById('ps-last').textContent = (lastAt && !isNaN(lastAt))
+      ? lastAt.toLocaleString('vi-VN', { hour12: false }) : '—';
     document.getElementById('ps-draft').textContent = fmt(d.translated_draft);
     document.getElementById('pagetab-person-cnt').textContent = '(' + fmt(d.total) + ')';
     const withBio = d.with_bio_zh;
