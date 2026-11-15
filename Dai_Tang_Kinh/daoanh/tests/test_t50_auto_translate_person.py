@@ -495,6 +495,25 @@ class TestT50AutoTranslatePerson(unittest.TestCase):
         self.assertEqual(n_cache, 0, 'Định danh failed không được ghi translation_cache')
         self.assertTrue(reasons and all(r == 'identity_failed' for r in reasons))
 
+    def test_stats_exposes_last_dila_card_at(self):
+        # 2026-11-15: ô "Lần chạy gần nhất" trên UI lấy từ đây.
+        conn = self._conn()
+        # fixture people tối giản — thêm các cột endpoint stats cần (DB thật đã có sẵn).
+        for col in ('sect', 'dynasty', 'bio', 'bio_vi'):
+            try:
+                conn.execute('ALTER TABLE people ADD COLUMN %s TEXT' % col)
+            except sqlite3.OperationalError:
+                pass  # đã tồn tại
+        conn.execute(
+            "INSERT INTO translation_cache (source_hash, source_type, entity_id, source_text, "
+            "translated_text, model_id, rules_version, status, updated_at) "
+            "VALUES ('hlast','dila_card','A000001','s','t','m','r1','auto','2026-11-15T10:00:00')")
+        conn.commit()
+        conn.close()
+        r = self.client.get('/daoanh/api/dila/persons/stats', headers=self._auth())
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()['last_dila_card_at'], '2026-11-15T10:00:00')
+
     # ── 2026-11-15 (bước 3): tốp 20 thủ công dùng chung quy tắc quota với worker ──
     def _manual_post(self, pid='A000001'):
         return self.client.post('/daoanh/api/person/%s/dila_translate' % pid,

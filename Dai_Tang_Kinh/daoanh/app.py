@@ -9863,10 +9863,16 @@ def api_dila_persons_stats():
             "SELECT COUNT(DISTINCT entity_id) FROM translation_cache "
             "WHERE source_type='dila_card' AND status != 'invalidated'"
         ).fetchone()[0]
+        # 2026-11-15: thời điểm ghi bản dịch DILA card gần nhất (cho ô "Lần chạy gần nhất"
+        # trên UI — trước đây ô này luôn hiện "—" vì JS không bao giờ điền).
+        last_dila_card_at = conn.execute(
+            "SELECT MAX(updated_at) FROM translation_cache WHERE source_type='dila_card'"
+        ).fetchone()[0]
         conn.close()
         return jsonify({"ok": True, "total": total, "with_bio_zh": with_bio,
                         "translated_saved": saved, "translated_draft": drafted,
                         "dila_card_cached": dila_card_cached,
+                        "last_dila_card_at": last_dila_card_at,
                         "by_category": [{"note_category": r['sect'], "n": r['n']} for r in sects],
                         "by_country": [{"country": r['dynasty'], "n": r['n']} for r in dynasties]})
     except Exception as e:
