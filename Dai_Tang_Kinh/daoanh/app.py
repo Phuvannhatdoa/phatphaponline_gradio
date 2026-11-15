@@ -22592,9 +22592,24 @@ def api_person_dila_translate(person_id):
         # Chỉ lưu khi đầu ra là JSON hợp lệ (PASS); còn lại trả 422, không ghi cache.
         if not _T167_APP_OK:
             return jsonify({"ok": False, "error": "Cổng dịch T167 không khả dụng"}), 503
+        # 2026-11-15 (bước 3): cùng quy tắc quota với worker tự động.
+        #   - Worker tự động đang chạy → 409 (không gọi Codex song song).
+        #   - Lỗi hết quota → 429 error_type='quota_exceeded' để UI DỪNG tốp 20 ngay
+        #     (trước đây UI chờ 'rate_limit' nhưng backend không bao giờ trả giá trị đó).
+        if not _t50_manual_try_begin():
+            return jsonify({"ok": False, "error_type": 'auto_running',
+                            "error": "Đang có Dịch tự động chạy — dừng worker trước khi dịch tay"}), 409
         prompt = _build_dila_card_prompt(source_data, lock, person_name_lock)
-        res = _t167.translate_prompt('person', prompt, f'dila:{person_id}', 'codex', timeout=300)
+        try:
+            res = _t167.translate_prompt('person', prompt, f'dila:{person_id}', 'codex', timeout=300)
+        finally:
+            _t50_manual_end()
+            _t50_auto_record_call()
         if not res['ok']:
+            if _t50_auto_is_quota_error(res.get('error') or ''):
+                return jsonify({"ok": False, "error_type": 'quota_exceeded',
+                                "error": "Hết quota Codex — dừng tốp 20, thử lại sau khi reset",
+                                "detail": res['error']}), 429
             return jsonify({"ok": False, "error_type": 'api_error',
                             "error": "Dịch thất bại — thử lại sau", "detail": res['error']}), 503
         if not res['write_allowed']:
@@ -22635,6 +22650,15 @@ def api_person_dila_translate(person_id):
         t166 = _t166_post_check_translation(
             conn, _res_src, vi_json,
             policy=_t166_identity_lock_policy(conn))
+
+        # 2026-11-15 (bước 3): định danh 'failed' KHÔNG ghi translation_cache — cùng
+        # quy tắc với worker tự động (_t50_auto_translate_dila_card). Trả 422 để UI
+        # tính là FAIL, không đánh dấu done.
+        if t166['identity_status'] == 'failed':
+            codes = sorted({str(i.get('code')) for i in (t166['identity_issues'] or [])})
+            return jsonify({"ok": False, "error_type": 'identity_failed', "status": 'failed',
+                            "error": "Định danh không đạt, chưa lưu: " + (', '.join(codes) or 'không rõ'),
+                            "identity_issues": t166['identity_issues']}), 422
 
         rv = lock['rules_version']
         now = datetime.now().isoformat()
@@ -22714,6 +22738,10 @@ _T50AUTO_STATE = {
     'consecutive_fail_count': 0,   # lỗi FAIL liên tiếp (không tính quota) — reset khi PASS
     'calls_in_window': 0,          # số lượt gọi Codex trong cửa sổ 5h hiện tại (PASS+FAIL+quota)
     'window_started_at': None,     # mốc bắt đầu cửa sổ hiện tại (ISO, UTC)
+    # 2026-11-15 (bước 3): số lượt gọi Codex THỦ CÔNG đang chạy (nút tốp 20 trên UI).
+    # Dùng chung _T50AUTO_LOCK với worker: worker không Start khi >0, và tốp 20 không
+    # gọi khi worker đang chạy — hai luồng không bao giờ gọi Codex cùng lúc.
+    'manual_inflight': 0,
 }
 # Admin xác nhận: quota Codex (đăng nhập ChatGPT) reset mỗi 5 giờ.
 _T50AUTO_QUOTA_SLEEP_SECONDS = 5 * 3600
@@ -22836,6 +22864,22 @@ def _t50_auto_resolve_waitlist(conn, person_id):
         "UPDATE t50_auto_translate_waitlist SET status='resolved', updated_at=? WHERE person_id=?",
         (datetime.utcnow().isoformat(), person_id))
     conn.commit()
+
+
+def _t50_manual_try_begin():
+    """2026-11-15 (bước 3): đăng ký 1 lượt gọi Codex THỦ CÔNG (nút tốp 20). Trả False khi
+    worker tự động đang chạy/chờ quota — khi đó UI phải dừng, không được gọi thêm.
+    Phải đi kèm _t50_manual_end() trong finally."""
+    with _T50AUTO_LOCK:
+        if _T50AUTO_STATE.get('phase') in ('running', 'waiting_quota'):
+            return False
+        _T50AUTO_STATE['manual_inflight'] = _T50AUTO_STATE.get('manual_inflight', 0) + 1
+        return True
+
+
+def _t50_manual_end():
+    with _T50AUTO_LOCK:
+        _T50AUTO_STATE['manual_inflight'] = max(0, _T50AUTO_STATE.get('manual_inflight', 0) - 1)
 
 
 def _t50_auto_translate_dila_card(conn, person_id):
@@ -23123,6 +23167,9 @@ def _t50_auto_start_worker():
     with _T50AUTO_LOCK:
         if _T50AUTO_STATE.get('phase') in ('running', 'waiting_quota'):
             return False, 'Worker đang chạy'
+        # 2026-11-15: không Start worker khi tốp 20 thủ công đang gọi Codex.
+        if _T50AUTO_STATE.get('manual_inflight', 0) > 0:
+            return False, 'Đang có lượt dịch thủ công (tốp 20) chạy — thử lại sau vài giây'
         stop_event = _t50auto_threading.Event()
         _T50AUTO_STOP_EVENT = stop_event
         _T50AUTO_STATE.update({

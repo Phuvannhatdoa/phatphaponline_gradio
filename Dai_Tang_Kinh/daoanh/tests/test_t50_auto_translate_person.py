@@ -176,6 +176,7 @@ class TestT50AutoTranslatePerson(unittest.TestCase):
             # còn sót của test trước (module-level dict dùng chung cả file).
             'consecutive_fail_count': 0, 'calls_in_window': 0,
             'window_started_at': None, '_window_started_epoch': None,
+            'manual_inflight': 0,
         })
         app_module._T50AUTO_THREAD = None
         app_module._T50AUTO_STOP_EVENT = None
@@ -493,6 +494,66 @@ class TestT50AutoTranslatePerson(unittest.TestCase):
         conn.close()
         self.assertEqual(n_cache, 0, 'Định danh failed không được ghi translation_cache')
         self.assertTrue(reasons and all(r == 'identity_failed' for r in reasons))
+
+    # ── 2026-11-15 (bước 3): tốp 20 thủ công dùng chung quy tắc quota với worker ──
+    def _manual_post(self, pid='A000001'):
+        return self.client.post('/daoanh/api/person/%s/dila_translate' % pid,
+                                headers=self._auth())
+
+    def test_manual_quota_returns_429_quota_exceeded(self):
+        self._set_fake_codex(lambda prompt, timeout, key=None: (None, 'Error: usage limit reached'))
+        r = self._manual_post()
+        j = r.get_json()
+        self.assertEqual(r.status_code, 429)
+        self.assertEqual(j['error_type'], 'quota_exceeded')
+        self.assertFalse(j['ok'])
+        # inflight phải về 0 sau lượt gọi (finally), không kẹt khoá
+        self.assertEqual(self._status()['manual_inflight'], 0)
+
+    def test_manual_identity_failed_422_not_written(self):
+        self._set_fake_codex(lambda prompt, timeout, key=None:
+                              ('{"bio_concise_vi": "Bản dịch mẫu."}', None))
+        orig = self.app_module._t166_post_check_translation
+
+        def failed_check(conn, src, out, policy=None):
+            return {'ok': False, 'output': '', 'error_code': 'REVIEW_REQUIRED',
+                    'identity_status': 'failed',
+                    'identity_issues': [{'code': 'CANONICAL_INVENTION'}],
+                    'identity_lock_hash': 'x'}
+        self.app_module._t166_post_check_translation = failed_check
+        try:
+            r = self._manual_post()
+        finally:
+            self.app_module._t166_post_check_translation = orig
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(r.get_json()['error_type'], 'identity_failed')
+        conn = self._conn()
+        n = conn.execute(
+            "SELECT COUNT(*) n FROM translation_cache WHERE source_type='dila_card' "
+            "AND entity_id='A000001'").fetchone()['n']
+        conn.close()
+        self.assertEqual(n, 0, 'Định danh failed không được ghi translation_cache (tốp 20)')
+
+    def test_manual_refused_while_auto_worker_running(self):
+        called = []
+        self._set_fake_codex(lambda prompt, timeout, key=None: called.append(1) or ('{}', None))
+        self.app_module._T50AUTO_STATE['phase'] = 'running'
+        try:
+            r = self._manual_post()
+        finally:
+            self.app_module._T50AUTO_STATE['phase'] = 'idle'
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(r.get_json()['error_type'], 'auto_running')
+        self.assertEqual(called, [], 'Không được gọi Codex khi worker tự động đang chạy')
+
+    def test_auto_start_refused_while_manual_inflight(self):
+        self.app_module._T50AUTO_STATE['manual_inflight'] = 1
+        try:
+            ok, err = self.app_module._t50_auto_start_worker()
+        finally:
+            self.app_module._T50AUTO_STATE['manual_inflight'] = 0
+        self.assertFalse(ok)
+        self.assertIn('thủ công', err)
 
     def test_quota_keyword_expansion_heuristic(self):
         f = self.app_module._t50_auto_is_quota_error
