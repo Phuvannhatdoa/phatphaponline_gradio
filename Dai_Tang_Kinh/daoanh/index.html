@@ -1212,11 +1212,14 @@ function handleSearch(e) {
       if (places.length && !hasCatalog) { window.location.href = placesUrl; return; }
       document.getElementById('dilaWorks').innerHTML = ''; // xóa kết quả tìm trước (2 renderer dùng chung khung #dilaWorks)
       if (hasCatalog) renderDilaWorks(dWorks, q, placesUrl, dPeople, d.dila_works_total);
-      if (!monks.length && !works.length) {
+      // Tránh trùng thẻ: người đã nằm trong khung catalog DILA (dPeople) thì không vẽ lại từ danh sách monks.
+      const dPeopleIds = new Set(dPeople.map(p => p.person_id));
+      const monksExtra = monks.filter(m => !dPeopleIds.has(m.id));
+      if (!monksExtra.length && !works.length) {
         if (!hasCatalog) window.location.href = placesUrl; // không có gì để hiện → đi trang địa danh như cũ
         return;
       }
-      renderSearchResults(monks, works, q, placesUrl);
+      renderSearchResults(monksExtra, works, q, placesUrl);
     })
     .catch(() => { window.location.href = placesUrl; });
 }
