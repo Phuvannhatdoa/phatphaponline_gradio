@@ -51,7 +51,7 @@
       note: 'daoanh/docs/ — tài liệu Markdown thật (hiển thị tiêu đề + trích đoạn đầu)'
     }
   };
-  var source = 'dila';
+  var source = 'real'; // Admin 2026-11: mặc định đọc daoanh/tasks (task thật); ?source=dila để xem tasks/ cũ
   // Task thật: hiển thị hết; docs cắt bớt để nhẹ (183 file, có file >200KB)
   var MAX_CARDS = { dila: 40, real: 2000, docs: 120 };
 
