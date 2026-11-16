@@ -94,6 +94,15 @@
 .dt-resizer{width:6px;flex-shrink:0;background:var(--da-border);cursor:col-resize;transition:background .15s;position:relative;z-index:1}
 .dt-resizer:hover,.dt-resizer.dragging{background:var(--da-gold)}
 .dt-resizer::after{content:'';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:2px;height:32px;border-radius:2px;background:rgba(255,255,255,.18)}
+/* fix_left_panel_resize (2026-11-16): handle kéo resize Panel trái (aside.pp-sidebar) / Center (main) */
+.da-left-resizer{width:6px;flex-shrink:0;cursor:col-resize;user-select:none;touch-action:none;background:transparent;position:relative;z-index:50;transition:background .15s}
+.da-left-resizer:hover,.da-left-resizer.dragging{background:var(--da-gold)}
+.da-left-resizer:focus-visible{outline:2px solid var(--da-gold);outline-offset:-2px;background:var(--da-gold)}
+.da-left-resizer::after{content:'';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:2px;height:32px;border-radius:2px;background:rgba(255,255,255,.18)}
+.pp-sidebar.sidebar-collapsed + .da-left-resizer{display:none}
+body.da-resizing-left{cursor:col-resize!important}
+body.da-resizing-left,body.da-resizing-left *{user-select:none!important}
+@media(max-width:680px){.da-left-resizer{display:none}}
 .dt-pane-hd{display:flex;align-items:center;justify-content:space-between;padding:7px 14px;background:var(--da-panel);border-bottom:1px solid var(--da-border);flex-shrink:0;gap:8px}
 .dt-pane-body{flex:1;overflow-y:auto;padding:14px;scrollbar-width:thin;scrollbar-color:var(--da-border) transparent}
 .dt-pane-body::-webkit-scrollbar{width:4px}
@@ -584,8 +593,16 @@
               <div id="lineage-gen-v2-inline" style="display:none;margin-bottom:8px;padding-bottom:10px;border-bottom:1px solid var(--da-border)">
                 <div id="lineage-gen-v2-body"></div>
               </div>
-              <!-- T410 (2026-10-19): "Cách đọc cây truyền thừa" — MÀU THEO NGUỒN -->
-              <div id="lineage-edge-legend" style="margin:10px 0 5px;padding:8px 9px;border:1px solid var(--da-border);border-radius:6px;background:var(--da-panel,#0b1220)">
+              <!-- T410 (2026-10-19): "Cách đọc cây truyền thừa" — MÀU THEO NGUỒN.
+                   remove_left_panel_legend_text (2026-11-16): ẨN khối này khỏi Panel trái
+                   bằng display:none (không xóa DOM) để tiết kiệm không gian theo yêu cầu
+                   Admin. KHÔNG xóa hẳn vì _t410RenderEdgeLegend() (xem ~dòng 6828) đọc
+                   div:nth-child(2)/(3) của #lineage-edge-legend và #lineage-edge-warning
+                   bên trong làm NGUỒN SỰ THẬT DUY NHẤT để copy nội dung sang popup nổi
+                   "❓ Chú giải" (#lineage-edge-legend-float / -body / -warning-float) —
+                   xóa DOM sẽ làm popup mất nội dung. Nội dung/text giữ nguyên, chỉ không
+                   hiển thị trong Panel trái nữa. -->
+              <div id="lineage-edge-legend" style="display:none;margin:10px 0 5px;padding:8px 9px;border:1px solid var(--da-border);border-radius:6px;background:var(--da-panel,#0b1220)">
                 <div style="font-size:11px;font-weight:700;color:var(--da-muted);margin:0 0 6px;text-transform:uppercase;letter-spacing:.05em">Cách đọc cây truyền thừa</div>
                 <div style="display:flex;flex-direction:column;gap:5px;font-size:11.5px;color:var(--da-text);line-height:1.45">
                   <div style="display:flex;align-items:center;gap:7px">
@@ -704,6 +721,11 @@
         </div>
           </div><!-- /da-tab-scroll -->
         </aside>
+        <!-- fix_left_panel_resize (2026-11-16): handle kéo resize Panel trái (240–640px, mặc định 360px).
+             Center (main, flex:1) co/giãn theo; Panel phải (#lineage-inspector) không đổi. -->
+        <div id="left-panel-resizer" class="da-left-resizer" role="separator" aria-orientation="vertical"
+             aria-label="Kéo để đổi kích thước panel trái" aria-valuemin="240" aria-valuemax="640" aria-valuenow="360"
+             tabindex="0" title="Kéo để đổi kích thước panel trái (mũi tên trái/phải khi focus)"></div>
         <main style="flex:1;display:flex;flex-direction:column;min-height:0;position:relative">
           <!-- Sidebar toggle tab — góc 1h của panel trái, works for Nexus + Truyền Thừa tabs -->
           <button id="sidebar-toggle-btn" onclick="_toggleMainSidebar()" title="Ẩn/hiện panel danh sách" style="position:absolute;top:8px;left:0;z-index:300;background:var(--da-card);border:1px solid var(--da-border);border-left:none;border-radius:0 4px 4px 0;color:var(--da-muted);cursor:pointer;font-size:13px;padding:5px 8px;line-height:1;white-space:nowrap">◀</button>
@@ -12200,6 +12222,120 @@ window.onload = function() {
         document.body.style.userSelect = '';
     });
 })();
+
+// ── fix_left_panel_resize (2026-11-16): resize Panel trái (aside.pp-sidebar) kéo biên phải,
+//    Center (main, flex:1) co/giãn theo. Panel phải (#lineage-inspector) không đổi — nằm
+//    trong luồng DOM riêng của #lineage-main-panel, không liên quan tới handle này.
+//    Dùng pointerdown/move/up (hỗ trợ touch), lưu localStorage, khôi phục khi reload. ──
+(function () {
+    "use strict";
+    var MIN_W = 240, MAX_W = 640, DEFAULT_W = 360, CENTER_MIN = 320, STEP = 16;
+    var KEY = 'da_left_panel_width';
+
+    var handle = document.getElementById('left-panel-resizer');
+    var aside = handle && handle.previousElementSibling; // aside.pp-sidebar
+    var container = handle && handle.parentElement;      // .flex wrapper quanh aside+handle+main
+    if (!handle || !aside || !container) return;
+
+    function containerWidth() {
+        // Dùng window.innerWidth làm cơ sở chính: container (.flex, flex:1, không margin)
+        // gần như luôn bằng bề rộng viewport, và innerWidth không phụ thuộc thời điểm layout
+        // đã "settle" hay chưa — tránh race lúc trang vừa tải (container có thể đo ra 0/nhỏ
+        // nếu CSS/Tailwind chưa áp dụng xong tại thời điểm script này chạy).
+        var cw = container.getBoundingClientRect().width;
+        var iw = window.innerWidth;
+        return Math.max(cw, iw) || iw || 1024;
+    }
+
+    // Kẹp width trong [MIN_W, MAX_W] và đảm bảo Center còn lại >= CENTER_MIN.
+    function clamp(w, cw) {
+        var maxByCenter = cw - handle.offsetWidth - CENTER_MIN;
+        var hardMax = Math.min(MAX_W, maxByCenter);
+        if (hardMax < MIN_W) hardMax = MIN_W; // viewport quá hẹp — không ép dưới MIN_W
+        if (w < MIN_W) return MIN_W;
+        if (w > hardMax) return hardMax;
+        return w;
+    }
+
+    var lastAppliedWidth = DEFAULT_W; // theo dõi trực tiếp — tránh phụ thuộc getBoundingClientRect()
+                                       // (có thể lệch nhịp với sự kiện pointerup/mouseup trên vài trình duyệt)
+    function applyWidth(w) {
+        aside.style.width = w + 'px';
+        handle.setAttribute('aria-valuenow', String(Math.round(w)));
+        lastAppliedWidth = w;
+    }
+
+    function loadSaved() {
+        var raw = null;
+        try { raw = localStorage.getItem(KEY); } catch (e) { /* noop */ }
+        var n = parseInt(raw, 10);
+        if (!raw || isNaN(n) || n < MIN_W || n > MAX_W) return DEFAULT_W;
+        return n;
+    }
+
+    function save(w) {
+        try { localStorage.setItem(KEY, String(Math.round(w))); } catch (e) { /* noop */ }
+    }
+
+    // Khởi tạo từ localStorage (hoặc 360px mặc định nếu không hợp lệ/chưa có)
+    applyWidth(clamp(loadSaved(), containerWidth()));
+
+    var dragging = false, startX = 0, startW = 0, pointerId = null;
+
+    function onPointerMove(e) {
+        if (!dragging) return;
+        applyWidth(clamp(startW + (e.clientX - startX), containerWidth()));
+    }
+
+    function endDrag() {
+        if (!dragging) return;
+        dragging = false;
+        handle.classList.remove('dragging');
+        document.body.classList.remove('da-resizing-left');
+        document.removeEventListener('pointermove', onPointerMove);
+        document.removeEventListener('pointerup', endDrag);
+        document.removeEventListener('pointercancel', endDrag);
+        if (pointerId !== null) {
+            try { handle.releasePointerCapture(pointerId); } catch (e) { /* noop */ }
+            pointerId = null;
+        }
+        save(lastAppliedWidth);
+    }
+
+    handle.addEventListener('pointerdown', function (e) {
+        dragging = true;
+        startX = e.clientX;
+        startW = aside.getBoundingClientRect().width;
+        pointerId = e.pointerId;
+        handle.classList.add('dragging');
+        document.body.classList.add('da-resizing-left');
+        try { handle.setPointerCapture(e.pointerId); } catch (err) { /* noop */ }
+        document.addEventListener('pointermove', onPointerMove);
+        document.addEventListener('pointerup', endDrag);
+        document.addEventListener('pointercancel', endDrag);
+        e.preventDefault();
+    });
+
+    // Khôi phục ArrowLeft/ArrowRight khi handle đang focus (bước STEP = 16px mỗi lần bấm)
+    handle.addEventListener('keydown', function (e) {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        var cur = aside.getBoundingClientRect().width;
+        var delta = e.key === 'ArrowRight' ? STEP : -STEP;
+        var next = clamp(cur + delta, containerWidth());
+        applyWidth(next);
+        save(next);
+        e.preventDefault();
+    });
+
+    // Co lại nếu viewport hẹp đi khiến Center < CENTER_MIN (không lưu lại — chỉ là ràng buộc hiển thị)
+    window.addEventListener('resize', function () {
+        var cw = containerWidth();
+        var cur = aside.getBoundingClientRect().width;
+        var next = clamp(cur, cw);
+        if (Math.abs(next - cur) > 0.5) applyWidth(next);
+    });
+})();
+
 dtInitBilingualReader();
     </script>
 
