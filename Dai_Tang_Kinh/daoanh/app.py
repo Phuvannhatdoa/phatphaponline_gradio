@@ -22520,6 +22520,70 @@ def _t524_groq_retry_wait(resp, retry_idx):
     return _T524_GROQ_BACKOFF_FIXED[idx]
 
 
+PS_SEQ_LOG_FILE = os.path.join(DATA_DIR, 'ps_seq_runs.jsonl')
+
+
+@app.route('/daoanh/api/admin/ps_seq_log', methods=['POST'])
+def api_ps_seq_log():
+    """2026-11-17: ghi nhật ký từng ID của nút "Dịch Tuần Tự" (1 dòng JSON/ID vào
+    data/ps_seq_runs.jsonl). Mục đích: đo số ID đạt/lỗi/identity_failed theo lượt,
+    không phụ thuộc trình duyệt còn mở.
+    Body: {run_id, person_id, result, error_type?, error?}
+    result ∈ {done, fail, identity_failed, error, quota}."""
+    import json as _j
+    from datetime import datetime as _dt
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    data = request.get_json(silent=True) or {}
+    person_id = str(data.get('person_id') or '').strip()
+    result = str(data.get('result') or '').strip()
+    if not person_id or result not in ('done', 'fail', 'identity_failed', 'error', 'quota'):
+        return jsonify({'ok': False, 'error': 'Thiếu person_id hoặc result không hợp lệ'}), 400
+    rec = {
+        'ts': _dt.now().isoformat(timespec='seconds'),
+        'run_id': str(data.get('run_id') or '')[:64],
+        'person_id': person_id,
+        'result': result,
+        'error_type': str(data.get('error_type') or '')[:64],
+        'error': str(data.get('error') or '')[:300],
+    }
+    try:
+        with open(PS_SEQ_LOG_FILE, 'a', encoding='utf-8') as f:
+            f.write(_j.dumps(rec, ensure_ascii=False) + '\n')
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    return jsonify({'ok': True})
+
+
+@app.route('/daoanh/api/admin/ps_seq_skip', methods=['GET'])
+def api_ps_seq_skip():
+    """2026-11-17: danh sách ID cần BỎ QUA khi "Dịch Tuần Tự" chạy lại — ID có kết quả
+    GẦN NHẤT trong nhật ký là identity_failed (lỗi định danh, chạy lại vẫn lỗi và tốn quota).
+    Nếu sau đó đã có done thì không bỏ qua nữa. Đọc từng dòng, không nạp cả file vào RAM."""
+    import json as _j
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    last = {}
+    try:
+        if os.path.exists(PS_SEQ_LOG_FILE):
+            with open(PS_SEQ_LOG_FILE, 'r', encoding='utf-8') as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = _j.loads(line)
+                    except Exception:
+                        continue
+                    last[rec.get('person_id')] = rec.get('result')
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    skip = sorted(pid for pid, res in last.items() if res == 'identity_failed')
+    return jsonify({'ok': True, 'skip': skip, 'count': len(skip)})
+
+
 @app.route('/daoanh/api/person/<person_id>/dila_translate', methods=['GET', 'POST'])
 def api_person_dila_translate(person_id):
     """GET = kiểm tra cache. POST = dịch DILA card sang tiếng Việt Phật học hàn lâm.
