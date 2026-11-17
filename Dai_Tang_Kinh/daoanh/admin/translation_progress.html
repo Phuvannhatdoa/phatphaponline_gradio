@@ -460,8 +460,8 @@
   </div>
 
   <div class="toolbar" style="margin-bottom:10px;">
-    <button class="btn active" data-psf="all" onclick="psSetFilter(this)">Tất cả</button>
-    <button class="btn" data-psf="pending" onclick="psSetFilter(this)">Chờ dịch</button>
+    <button class="btn" data-psf="all" onclick="psSetFilter(this)">Tất cả</button>
+    <button class="btn active" data-psf="pending" onclick="psSetFilter(this)">Chờ dịch</button>
     <button class="btn" data-psf="translated" onclick="psSetFilter(this)">Đã lưu</button>
     <button class="btn" data-psf="draft" onclick="psSetFilter(this)">Có nháp AI</button>
     <button class="btn" data-psf="nozh" onclick="psSetFilter(this)">Không Hán văn</button>
@@ -1454,11 +1454,22 @@ async function loadPassages(off) {
             mà /translate không bao giờ chạm tới).
    Tuần tự, resume-safe, không ghi đè bản đã lưu.
 ══════════════════════════════════════════ */
-let _psFilter = 'all';
+let _psFilter = 'pending';
 let _psPage = 1;
 let _psPages = 1;
 let _psTotalItems = 0;
 const PS_LIMIT = 50;
+// 2026-11-17: số trang tối đa quét mỗi lần bấm khi filter lọc phía client (Chờ dịch / Không Hán văn)
+const PS_MAX_SCAN = 60;
+
+// Khớp đúng nhãn badge trong psRenderRows: "⏳ Chờ dịch" = có Hán, chưa đủ trường,
+// chưa có bản cache, chưa có nháp cũ. (Trước đây lọc theo bio_vi_saved → trang 1 toàn
+// dòng đã đủ trường nên lọc ra rỗng.)
+function psClientMatch(it) {
+  if (_psFilter === 'pending') return !!it.has_bio_zh && !it.dila_card_done && !it.dila_card_cached && !it.draft_status;
+  if (_psFilter === 'nozh') return !it.has_bio_zh;
+  return true;
+}
 
 let _psJobRunning = false;
 let _psJobPaused = false;
@@ -1499,7 +1510,7 @@ async function psLoadStats() {
   }
 }
 
-async function psLoadList(resetPage = true) {
+async function psLoadList(resetPage = true, dir = 1) {
   if (resetPage) _psPage = 1;
   document.getElementById('ps-body').innerHTML = '<tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px">Đang tải…</td></tr>';
   try {
@@ -1516,17 +1527,23 @@ async function psLoadList(resetPage = true) {
     // số khớp TRÊN TRANG, không phải tổng số toàn hệ thống.
     const isClientFilter = (_psFilter === 'pending' || _psFilter === 'nozh');
     const apiStatus = isClientFilter ? 'all' : _psFilter;
-    const url = API + '/daoanh/api/dila/persons?limit=' + PS_LIMIT + '&offset=' + ((_psPage - 1) * PS_LIMIT) + '&status=' + apiStatus;
-    const r = await fetch(url, { headers: { 'X-Session-Token': token() } });
-    const d = await r.json();
-    if (!d.ok) throw new Error(d.error || 'API lỗi');
-    _psTotalItems = d.total;
-    _psPages = Math.ceil(_psTotalItems / PS_LIMIT);
-    let items = d.items;
-    if (_psFilter === 'pending') {
-      items = items.filter(it => !it.bio_vi_saved && !it.draft_status && it.has_bio_zh);
-    } else if (_psFilter === 'nozh') {
-      items = items.filter(it => !it.bio_vi_saved && !it.draft_status && !it.has_bio_zh);
+    // 2026-11-17: với filter client, nếu trang hiện tại không có dòng khớp thì quét tiếp
+    // theo hướng dir (Sau › = 1, Trước ‹ = -1) cho tới khi có dòng khớp, hết trang, hoặc đủ PS_MAX_SCAN trang.
+    // Trước đây chỉ lấy đúng 1 trang → trang 1 luôn trống, phải bấm Sau mới thấy.
+    let d, items, scanned = 0;
+    while (true) {
+      const url = API + '/daoanh/api/dila/persons?limit=' + PS_LIMIT + '&offset=' + ((_psPage - 1) * PS_LIMIT) + '&status=' + apiStatus;
+      const r = await fetch(url, { headers: { 'X-Session-Token': token() } });
+      d = await r.json();
+      if (!d.ok) throw new Error(d.error || 'API lỗi');
+      _psTotalItems = d.total;
+      _psPages = Math.ceil(_psTotalItems / PS_LIMIT);
+      items = isClientFilter ? d.items.filter(psClientMatch) : d.items;
+      scanned++;
+      if (!isClientFilter || items.length || !d.items.length) break;
+      if (scanned >= PS_MAX_SCAN || _psPage + dir < 1 || _psPage + dir > _psPages) break;
+      _psPage += dir;
+      document.getElementById('ps-body').innerHTML = '<tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px">Đang quét trang ' + _psPage + ' / ' + _psPages + '…</td></tr>';
     }
     // BUG T50 — triệu chứng 2 (2026-11-12): ẨN (chỉ ở UI, không đổi DB/API)
     // các ID đã "Đủ Trường" (dila_card_done=true thật từ backend, cùng field
@@ -1624,7 +1641,7 @@ function psRenderPager() {
 
 function psGoPage(dir) {
   _psPage = Math.min(_psPages, Math.max(1, _psPage + dir));
-  psLoadList(false);
+  psLoadList(false, dir);
 }
 
 function psSetFilter(btn) {
