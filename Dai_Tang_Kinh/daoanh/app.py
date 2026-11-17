@@ -22191,6 +22191,10 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None):
         "Mỗi đề xuất gồm: rule_code (viết hoa, dấu gạch dưới), rule_type (terminology/style/grammar/forbidden), "
         "description (1 dòng ngắn), rule_text (quy tắc cụ thể). "
         "Chỉ đề xuất khi thực sự cần thiết — không đề xuất những gì đã có trong Glossary Lock.\n"
+        # 2026-11-17: giảm lỗi CANONICAL_INVENTION — LLM hay tự phiên âm cụm Hán lạ thành tên người
+        "12. [KHÔNG TỰ ĐẶT TÊN] Chỉ viết tên người bằng tiếng Việt khi tên đó có trong TÊN NHÂN VẬT ĐÃ XÁC NHẬN hoặc Glossary Lock. "
+        "Với mọi cụm Hán KHÔNG có trong các danh sách đó (kể cả tên sách, tên tác phẩm, thuật ngữ như 語錄, 錄, 集, 傳): "
+        "GIỮ NGUYÊN chữ Hán, KHÔNG phiên âm, KHÔNG dịch nghĩa thành tên người. Tuyệt đối không đặt tên Việt mới.\n"
         + (
             "KHÔNG đề xuất lại các thuật ngữ đã có trong hàng chờ phê chuẩn (chữ Hán đã biết): "
             + ", ".join(p['zh'] for p in (lock.get('known_pending') or [])[:40])
@@ -22548,6 +22552,14 @@ def api_ps_seq_log():
         'error_type': str(data.get('error_type') or '')[:64],
         'error': str(data.get('error') or '')[:300],
     }
+    # 2026-11-17: giữ mã + tên bị bắt của lỗi định danh để biết lỗi do đâu (tối đa 8 mục, cắt ngắn)
+    issues = data.get('identity_issues')
+    if isinstance(issues, list) and issues:
+        rec['identity_issues'] = [
+            {'code': str(i.get('code') or '')[:40], 'detected': str(i.get('detected') or '')[:80],
+             'severity': str(i.get('severity') or '')[:10]}
+            for i in issues[:8] if isinstance(i, dict)
+        ]
     try:
         with open(PS_SEQ_LOG_FILE, 'a', encoding='utf-8') as f:
             f.write(_j.dumps(rec, ensure_ascii=False) + '\n')
