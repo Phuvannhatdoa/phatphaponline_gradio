@@ -263,16 +263,28 @@ _TITLE_TOKENS = frozenset({
 })
 
 
+# 2026-11-16 (phương án A, Admin đồng ý): từ đứng ĐẦU một tên tác phẩm/thể loại thư tịch
+# Phật giáo. Khi cụm viết hoa đi sau honorific mà bắt đầu bằng các từ này thì đó là TÊN
+# SÁCH, không phải tên người. Ví dụ: "Thiền Sư Ngữ Lục" (語錄 — tên tác phẩm), không phải
+# người tên "Ngữ Lục". Chỉ kiểm từ ĐẦU cụm (không loại mọi lần xuất hiện) để không bỏ
+# sót tên người thật có chữ như "Pháp Tập" hay "Pháp Kinh".
+# KHÔNG đưa 'lục' (Lục Tổ) hay 'văn' (Văn Thù) vào: đó là tên người thật.
+_WORK_TITLE_HEAD = frozenset({'ngữ', 'kinh', 'luận', 'truyện'})
+
+
 def _extract_personlike_vi(output: str) -> list[str]:
     """Trích các cụm tên-người-hóa-dạng-VI trong output.
     Case-sensitive honorific + proper-noun viết HOA + loại từ thường.
     Trả về list[str] (giữ nguyên honorific trong cụm, vd "Hòa Thượng An Lẫm").
+    Bỏ qua cụm có từ đầu thuộc _WORK_TITLE_HEAD (tên tác phẩm, không phải người).
     """
     found: list[str] = []
     for m in _TITLE_PREFIX_RE.finditer(output or ''):
         title = m.group(1) or ''
         name = (m.group(2) or '').strip()
         if not name:
+            continue
+        if name.split()[0].lower() in _WORK_TITLE_HEAD:
             continue
         # (3) Chỉ lọc từ thường cho honorific mơ hồ ("Thích ăn", "thích trà")
         if title in _AMBIGUOUS_TITLES:
