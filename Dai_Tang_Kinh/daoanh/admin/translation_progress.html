@@ -1951,12 +1951,12 @@ async function psSequentialTranslate() {
     }
   } catch (e) { /* không lấy được danh sách bỏ qua thì chạy đủ, không chặn */ }
   // Ghi nhật ký server (fire-and-forget): không làm gián đoạn vòng lặp nếu lỗi
-  const seqLog = (id, result, errType, errMsg) => {
+  const seqLog = (id, result, errType, errMsg, issues) => {
     try {
       fetch(API + '/daoanh/api/admin/ps_seq_log', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
-        body: JSON.stringify({ run_id: runId, person_id: id, result: result, error_type: errType || '', error: errMsg || '' })
+        body: JSON.stringify({ run_id: runId, person_id: id, result: result, error_type: errType || '', error: errMsg || '', identity_issues: issues || [] })
       }).catch(() => {});
     } catch (e) { /* bỏ qua */ }
   };
@@ -1981,7 +1981,7 @@ async function psSequentialTranslate() {
       } else {
         fail++;
         const isIdentity = d.error_type === 'identity_failed';
-        seqLog(id, isIdentity ? 'identity_failed' : 'fail', d.error_type, d.error || ('HTTP ' + r.status));
+        seqLog(id, isIdentity ? 'identity_failed' : 'fail', d.error_type, d.error || ('HTTP ' + r.status), d.identity_issues);
         logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ✗ ' + id + ': ' + (d.error || ('HTTP ' + r.status)) + ' (bỏ qua)';
       }
     } catch (e) {
