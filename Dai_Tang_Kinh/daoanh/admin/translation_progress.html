@@ -1937,8 +1937,31 @@ async function psSequentialTranslate() {
     btn.textContent = '▶ Dịch Tuần Tự';
     return;
   }
+  // 2026-11-17: bỏ qua ID đã identity_failed ở các lượt trước (chạy lại vẫn lỗi, tốn quota)
+  const runId = 'seq-' + Date.now();
+  let skipped = 0;
+  try {
+    const sr = await fetch(API + '/daoanh/api/admin/ps_seq_skip', { headers: { 'X-Session-Token': token() } });
+    const sd = await sr.json();
+    if (sd.ok && sd.skip && sd.skip.length) {
+      const skipSet = new Set(sd.skip);
+      const before = queue.length;
+      queue = queue.filter(id => !skipSet.has(id));
+      skipped = before - queue.length;
+    }
+  } catch (e) { /* không lấy được danh sách bỏ qua thì chạy đủ, không chặn */ }
+  // Ghi nhật ký server (fire-and-forget): không làm gián đoạn vòng lặp nếu lỗi
+  const seqLog = (id, result, errType, errMsg) => {
+    try {
+      fetch(API + '/daoanh/api/admin/ps_seq_log', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
+        body: JSON.stringify({ run_id: runId, person_id: id, result: result, error_type: errType || '', error: errMsg || '' })
+      }).catch(() => {});
+    } catch (e) { /* bỏ qua */ }
+  };
   let done = 0, fail = 0, reason = '';
-  logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ▶ Dịch Tuần Tự: ' + queue.length + ' ID chờ dịch';
+  logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ▶ Dịch Tuần Tự: ' + queue.length + ' ID chờ dịch' + (skipped ? ' (bỏ qua ' + skipped + ' ID identity_failed lượt trước)' : '');
   for (let i = 0; i < queue.length; i++) {
     const id = queue[i];
     btn.textContent = '▶ ' + (i + 1) + '/' + queue.length + ' · ' + id;
@@ -1949,17 +1972,21 @@ async function psSequentialTranslate() {
         headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() }
       });
       const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
-      if (d.error_type === 'quota_exceeded') { reason = 'quota'; break; }
+      if (d.error_type === 'quota_exceeded') { reason = 'quota'; seqLog(id, 'quota', d.error_type, d.error); break; }
       if (d.error_type === 'auto_running') { reason = 'auto'; break; }
       if (d.ok && d.done) {
         done++;
+        seqLog(id, 'done');
         logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ✓ ' + id;
       } else {
         fail++;
+        const isIdentity = d.error_type === 'identity_failed';
+        seqLog(id, isIdentity ? 'identity_failed' : 'fail', d.error_type, d.error || ('HTTP ' + r.status));
         logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ✗ ' + id + ': ' + (d.error || ('HTTP ' + r.status)) + ' (bỏ qua)';
       }
     } catch (e) {
       fail++;
+      seqLog(id, 'error', 'exception', e.message);
       logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ✗ ' + id + ': ' + e.message + ' (bỏ qua)';
     }
     logEl.scrollTop = logEl.scrollHeight;
