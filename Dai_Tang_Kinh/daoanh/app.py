@@ -38,6 +38,10 @@ LEGACY_LLM_DISABLED = os.environ.get('LEGACY_LLM_DISABLED', '1') != '0'
 # cờ, dù LEGACY_LLM_DISABLED vẫn giữ nguyên giá trị mặc định '1'. Mặc định
 # '0' = TẮT (Admin sẽ quyết bật sau khi dịch xong toàn bộ bằng Codex).
 LEGACY_GROQ_FEATURES = os.environ.get('LEGACY_GROQ_FEATURES', '0') == '1'
+# 2026-11-16 (Admin): giai đoạn test chất lượng dịch dùng Codex cho TẤT CẢ đường dịch
+# (kể cả CBETA /api/translate vốn gọi Claude). Đường Claude cũ vẫn giữ nguyên code,
+# chỉ bật khi đặt LEGACY_CLAUDE_TRANSLATE=1. Mặc định '0' = TẮT.
+LEGACY_CLAUDE_TRANSLATE = os.environ.get('LEGACY_CLAUDE_TRANSLATE', '0') == '1'
 
 # Hán-Việt normalization module (local, no API)
 import sys as _sys
@@ -3951,8 +3955,11 @@ def translate_gemini_cbeta():
 
         # 4) Stage 1: Translate/dịch thô with lexicon-enhanced prompt (use llm_input for focus)
         prompt_raw = make_cbeta_prompt(llm_input, name_map, ref)
-        text_vi_raw = _call_gemini(prompt_raw, timeout=15)
-        provider_raw = 'gemini-3.6-flash'
+        # 2026-11-16: CBETA dịch bằng Codex (cổng T167, validate theo quy tắc Hán-Việt).
+        text_vi_raw, _m_raw, _e_raw = _t167_codex_text(
+            prompt_raw, 'passage', f'cbeta:{ref}', timeout=120,
+            validator=(lambda t, _src=llm_input: _t167.validate(_src, t)) if _T167_APP_OK else None)
+        provider_raw = 'codex'
 
         if not text_vi_raw:
             try:
@@ -3981,7 +3988,8 @@ def translate_gemini_cbeta():
 Hãy tóm tắt lại thành một đoạn 3–5 câu tiếng Việt mạch lạc, rõ ràng, hướng tới độc giả phổ thông.
 Giữ nguyên các tên Hán-Việt (như chùa, người, địa danh).
 Chỉ tường thuật khách quan, không thêm bình luận."""
-            text_vi_clean = _call_gemini(summary_prompt, timeout=10)
+            text_vi_clean, _m_sum, _e_sum = _t167_codex_text(
+                summary_prompt, 'passage', f'cbeta_summary:{ref}', timeout=120)
             if text_vi_clean:
                 text_vi_clean = hanviet_normalize(text_vi_clean, _hanviet_glossary)
             else:
@@ -5729,6 +5737,28 @@ def api_translate_passage():
         han_text = (db_row['han_text'] or '').strip() if db_row else ''
         if not han_text:
             return jsonify({'ok': False, 'error': f'Không có nội dung hán văn cho {ref_code}'}), 404
+
+        # 2026-11-16 (Admin): dịch bằng Codex qua cổng T167. Đường Claude bên dưới chỉ chạy
+        # khi LEGACY_CLAUDE_TRANSLATE=1 (code giữ nguyên để thử nghiệm sau này).
+        if not LEGACY_CLAUDE_TRANSLATE:
+            if not _T167_APP_OK:
+                return jsonify({'ok': False, 'error': 'Cổng dịch T167 không khả dụng'}), 503
+            cres = _t167.translate_unit('passage', han_text, f'passage:{ref_code}', 'codex',
+                                        timeout=120)
+            if not cres['ok'] or not cres['text_vi'] or (cres.get('validation') or {}).get('status') == 'FAIL':
+                st = (cres.get('validation') or {}).get('status', 'ERROR')
+                return jsonify({'ok': False, 'error': f'Codex không đạt ({st}) — chưa lưu',
+                                'detail': cres.get('error')}), 502
+            vi_text = cres['text_vi'].strip()
+            conn2 = get_db_connection()
+            try:
+                conn2.execute(
+                    "UPDATE cbeta_ref_passages SET vi_summary_clean = ? WHERE ref_code = ?",
+                    (vi_text, ref_code))
+                conn2.commit()
+            finally:
+                conn2.close()
+            return jsonify({'ok': True, 'vi_text': vi_text, 'cached': False, 'provider': 'codex'})
 
         if not ANTHROPIC_KEY or _anthropic_sdk is None:
             return jsonify({'ok': False, 'error': 'ANTHROPIC_KEY chưa cấu hình hoặc module anthropic chưa cài — set env var và install package'}), 503
@@ -7933,9 +7963,9 @@ def api_relation_translate():
 
         # Cache miss → Groq (nhánh T123 Style Constitution)
         prompt = _t73_build_style_prompt(prompt_src, lock, label='đoạn dẫn chứng')
-        vi, model_id, err_type = _t73_call_gemini(
-            prompt, source_type='relation_evidence', source_text=prompt_src, conn=conn,
-            constitution_hash=lock['constitution_hash'])
+        # 2026-11-16: Codex qua cổng T167 (Groq cũ: _t73_call_gemini vẫn còn, cờ tắt).
+        vi, model_id, err_type = _t167_codex_text(
+            prompt, 'relation_evidence', f'relation_evidence:{src_hash[:16]}', timeout=120)
         if not vi:
             return jsonify({
                 "ok": False, "error_type": err_type or 'api_error',
@@ -21755,6 +21785,32 @@ _T73_429_MAX_RETRY = 2          # T178 gap 13 — số lần retry tối đa khi
 _T73_429_BACKOFF_BASE = 0.5     # giây — backoff = BASE * 2**attempt (0.5s, 1s) — giữ worker thread ngắn
 
 
+def _t167_codex_text(prompt, kind, ref, timeout=120, validator=None):
+    """2026-11-16 (Admin: dịch bằng Codex giai đoạn test chất lượng): cầu nối cho các
+    route dịch đang gọi Groq/Gemini (_t73_call_gemini / _call_gemini). Trả
+    (text, model_id, error_type) ĐÚNG tuple của _t73_call_gemini để caller không đổi.
+    Chỉ đi qua cổng T167 với provider 'codex'. Không xoá code Groq/Gemini cũ.
+
+    validator: callable(text) -> {'status', 'checks'}. Mặc định: chỉ yêu cầu không rỗng.
+    FAIL → trả text None, error_type 'validation_fail' (không lưu). REVIEW → vẫn trả text."""
+    if not _T167_APP_OK:
+        return None, None, 'gateway_unavailable'
+    check = validator or (lambda t: {'status': 'PASS' if (t or '').strip() else 'FAIL',
+                                     'checks': []})
+    try:
+        res = _t167.translate_prompt(kind, prompt, ref, 'codex', validator=check, timeout=timeout)
+    except Exception as e:
+        app.logger.error(f'[T167 codex] {ref}: {e}')
+        return None, None, 'api_error'
+    model_id = (res.get('provenance') or {}).get('model_id')
+    if not res['ok']:
+        err = res.get('error') or ''
+        return None, model_id, ('rate_limit' if _t50_auto_is_quota_error(err) else 'api_error')
+    if not res['validation'] or res['validation']['status'] == 'FAIL':
+        return None, model_id, 'validation_fail'
+    return res['text_vi'], model_id, None
+
+
 def _t73_call_gemini(prompt, source_type=None, source_text=None, conn=None,
                      constitution_hash=None):
     """Gọi Groq LLM, trả về (text, model_id, error_type).
@@ -21984,9 +22040,9 @@ def api_person_translate(person_id):
 
         # POST: cache miss → call LLM (T123 Style Constitution unified builder)
         prompt = _t73_build_style_prompt(bio_zh, lock, label='tiểu sử')
-        bio_vi, model_id, err_type = _t73_call_gemini(
-            prompt, source_type='person_bio', source_text=bio_zh, conn=conn,
-            constitution_hash=lock.get('constitution_hash'))
+        # 2026-11-16: Codex qua cổng T167 (Groq cũ: _t73_call_gemini vẫn còn, cờ tắt).
+        bio_vi, model_id, err_type = _t167_codex_text(
+            prompt, 'person_bio', f'person_bio:{person_id}', timeout=120)
         if not bio_vi:
             return jsonify({"ok": False, "error_type": err_type or 'api_error',
                             "error": "Dịch thất bại — thử lại sau"}), 503
@@ -23502,9 +23558,10 @@ def translate_han_vi(conn, source_text, source_type, entity_id=None, label='văn
 
     # Cache miss thật, hoặc force=True ("Dịch lại") → gọi AI qua cổng (có rules).
     prompt = _t73_build_style_prompt(text_in, lock, label=label, json_mode=json_mode)
-    text_out, model_id, err = _t73_call_gemini(
-        prompt, source_type=source_type, source_text=text_in, conn=conn,
-        constitution_hash=c_hash)
+    # 2026-11-16: Codex qua cổng T167 (Groq cũ: _t73_call_gemini vẫn còn, cờ tắt).
+    text_out, model_id, err = _t167_codex_text(
+        prompt, source_type or 'han_vi', f'{source_type or "han_vi"}:{entity_id or src_hash[:16]}',
+        timeout=120)
     used_fallback = False
     if not text_out:
         # Dự phòng: hàm AI trực tiếp cũ (không có rules) khi cổng lỗi hẳn —
