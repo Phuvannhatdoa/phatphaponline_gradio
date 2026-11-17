@@ -450,6 +450,12 @@
         <button class="t50-btn-stop" id="ps-auto-stop-btn" onclick="psAutoTranslateStop()" disabled>⏹ Dừng</button>
         <span id="ps-auto-status" style="font-size:13px;color:var(--text);">—</span>
       </div>
+      <!-- Dịch Tuần Tự (2026-11-17): 1 lần bấm, tự dịch tuần tự trong trình duyệt tới khi hết quota.
+           Lỗi từng ID được bỏ qua (không dừng sau 3 lỗi như "Bắt đầu dịch"). Hết quota → gọi notify_done.ps1. -->
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+        <button class="t50-btn-run" id="ps-seq-start-btn" onclick="psSequentialTranslate()">▶ Dịch Tuần Tự</button>
+        <span id="ps-seq-status" style="font-size:13px;color:var(--text);">—</span>
+      </div>
     </div>
   </div>
 
@@ -1877,6 +1883,84 @@ function psNotifyDone(title, message) {
       body: JSON.stringify({ title: title, message: message })
     }).catch(() => {});
   } catch (e) { /* bỏ qua */ }
+}
+
+/* ── Dịch Tuần Tự (2026-11-17) ──
+   Một lần bấm: lấy toàn bộ ID chưa đủ trường (has_bio_zh && !dila_card_done), gọi
+   /dila_translate tuần tự từng ID. Khác "Bắt đầu dịch": KHÔNG dừng sau N lỗi liên tiếp;
+   lỗi (422/502/...) ghi nhật ký rồi đi tiếp. Dừng hẳn khi quota_exceeded (429) hoặc
+   "Dịch tự động" đang chạy trên server. Cuối lượt gọi psNotifyDone → notify_done.ps1. */
+let _psSeqRunning = false;
+async function psSequentialTranslate() {
+  if (_psSeqRunning || _psJobRunning) return;
+  const btn = document.getElementById('ps-seq-start-btn');
+  const st = document.getElementById('ps-seq-status');
+  const logEl = document.getElementById('ps-job-log');
+  document.getElementById('ps-job-panel').classList.add('visible');
+  _psSeqRunning = true;
+  btn.disabled = true;
+  btn.textContent = '⏳ Đang nạp danh sách…';
+  let queue = [];
+  try {
+    let offset = 0;
+    while (true) {
+      const r = await fetch(API + '/daoanh/api/dila/persons?limit=200&offset=' + offset, { headers: { 'X-Session-Token': token() } });
+      const d = await r.json();
+      if (!d.ok || !d.items || !d.items.length) break;
+      for (const it of d.items) {
+        if (!it.dila_card_done && it.has_bio_zh) queue.push(it.id);
+      }
+      if (d.items.length < 200) break;
+      offset += 200;
+    }
+  } catch (e) {
+    st.textContent = 'Lỗi nạp danh sách: ' + e.message;
+    _psSeqRunning = false;
+    btn.disabled = false;
+    btn.textContent = '▶ Dịch Tuần Tự';
+    return;
+  }
+  let done = 0, fail = 0, reason = '';
+  logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ▶ Dịch Tuần Tự: ' + queue.length + ' ID chờ dịch';
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i];
+    btn.textContent = '▶ ' + (i + 1) + '/' + queue.length + ' · ' + id;
+    st.textContent = 'Đang dịch ' + id + ' · đạt ' + done + ' · lỗi ' + fail;
+    try {
+      const r = await fetch(API + '/daoanh/api/person/' + encodeURIComponent(id) + '/dila_translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() }
+      });
+      const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+      if (d.error_type === 'quota_exceeded') { reason = 'quota'; break; }
+      if (d.error_type === 'auto_running') { reason = 'auto'; break; }
+      if (d.ok && d.done) {
+        done++;
+        logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ✓ ' + id;
+      } else {
+        fail++;
+        logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ✗ ' + id + ': ' + (d.error || ('HTTP ' + r.status)) + ' (bỏ qua)';
+      }
+    } catch (e) {
+      fail++;
+      logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ✗ ' + id + ': ' + e.message + ' (bỏ qua)';
+    }
+    logEl.scrollTop = logEl.scrollHeight;
+    await new Promise(res => setTimeout(res, 500));
+  }
+  _psSeqRunning = false;
+  btn.disabled = false;
+  btn.textContent = '▶ Dịch Tuần Tự';
+  const msg = reason === 'quota' ? 'Hết quota Codex'
+    : reason === 'auto' ? 'Đang có Dịch tự động chạy trên server'
+    : 'Đã chạy hết hàng chờ';
+  st.textContent = msg + ' · đạt ' + done + ' · lỗi ' + fail;
+  logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ■ ' + msg + '. Đạt ' + done + ', lỗi ' + fail + '.';
+  logEl.scrollTop = logEl.scrollHeight;
+  psNotifyDone('Dịch Tuần Tự: ' + (reason === 'quota' ? 'hết quota' : 'xong'),
+    msg + '. Đạt ' + done + ', lỗi ' + fail + '. Gọi notify_done.ps1 để báo Admin.');
+  psLoadStats();
+  psLoadList(false);
 }
 
 function psJobComplete() {
