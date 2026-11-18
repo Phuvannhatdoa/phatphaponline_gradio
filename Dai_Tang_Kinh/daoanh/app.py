@@ -22524,6 +22524,17 @@ def _t524_groq_retry_wait(resp, retry_idx):
     return _T524_GROQ_BACKOFF_FIXED[idx]
 
 
+def _dila_run_log(conn, entity_id, model_id, result, error_type=None, error=None, rules_version=None):
+    """2026-11-18: ghi 1 dòng vào translation_runs (xem translation_runs.py).
+    Lỗi ghi nhật ký KHÔNG được làm hỏng luồng dịch — chỉ in cảnh báo."""
+    try:
+        from translation_runs import record_run
+        record_run(conn, entity_id, 'dila_card', model_id or 'unknown', result,
+                   rules_version=rules_version, error_type=error_type, error=error)
+    except Exception as e:
+        print(f'[translation_runs] không ghi được nhật ký: {e}')
+
+
 PS_SEQ_LOG_FILE = os.path.join(DATA_DIR, 'ps_seq_runs.jsonl')
 
 
@@ -22823,11 +22834,18 @@ def api_person_dila_translate(person_id):
         # tính là FAIL, không đánh dấu done.
         if t166['identity_status'] == 'failed':
             codes = sorted({str(i.get('code')) for i in (t166['identity_issues'] or [])})
+            _dila_run_log(conn, person_id, model_id, 'identity_failed', error_type='identity_failed',
+                          error=', '.join(codes))
             return jsonify({"ok": False, "error_type": 'identity_failed', "status": 'failed',
                             "error": "Định danh không đạt, chưa lưu: " + (', '.join(codes) or 'không rõ'),
                             "identity_issues": t166['identity_issues']}), 422
 
         rv = lock['rules_version']
+        _dila_run_log(conn, person_id, model_id,
+                      'done' if not _missing_new else 'fail',
+                      error_type=None if not _missing_new else 'missing_fields',
+                      error=None if not _missing_new else ', '.join(str(x) for x in _missing_new),
+                      rules_version=rv)
         now = datetime.now().isoformat()
         # T165: write với constitution_hash + selected_rule_codes + glossary_hash (edited guard)
         tid, _replaced = _t165_write_cache(
