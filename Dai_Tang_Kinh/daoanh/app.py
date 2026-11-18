@@ -22607,6 +22607,98 @@ def api_ps_seq_skip():
     return jsonify({'ok': True, 'skip': skip, 'count': len(skip)})
 
 
+@app.route('/daoanh/api/admin/dila_translate_errors', methods=['GET'])
+def api_dila_translate_errors():
+    """2026-11-18 (T-DICH-LOI) — tab "Dịch lỗi" trong translation_progress.html
+    (#tab-person). Liệt kê Person ID mà LƯỢT THỬ DỊCH GẦN NHẤT (theo id tăng dần,
+    tức dòng mới nhất) trong bảng translation_runs (source_type='dila_card')
+    khác 'done' — tức ID đang ở trạng thái lỗi/chưa xong, bất kể lỗi đó là gì
+    (identity_failed, fail/missing_fields, quota, timeout, api_error, invalid_*).
+
+    Vì sao dùng translation_runs (không dùng ps_seq_runs.jsonl): bảng này được
+    TẤT CẢ nhánh của /daoanh/api/person/<id>/dila_translate ghi vào (gọi qua nút
+    "Dịch ngay"/"Dịch lại" CŨNG NHƯ "Dịch Tuần Tự") — xem các lời gọi _dila_run_log
+    phía trên. ps_seq_runs.jsonl CHỈ được ghi khi bấm "Dịch Tuần Tự" (xem JS
+    psSequentialTranslate → fetch .../ps_seq_log) nên bỏ sót phần lớn lượt dịch
+    tay qua nút đơn — dùng nó sẽ cho một tab "Dịch lỗi" KHÔNG đầy đủ.
+
+    "Dịch lại thành công" tự động rời khỏi danh sách này: khi dịch lại chạy xong
+    (done) hoặc chạy ra lỗi khác, MỘT DÒNG MỚI được INSERT vào translation_runs
+    (bảng này chỉ-thêm, không UPDATE) → dòng có id lớn nhất của entity_id đó đổi
+    sang 'done' → sub-query "id = MAX(id) ... AND result != 'done'" tự loại ID ra.
+    Không cần logic "chuyển tab" nào ở phía server hay client.
+
+    Read-only, 0 ALTER, 0 DROP. Yêu cầu X-Session-Token như các route admin khác.
+    """
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    try:
+        limit = max(1, min(200, int(request.args.get('limit', 50))))
+        offset = max(0, int(request.args.get('offset', 0)))
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'error': 'limit/offset không hợp lệ'}), 400
+
+    conn = get_db_connection()
+    try:
+        from translation_runs import ensure_table as _tr_ensure_table, TABLE as _TR_TABLE
+        _tr_ensure_table(conn)
+
+        total_row = conn.execute(
+            f"SELECT COUNT(*) AS n FROM ("
+            f"  SELECT t.entity_id FROM {_TR_TABLE} t"
+            f"  WHERE t.source_type='dila_card'"
+            f"    AND t.id = (SELECT MAX(id) FROM {_TR_TABLE} t2"
+            f"                WHERE t2.entity_id=t.entity_id AND t2.source_type='dila_card')"
+            f"    AND t.result != 'done'"
+            f")"
+        ).fetchone()
+        total = total_row['n'] if total_row else 0
+
+        rows = conn.execute(
+            f"SELECT t.entity_id, t.result, t.error_type, t.error, t.model_id, t.created_at,"
+            f"       (SELECT COUNT(*) FROM {_TR_TABLE} t3"
+            f"        WHERE t3.entity_id=t.entity_id AND t3.source_type='dila_card') AS attempts"
+            f" FROM {_TR_TABLE} t"
+            f" WHERE t.source_type='dila_card'"
+            f"   AND t.id = (SELECT MAX(id) FROM {_TR_TABLE} t2"
+            f"               WHERE t2.entity_id=t.entity_id AND t2.source_type='dila_card')"
+            f"   AND t.result != 'done'"
+            f" ORDER BY t.created_at DESC"
+            f" LIMIT ? OFFSET ?",
+            (limit, offset)
+        ).fetchall()
+
+        ids = [r['entity_id'] for r in rows]
+        name_map = {}
+        if ids:
+            prows = conn.execute(
+                "SELECT id, name_zh, name_vi FROM people WHERE id IN ({})".format(
+                    ','.join('?' * len(ids))), ids
+            ).fetchall()
+            name_map = {p['id']: p for p in prows}
+
+        items = []
+        for r in rows:
+            p = name_map.get(r['entity_id'])
+            items.append({
+                'person_id': r['entity_id'],
+                'name_zh': (p['name_zh'] if p else None) or '',
+                'name_vi': (p['name_vi'] if p else None) or '',
+                'result': r['result'],
+                'error_type': r['error_type'],
+                'error': r['error'],
+                'model_id': r['model_id'],
+                'attempts': r['attempts'],
+                'last_attempt_at': r['created_at'],
+            })
+        return jsonify({'ok': True, 'total': total, 'items': items})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
 @app.route('/daoanh/api/person/<person_id>/dila_translate', methods=['GET', 'POST'])
 def api_person_dila_translate(person_id):
     """GET = kiểm tra cache. POST = dịch DILA card sang tiếng Việt Phật học hàn lâm.
@@ -22783,15 +22875,32 @@ def api_person_dila_translate(person_id):
         finally:
             _t50_manual_end()
             _t50_auto_record_call()
+        # T-DICH-LOI (2026-11-18): trước đây 3 nhánh lỗi dưới đây (quota/api_error/
+        # write_allowed=False/JSON hỏng) KHÔNG ghi translation_runs — tab "Dịch lỗi"
+        # (translation_progress.html) không thấy được các lỗi 429/502/422 này, chỉ
+        # thấy identity_failed. Thêm _dila_run_log + conn.commit() ngay tại chỗ (model_id
+        # lấy từ res['provenance'] — luôn có, kể cả khi res['ok']=False, vì t167_gateway
+        # dựng provenance TRƯỚC khi gọi provider). Không đổi response/status code cũ.
+        _t_dloi_mid = (res.get('provenance') or {}).get('model_id') or 'unknown'
         if not res['ok']:
             if _t50_auto_is_quota_error(res.get('error') or ''):
+                _dila_run_log(conn, person_id, _t_dloi_mid, 'quota',
+                              error_type='quota_exceeded', error=res['error'])
+                conn.commit()
                 return jsonify({"ok": False, "error_type": 'quota_exceeded',
                                 "error": "Hết quota Codex — dừng tốp 20, thử lại sau khi reset",
                                 "detail": res['error']}), 429
+            _t_dloi_kind = 'timeout' if (res.get('error') or '') == 'timeout' else 'api_error'
+            _dila_run_log(conn, person_id, _t_dloi_mid, 'error',
+                          error_type=_t_dloi_kind, error=res['error'])
+            conn.commit()
             return jsonify({"ok": False, "error_type": 'api_error',
                             "error": "Dịch thất bại — thử lại sau", "detail": res['error']}), 503
         if not res['write_allowed']:
             status = res['validation']['status'] if res['validation'] else 'ERROR'
+            _dila_run_log(conn, person_id, _t_dloi_mid, 'error',
+                          error_type='invalid_output', error=f'Cổng không đạt: {status}')
+            conn.commit()
             return jsonify({"ok": False, "status": status,
                             "error": f"Cổng không đạt ({status}) — AI không trả về JSON hợp lệ, chưa lưu"}), 422
         vi_text = res['text_vi']
@@ -22799,6 +22908,9 @@ def api_person_dila_translate(person_id):
 
         vi_dict = _parse_dila_vi_json(vi_text)
         if not vi_dict:
+            _dila_run_log(conn, person_id, model_id, 'error',
+                          error_type='invalid_json', error='AI không trả về JSON hợp lệ')
+            conn.commit()
             return jsonify({"ok": False, "error": "AI không trả về JSON hợp lệ",
                             "raw": vi_text[:500]}), 500
 
@@ -22836,6 +22948,14 @@ def api_person_dila_translate(person_id):
             codes = sorted({str(i.get('code')) for i in (t166['identity_issues'] or [])})
             _dila_run_log(conn, person_id, model_id, 'identity_failed', error_type='identity_failed',
                           error=', '.join(codes))
+            # T-DICH-LOI (2026-11-18) FIX ROOT CAUSE: thiếu conn.commit() ở đây làm
+            # dòng vừa INSERT vào translation_runs bị ROLLBACK khi `finally: conn.close()`
+            # chạy (sqlite3 Connection không tự commit khi close() với transaction còn mở).
+            # Đây là lý do Admin báo "422 identity_failed trên A000076 không thấy
+            # trong translation_runs" — _dila_run_log CÓ chạy, INSERT CÓ xảy ra, nhưng
+            # không bao giờ được ghi xuống đĩa. Nhánh done/fail phía dưới không bị lỗi
+            # này vì có conn.commit() sau _t165_write_cache (dòng ~22861 bản cũ).
+            conn.commit()
             return jsonify({"ok": False, "error_type": 'identity_failed', "status": 'failed',
                             "error": "Định danh không đạt, chưa lưu: " + (', '.join(codes) or 'không rõ'),
                             "identity_issues": t166['identity_issues']}), 422
