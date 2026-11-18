@@ -465,6 +465,12 @@
     <button class="btn" data-psf="translated" onclick="psSetFilter(this)">Đã lưu</button>
     <button class="btn" data-psf="draft" onclick="psSetFilter(this)">Có nháp AI</button>
     <button class="btn" data-psf="nozh" onclick="psSetFilter(this)">Không Hán văn</button>
+    <!-- T-DICH-LOI (2026-11-18): tab mới — ID đã THỬ dịch nhưng KHÔNG thành công
+         (422 identity_failed, 422/fail missing_fields, 429 quota, timeout/502,
+         lỗi khác). Nguồn: bảng translation_runs qua GET .../dila_translate_errors
+         (xem app.py api_dila_translate_errors — lý do chọn nguồn này ghi trong
+         docstring route đó, không lặp lại ở đây). -->
+    <button class="btn" data-psf="errors" onclick="psSetFilter(this)" id="ps-errors-tab-btn">⚠ Dịch lỗi<span id="ps-errors-count-badge" style="display:none;margin-left:5px;background:#7f1d1d;color:#fecaca;border-radius:9px;padding:1px 6px;font-size:11px;"></span></button>
     <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);margin-left:10px;white-space:nowrap">
       <input type="checkbox" id="ps-hide-done" checked onchange="psLoadList(false)">
       Ẩn ID đã "Đủ Trường" (chỉ ẩn hiển thị trong bảng — bỏ tick để xem lại, không xoá dữ liệu)
@@ -472,7 +478,7 @@
     <span style="margin-left:auto;font-size:12px;color:var(--muted)" id="ps-count"></span>
   </div>
 
-  <div class="tbl-wrap">
+  <div class="tbl-wrap" id="ps-normal-wrap">
     <table>
       <thead>
         <tr>
@@ -489,6 +495,32 @@
     </table>
   </div>
   <div class="pager" id="ps-pager"></div>
+
+  <!-- T-DICH-LOI (2026-11-18): bảng riêng cho tab "Dịch lỗi" — schema khác hẳn
+       bảng person thường (cột lỗi/chi tiết/số lần thử/cách sửa), nên KHÔNG dùng
+       chung #ps-body để tránh phải nhồi field giả vào object person bình thường. -->
+  <div class="tbl-wrap" id="ps-error-wrap" style="display:none">
+    <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">
+      Danh sách ID mà lượt thử dịch GẦN NHẤT thất bại (nguồn: bảng <code>translation_runs</code>).
+      Dịch lại thành công → ID tự rời khỏi danh sách này (sang "Đã lưu"), không cần làm gì thêm.
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:90px">DILA ID</th>
+          <th style="width:150px">Tên (Hán/Việt)</th>
+          <th style="width:110px">Mã lỗi</th>
+          <th>Chi tiết lỗi</th>
+          <th>Cách sửa thủ công</th>
+          <th style="width:60px">Số lần thử</th>
+          <th style="width:130px">Thời điểm lỗi</th>
+          <th style="width:100px">Hành động</th>
+        </tr>
+      </thead>
+      <tbody id="ps-error-body"><tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px">Đang tải…</td></tr></tbody>
+    </table>
+  </div>
+  <div class="pager" id="ps-error-pager"></div>
 
   <div class="t50-job-panel" id="ps-job-panel" style="margin-top:16px;">
     <div class="t50-job-header">
@@ -1482,6 +1514,27 @@ async function psInit() {
   await psLoadStats();
   await psLoadList();
   psAutoTranslateFetchStatus();
+  psRefreshErrorBadge();
+}
+
+// T-DICH-LOI (2026-11-18): chỉ lấy `total` để hiện số trên nút tab "Dịch lỗi"
+// ngay khi mở trang, không cần Admin bấm vào tab mới biết có lỗi đang chờ.
+// limit=1 vì chỉ cần total (API vẫn trả items nhưng ta không dùng ở đây).
+async function psRefreshErrorBadge() {
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/dila_translate_errors?limit=1&offset=0',
+      { headers: { 'X-Session-Token': token() } });
+    const d = await r.json();
+    const badge = document.getElementById('ps-errors-count-badge');
+    if (d.ok && d.total > 0) {
+      badge.style.display = '';
+      badge.textContent = fmt(d.total);
+    } else {
+      badge.style.display = 'none';
+    }
+  } catch (e) {
+    // Im lặng — badge chỉ là tiện ích phụ, không chặn load trang chính.
+  }
 }
 
 async function psLoadStats() {
@@ -1648,7 +1701,174 @@ function psSetFilter(btn) {
   document.querySelectorAll('[data-psf]').forEach(b => b.classList.remove('active'));
   btn.classList.add('active');
   _psFilter = btn.dataset.psf;
-  psLoadList(true);
+  // T-DICH-LOI (2026-11-18): tab "Dịch lỗi" dùng bảng/API riêng (schema khác
+  // hẳn danh sách person thường) — chuyển qua chuyển lại hiện/ẩn 2 khối.
+  const isErrors = _psFilter === 'errors';
+  document.getElementById('ps-normal-wrap').style.display = isErrors ? 'none' : '';
+  document.getElementById('ps-pager').style.display = isErrors ? 'none' : '';
+  document.getElementById('ps-error-wrap').style.display = isErrors ? '' : 'none';
+  document.getElementById('ps-error-pager').style.display = isErrors ? '' : 'none';
+  if (isErrors) {
+    psLoadErrors(true);
+  } else {
+    psLoadList(true);
+  }
+}
+
+/* ══════════════════════════════════════════
+   Tab Person — "Dịch lỗi" (T-DICH-LOI, 2026-11-18)
+   Nguồn: GET /daoanh/api/admin/dila_translate_errors (bảng translation_runs).
+   Nút "Dịch lại" gọi lại ĐÚNG endpoint /dila_translate (force=1) — không có
+   endpoint "retry" riêng; force=1 để tránh bị cache chặn ở case 'fail'
+   (missing_fields) đã lưu cache dù thiếu trường (xem BUG-052/_t165_write_cache).
+   ══════════════════════════════════════════ */
+let _psErrPage = 1;
+let _psErrPages = 1;
+let _psErrTotal = 0;
+const PS_ERR_LIMIT = 50;
+
+// Nhãn mã lỗi hiển thị (ánh xạ error_type backend -> tiếng Việt ngắn cho badge).
+// Đây là văn bản biên tập tĩnh (giải thích mã lỗi), KHÔNG phải dữ liệu suy luận
+// từ entity — không vi phạm "không hard-code display value" (giá trị thật của
+// từng dòng vẫn lấy từ API: result/error_type/error/attempts/last_attempt_at).
+const PS_ERR_LABELS = {
+  identity_failed:  { badge: '422 · Định danh',     color: '#f87171' },
+  missing_fields:   { badge: '422 · Thiếu trường',  color: '#fbbf24' },
+  quota_exceeded:   { badge: '429 · Hết quota',      color: '#fb923c' },
+  timeout:          { badge: '502 · Timeout',        color: '#fb923c' },
+  api_error:        { badge: '503 · Lỗi API',        color: '#f87171' },
+  invalid_output:   { badge: '422 · JSON không hợp lệ', color: '#f87171' },
+  invalid_json:     { badge: '500 · Không parse được', color: '#f87171' },
+};
+
+// Hướng dẫn sửa thủ công theo error_type — văn bản cố định cho Admin đọc,
+// không đụng dữ liệu. Nếu thêm error_type mới ở backend mà quên thêm ở đây,
+// rơi vào nhánh default (vẫn hiển thị, không mất thông tin, chỉ thiếu hướng dẫn).
+function psErrHint(errorType) {
+  switch (errorType) {
+    case 'identity_failed':
+      return 'Định danh AI trả về không khớp (xem cột Chi tiết lỗi — mã code). Mở trang Person, kiểm tra tên/Hán tự nguồn DILA và bảng quan hệ (relations); nếu nguồn đúng mà vẫn báo sai, có thể do bio nhắc tên người khác gây nhiễu — sửa/khoá tên đúng rồi bấm Dịch lại.';
+    case 'missing_fields':
+      return 'AI dịch thiếu các trường ghi ở cột Chi tiết lỗi. Thường do Hán văn nguồn của trường đó quá ngắn/không có. Bấm Dịch lại (tự buộc dịch lại, bỏ qua cache cũ); nếu vẫn thiếu, vào person.html nhập tay trường đó.';
+    case 'quota_exceeded':
+      return 'Hết quota Codex ngay lượt thử này. Không phải lỗi dữ liệu — chỉ cần đợi quota reset (vài giờ) rồi bấm Dịch lại.';
+    case 'timeout':
+      return 'Codex không phản hồi trong 300 giây (mạng/CLI chậm). Bấm Dịch lại; nếu lặp lại nhiều ID liên tiếp, báo Admin kiểm tra tiến trình `codex` trên máy chủ.';
+    case 'api_error':
+      return 'Lỗi khi gọi Codex CLI (xem mã trong cột Chi tiết lỗi). Bấm Dịch lại; nếu lặp lại, báo Admin — có thể CLI `codex` chưa đăng nhập hoặc cấu hình sai.';
+    case 'invalid_output':
+      return 'AI trả nội dung không qua được bước kiểm tra JSON (cổng dịch từ chối lưu). Bấm Dịch lại; nếu lặp lại ở đúng ID này, báo Admin kèm Person ID — có thể nguồn Hán văn có ký tự gây lỗi.';
+    case 'invalid_json':
+      return 'AI trả về nội dung không phải JSON hợp lệ. Bấm Dịch lại; nếu lặp lại liên tục, báo Admin.';
+    default:
+      return 'Lỗi chưa phân loại — xem cột Chi tiết lỗi. Bấm Dịch lại; nếu lặp lại, báo Admin kèm Person ID.';
+  }
+}
+
+async function psLoadErrors(resetPage = true) {
+  if (resetPage) _psErrPage = 1;
+  const body = document.getElementById('ps-error-body');
+  body.innerHTML = '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px">Đang tải…</td></tr>';
+  try {
+    const offset = (_psErrPage - 1) * PS_ERR_LIMIT;
+    const r = await fetch(API + '/daoanh/api/admin/dila_translate_errors?limit=' + PS_ERR_LIMIT + '&offset=' + offset,
+      { headers: { 'X-Session-Token': token() } });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.error || 'API lỗi');
+    _psErrTotal = d.total;
+    _psErrPages = Math.max(1, Math.ceil(_psErrTotal / PS_ERR_LIMIT));
+    psRenderErrorRows(d.items);
+    psRenderErrorPager();
+    // Badge số lỗi trên chính nút tab, để thấy ngay không cần bấm vào.
+    const badge = document.getElementById('ps-errors-count-badge');
+    if (_psErrTotal > 0) {
+      badge.style.display = '';
+      badge.textContent = fmt(_psErrTotal);
+    } else {
+      badge.style.display = 'none';
+    }
+  } catch (e) {
+    body.innerHTML = '<tr><td colspan="8" style="color:var(--bad);text-align:center;padding:18px">Lỗi: ' + esc(e.message) + '</td></tr>';
+    document.getElementById('ps-error-pager').innerHTML = '';
+  }
+}
+
+function psRenderErrorRows(items) {
+  const body = document.getElementById('ps-error-body');
+  if (!items.length) {
+    body.innerHTML = '<tr><td colspan="8" style="color:var(--ok);text-align:center;padding:18px">✓ Không có ID nào đang lỗi.</td></tr>';
+    return;
+  }
+  body.innerHTML = items.map(it => {
+    const lbl = PS_ERR_LABELS[it.error_type] || { badge: esc(it.error_type || it.result || '?'), color: 'var(--muted)' };
+    const nameHtml = (it.name_zh ? '<span class="han">' + esc(it.name_zh) + '</span>' : '')
+      + (it.name_vi ? '<br><span style="color:var(--ok)">' + esc(it.name_vi) + '</span>' : (it.name_zh ? '' : '<span style="color:var(--muted)">—</span>'));
+    const ts = it.last_attempt_at ? new Date(it.last_attempt_at).toLocaleString('vi-VN', { hour12: false }) : '—';
+    return '<tr>' +
+      '<td class="mono"><a href="/daoanh/admin/person.html?id=' + esc(it.person_id) + '" target="_blank" style="color:var(--gold)">' + esc(it.person_id) + '</a></td>' +
+      '<td>' + nameHtml + '</td>' +
+      '<td><span class="badge" style="border-color:' + lbl.color + ';color:' + lbl.color + '">' + lbl.badge + '</span></td>' +
+      '<td style="font-size:12px;color:var(--text)">' + esc(it.error || '—') + '</td>' +
+      '<td style="font-size:12px;color:var(--muted)">' + esc(psErrHint(it.error_type)) + '</td>' +
+      '<td style="text-align:center">' + fmt(it.attempts) + '</td>' +
+      '<td style="font-size:12px;color:var(--muted)">' + esc(ts) + '</td>' +
+      '<td><button class="btn ok" id="ps-err-retry-' + esc(it.person_id) + '" onclick="psRetryError(\'' + esc(it.person_id) + '\', this)">🔁 Dịch lại</button></td>' +
+      '</tr>';
+  }).join('');
+}
+
+function psRenderErrorPager() {
+  const p = document.getElementById('ps-error-pager');
+  if (_psErrPages <= 1) { p.innerHTML = ''; return; }
+  p.innerHTML = '<button class="btn" ' + (_psErrPage <= 1 ? 'disabled' : '') + ' onclick="psErrGoPage(-1)">‹ Trước</button>' +
+    '<span>Trang ' + _psErrPage + ' / ' + _psErrPages + ' (' + fmt(_psErrTotal) + ' ID lỗi)</span>' +
+    '<button class="btn" ' + (_psErrPage >= _psErrPages ? 'disabled' : '') + ' onclick="psErrGoPage(1)">Sau ›</button>';
+}
+
+function psErrGoPage(dir) {
+  _psErrPage = Math.min(_psErrPages, Math.max(1, _psErrPage + dir));
+  psLoadErrors(false);
+}
+
+async function psRetryError(personId, btn) {
+  btn.disabled = true;
+  const oldText = btn.textContent;
+  btn.textContent = '⏳';
+  try {
+    // force=1: bắt buộc gọi lại AI, không dùng cache cũ — cần cho case
+    // 'missing_fields' (fail) vì nhánh đó CÓ ghi cache dù thiếu trường
+    // (xem app.py BUG-052 note tại _t165_write_cache); không force thì
+    // request chỉ trả lại đúng bản cache cũ (vẫn thiếu), trông như "không
+    // làm gì". identity_failed/quota/timeout/invalid_* không bị cache chặn
+    // (những nhánh đó return trước khi ghi cache) nên force=1 vô hại.
+    const r = await fetch(API + '/daoanh/api/person/' + encodeURIComponent(personId) + '/dila_translate?force=1', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() }
+    });
+    const d = await r.json();
+    if (d.ok && d.done) {
+      btn.textContent = '✓ Đã dịch';
+      // Dòng này sẽ tự biến mất khỏi "Dịch lỗi" (chuyển "Đã lưu") khi tải lại danh sách.
+      setTimeout(() => psLoadErrors(false), 600);
+      psLoadStats();
+    } else if (d.ok && !d.done) {
+      // Vẫn thiếu trường (fail) — không còn là lỗi 422/429/502 cũ nhưng
+      // chưa xong hẳn; tải lại để thấy dòng mới (result='fail', missing_fields).
+      btn.textContent = oldText;
+      btn.disabled = false;
+      await psLoadErrors(false);
+    } else {
+      // Vẫn lỗi (có thể cùng loại hoặc loại khác) — tải lại để thấy lỗi MỚI
+      // nhất (đã ghi 1 dòng mới vào translation_runs ở backend).
+      btn.textContent = oldText;
+      btn.disabled = false;
+      await psLoadErrors(false);
+    }
+  } catch (e) {
+    btn.textContent = oldText;
+    btn.disabled = false;
+    alert('Lỗi khi dịch lại: ' + e.message);
+  }
 }
 
 async function psTranslateOne(personId) {
