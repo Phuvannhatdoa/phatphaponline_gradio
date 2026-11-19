@@ -916,3 +916,56 @@ Có sẵn cơ chế loại cạnh tương tự (T270, `dharma_excluded_edge_ids(
 **Nguồn:** `docs/BUG-053_PHAP_HE_ORDER_AND_GENERATION_CHECK_REPORT.md`
 
 ---
+
+## BUG-054 — Panel trái tab Truyền Thừa (Pháp hệ) không đổi theo tab Cây DILA/Marcus/TTL/Chồng cây
+
+**Route/URL:** `http://127.0.0.1:8080/daoanh/places.html?mode=lineage&focus=A013813` → panel trái "Pháp hệ · 天童如淨 (Thiên Đồng Như Tịnh)" → bấm lần lượt "Cây DILA / Cây Marcus / Cây TTL / Chồng cây" (hàng nút phía trên canvas phải, T426)
+**Worktree:** `wt/bugs` (chưa tích hợp vào cây chính)
+**Thời gian phát hiện:** 2026-11-19 (Admin báo)
+**Expected:** Đổi tab Cây DILA/Marcus/TTL/Chồng cây → panel trái (chuỗi Pháp hệ Huệ Năng→...→tâm) đổi theo đúng nguồn đang xem; tab chưa có dữ liệu phải báo rõ, không giữ dữ liệu tab cũ.
+**Actual (trước fix):** Click thật qua cả 4 tab — canvas phải (cây truyền thừa) đổi đúng (xác nhận qua network: `lineage-tree?...trees=dila` → `...trees=marcus`, số "đệ tử trực tiếp" đổi 8→7), nhưng panel trái (cả khối "Truyền Thừa X · Đời thứ N" lẫn chuỗi chip Huệ Năng→...→Như Tịnh) giữ NGUYÊN không đổi ở mọi tab.
+
+### Root cause (2 lớp, xác nhận bằng code + network log thật)
+
+1. **Khối số đời "Truyền Thừa X · Đời thứ N"** (`admin/places-generation-v2.js`, nạp qua `window._ptdaLoadGenerationV2` → API `/daoanh/api/admin/ttl_v2/generation/calculate/<id>`) — **chủ đích** chỉ tính từ cạnh DILA: `src_python/generation_engine_v2.py` hàm `parents()` dòng 202-204 hard-code `WHERE ... source_code='DILA'` kèm comment "Chỉ DILA direct teacher; Marcus/TTL/đồng môn không được trộn vào đường đếm". Đây là quyết định học thuật đã có từ trước (methodology cố định), **không phải lỗi tính toán** — nhưng UI chưa từng ghi rõ điều này, nên khi đổi tab mà panel "đứng yên" người dùng dễ hiểu nhầm là bug.
+2. **Chuỗi chip Huệ Năng→...→tâm (quicklist)** (`_fetchAndRenderQuicklist()` trong `places.html` dòng ~6572, API `/daoanh/api/monk/<id>/ancestor-path?root=A001719`) — ĐÂY MỚI LÀ LỖI THẬT: hàm này **không hề đọc `window._currentTreeSource`** (biến state dùng chung mà T426 đã tạo cho nút Cây DILA/Marcus/TTL/Chồng cây — xem `places.html` dòng ~9323), nên luôn gọi `ancestor-path` KHÔNG kèm tham số nguồn. Backend `api_monk_ancestor_path` (`app.py` dòng 7757) cũng chưa từng nhận tham số nguồn — luôn BFS qua `lineage_edge_consensus` (bảng đồng thuận gộp nhiều nguồn), bất kể tab nào đang active. Hàm này VẪN được gọi lại mỗi lần đổi tab (qua `loadLineageTree()` → `_renderLineageSidebar()`, xác nhận bằng network log thật có request `ancestor-path` bắn lại) nhưng luôn trả cùng 1 kết quả vì không có tham số lọc nguồn → nhìn như "panel đứng yên".
+
+**Evidence (BEFORE, click thật):** mở `places.html?mode=lineage&focus=A013813` trên server đang chạy ở cây chính (chỉ đọc) → bấm "Cây Marcus" → network log: `GET /daoanh/api/monk/A013813/lineage-tree?...trees=marcus → 200`, `GET /daoanh/api/monk/A013813/ancestor-spine?max_hops=80 → 200`, `GET /daoanh/api/monk/A013813/ancestor-path?root=A001719 → 200` (bắn lại nhưng KHÔNG kèm `trees=`) — panel trái (cả 3 dòng số đời lẫn 19 chip Huệ Năng→...→Như Tịnh) pixel-giống hệt trước khi bấm; chỉ thanh tiêu đề canvas phải đổi "8 đề tử trực tiếp · 0/16 cành" → "7 đề tử trực tiếp · 10/10 cành".
+
+### Fix
+
+- `app.py::api_monk_ancestor_path` — thêm tham số tùy chọn `?trees=dila|marcus|ttl` / `?overlay=1` (cùng quy ước với `/lineage-tree` của T426). Khi có, BFS dùng `_t426_neighbors_view(conn, pid, 'up', view_name)` (hàm đã có sẵn, cùng hàm `/lineage-tree` dùng cho canvas phải) thay vì `lineage_edge_consensus`. Không truyền tham số → giữ nguyên hành vi cũ (các nơi gọi khác không đổi). Response thêm field `tree_source` để debug.
+- `places.html::_fetchAndRenderQuicklist()` — đọc `window._currentTreeSource` (đúng biến T426 đã có, cùng pattern `centerLineageOn()`/`loadLineageTree()` đang dùng) và truyền `trees=`/`overlay=1` vào query `ancestor-path`. Không cần sửa thêm wiring vì `loadLineageTree()` (gọi từ handler nút Cây DILA/Marcus/TTL/Chồng cây) đã sẵn gọi `_renderLineageSidebar()` → `_fetchAndRenderQuicklist()` mỗi lần đổi tab.
+- `admin/places-generation-v2.js::renderInto()` — thêm 1 dòng chú thích nhỏ dưới khối số đời: "Số đời tính riêng theo nguồn DILA, không đổi theo tab Cây DILA/Marcus/TTL/Chồng cây." — không đổi số liệu, chỉ minh bạch hoá để không bị hiểu nhầm là bug (xem mục "Quyết định cần Admin" bên dưới).
+
+**Changed files:**
+- `daoanh/app.py` — route `/daoanh/api/monk/<dila_id>/ancestor-path` (~dòng 7756-7845): thêm `trees_param`/`_overlay`/`view_name`, nhánh BFS dùng `_t426_neighbors_view` khi có `view_name`, thêm field `tree_source` vào response JSON.
+- `daoanh/places.html` — `_fetchAndRenderQuicklist()` (~dòng 6571-6599): build `qpParams` kèm `trees=`/`overlay=1` theo `window._currentTreeSource`.
+- `daoanh/admin/places-generation-v2.js` — `renderInto()` (~dòng 39-52): thêm dòng ghi chú methodology DILA-only.
+
+**Test evidence:**
+- `python -m py_compile app.py` → OK.
+- `node --check admin/places-generation-v2.js` → OK.
+- Kiểm cú pháp mọi `<script>` trong `places.html` (qua `new Function`, giống BUG-053) → 8/8 block OK, 0 lỗi.
+- **Xác minh logic BFS mới bằng dữ liệu THẬT** (không giả lập): script Python độc lập copy nguyên văn thuật toán đã patch (`_t426_neighbors_view` + BFS trong `api_monk_ancestor_path`), mở `data/lineage.db` thật của cây chính qua `sqlite3` chế độ **read-only** (`file:...?mode=ro` — không thể ghi dù route có lỗi), chạy cho A013813 (Thiên Đồng Như Tịnh, cùng case BUG-053):
+  - `trees=dila` / `trees=marcus` → cùng 19 chip Huệ Năng→...→Như Tịnh (hợp lý: 2 nguồn khớp nhau trên đúng đoạn Tào Động này).
+  - `trees=ttl` → `found=False`, chỉ 1 chip "Như Tịnh" (VIEW TTL T425 chưa phủ cạnh lên của node này — đúng thực tế dữ liệu T424 chỉ nạp 1062 cạnh TTL, không bịa).
+  - `overlay=1` → chuỗi KHÁC hẳn: Huệ Năng→Hoài Nhường→Đạo Nhất→Bách Trượng Hoài Hải→**Nghĩa Huyền→Hơi Vận→Tồn Tưởng→Tuệ Ngung→Duyên Chiểu→Tỉnh Niệm→Quy Tỉnh**→Pháp Viễn→...→Như Tịnh — đi qua đúng nhánh Lâm Tế (Quy Tỉnh) mà BUG-053 đã phát hiện qua `provenance.witnesses` (cạnh 代付 Pháp Viễn chưa phân loại) — chéo kiểm độc lập khớp với phát hiện BUG-053.
+- **AFTER DOM thật:** dựng harness tĩnh QA-only (`python http.server`, chỉ trong scratchpad phiên làm việc, không phải deliverable), nạp **hàm `_qlNodeLabel`/`_renderLineageAncestorChain` COPY NGUYÊN VĂN từ `places.html` đã patch** + fixture JSON = kết quả thật ở trên (không tính lại, không bịa). Screenshot: 4 cột DILA/Marcus/TTL/Chồng cây hiện đúng 4 chuỗi khác nhau như trên; cột TTL hiện chip vàng "Như Tịnh" + dòng chữ nghiêng "↑ Mạch pháp chưa nối tới Huệ Năng" + icon 🔱 (không bịa dữ liệu khi thiếu).
+- **Giới hạn:** giống BUG-053 — worktree không có `data/lineage.db` (33GB, không copy được) nên chưa chạy được `places.html` thật qua 1 server dựng từ chính worktree; bằng chứng AFTER dùng hàm render thật + dữ liệu thật (không phải giả lập) thay cho toàn trang. Cần re-verify bằng click `places.html` thật ngay sau khi tích hợp vào cây chính.
+
+### Ký hiệu ◈ (Admin hỏi trong yêu cầu gốc)
+
+Xác nhận bằng code: `◈` là icon của **node trung tâm/đang xem** trong chuỗi quicklist (`_renderLineageAncestorChain`, dòng 6632: `icon.textContent = isRoot ? '🔱' : (isCenter ? '◈' : '·')`) và trong canvas mạng lưới vis.js (`icon.textContent = isRoot ? '🔱' : (isCenter ? '◈' : '·')`, dòng 6617 — cùng quy ước). `🔱` = node gốc (Huệ Năng/root mặc định), `·` = node trung gian khác, `◈` = node đang được xem (không phải lỗi, không phải "nút gốc"). Danh sách tên admin dán trong yêu cầu gốc (`...Cảnh Huyền ◈ Phù Sơn Pháp Viễn`) **không khớp với UI thật** đã kiểm (xem ảnh BEFORE) — panel thật không in ký tự ◈ xen giữa 2 tên trên 1 dòng; nhiều khả năng là bản chụp/copy từ ngữ cảnh khác (có thể lẫn với tooltip hoặc một bản build khác). Đã xác nhận lại bằng UI thật theo đúng yêu cầu.
+
+### Quyết định cần Admin (chưa tự quyết, ngoài phạm vi sửa UI thuần)
+
+Khối "Truyền Thừa X · Đời thứ N" cố ý chỉ tính từ DILA (`generation_engine_v2.py`). Có 2 hướng:
+- **(A) Giữ nguyên, chỉ thêm label minh bạch** (đã làm trong fix này) — ít rủi ro, không đổi methodology đã chốt trước đây, nhưng số đời hiển thị khi đang xem "Cây Marcus/TTL/Chồng cây" vẫn luôn là số DILA.
+- **(B) Mở rộng engine tính riêng theo từng nguồn** (Marcus/TTL cũng có số đời riêng khi đủ anchor/scheme) — đúng tinh thần "đổi tab thì đổi hết" hơn, nhưng là thay đổi methodology học thuật (cần review scheme/anchor cho Marcus/TTL, ngoài phạm vi 1 bug UI) và có thể Marcus/TTL chưa đủ dữ liệu đã duyệt để tính an toàn.
+Khuyến nghị **(A)** cho bản vá này (rủi ro thấp, không đụng vào logic đã chốt); nếu Admin muốn (B), đề nghị mở task riêng theo dõi.
+
+**Trạng thái:** 🔍 ĐÃ SỬA (code, trong worktree) — **CHƯA tích hợp, CHƯA Admin xác nhận DONE.**
+**Nguồn:** báo cáo trong phiên debug 2026-11-19 (chưa tách file riêng; xem chi tiết đầy đủ trong bugs.md này).
+
+---

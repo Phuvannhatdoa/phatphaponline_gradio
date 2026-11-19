@@ -43,6 +43,17 @@ function renderInto(container,id,data,wrap){
     row.textContent=cleanLabel+' · Đời thứ '+r.number;
     container.append(row);
   });
+  /* BUG-054 (2026-11-19): engine (generation_engine_v2.py parents(), chủ đích
+     "Chỉ DILA direct teacher; Marcus/TTL/đồng môn không được trộn vào đường đếm")
+     luôn tính số đời từ cạnh DILA, bất kể đang bấm tab "Cây DILA/Marcus/TTL/Chồng
+     cây" nào trên panel phải. Ghi rõ 1 dòng để không bị hiểu nhầm là panel "đứng
+     yên"/bug — đây là methodology cố định, khác với chuỗi pháp mạch (quicklist bên
+     dưới) vốn ĐÃ đổi theo tab từ bản fix này. Đổi hành vi (tính riêng theo từng
+     nguồn) là quyết định học thuật, ngoài phạm vi bug UI — cần Admin chốt riêng.*/
+  var note=document.createElement('div');
+  note.style.cssText='font-size:9.5px;color:var(--da-muted);padding-top:2px;font-style:italic';
+  note.textContent='Số đời tính riêng theo nguồn DILA, không đổi theo tab Cây DILA/Marcus/TTL/Chồng cây.';
+  container.append(note);
 }
 async function load(id){
   const body=inlineBody(),wrap=inlineWrap();
