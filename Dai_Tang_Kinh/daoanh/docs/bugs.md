@@ -865,3 +865,54 @@ file `.js` tạm, chạy `node --check` cho cả 2 → exit code 0, không lỗi
 **Nguồn:** `docs/BUG-052_PERSON_TRANSLATE_FALSE_DONE_REPORT.md`
 
 ---
+
+## BUG-053 — Panel "Pháp hệ" (tab Truyền Thừa): thứ tự dòng truyền thừa sai + nghi vấn trùng số đời Tào Động/Lâm Tế
+
+**Route/URL:** `http://127.0.0.1:8080/daoanh/places.html?mode=lineage&focus=A013813` → panel trái "Pháp hệ · 天童如淨 (Thiên Đồng Như Tịnh) A013813"
+**Worktree:** `wt/bugs` (chưa tích hợp vào cây chính)
+**Thời gian phát hiện:** 2026-11-19 (Admin báo)
+**Expected:** Thứ tự hiển thị `Truyền Thừa Thiền Tông · Đời thứ 51` → `Truyền Thừa Tào Động · Đời thứ 14` → `Truyền Thừa Lâm Tế Tông · Đời thứ 14`; đồng thời kiểm tra số đời "14" bị lặp ở 2 tông có đúng không.
+**Actual (trước fix):** `Truyền Thừa Tào Động · Đời thứ 14` → `Truyền Thừa Thiền Tông · Đời thứ 51` → `Truyền Thừa Lâm Tế Tông · Đời thứ 14`.
+
+### Root cause 1 — thứ tự (lớp renderer, đã sửa)
+
+`admin/places-generation-v2.js` hàm `renderInto()` **chưa từng sort** — render thẳng theo thứ tự mảng `data.report.results` mà API `/daoanh/api/admin/ttl_v2/generation/calculate/<id>` trả về. Mảng đó đến từ `calculate_all()` (`src_python/generation_engine_v2.py:340`) → `schemes(conn)` (dòng 172) query `... ORDER BY s.scheme_id` — tức là **thứ tự alphabet theo mã hệ đếm** (`caodong` < `chan_ca_diep_1` < `linji`), không liên quan gì tới số đời. Đó là lý do "Tào Động" luôn đứng trước "Thiền Tông" dù số đời Thiền Tông (đếm từ Sơ Tổ Ca Diếp — hệ tổng quát bao trùm mọi hệ nhánh) luôn lớn hơn số đời của hệ nhánh 5 phái (Tào Động/Lâm Tế/Vân Môn/Pháp Nhãn/Quy Ngưỡng).
+
+**Fix:** thêm 1 bước sort trong `renderInto()` (sau filter `visible`, trước khi render) — sort `visible` theo `r.number` **giảm dần**. `Array.prototype.sort` ổn định từ ES2019 nên các dòng bằng `number` (ví dụ Tào Động=14 và Lâm Tế=14) vẫn giữ nguyên thứ tự alphabet cũ làm tie-break → đúng khớp thứ tự Admin yêu cầu mà **không hard-code** tên hệ nào. Không đổi API, không đổi `generation_engine_v2.py`, không đổi schema/DB.
+
+### Root cause 2 — nghi vấn trùng "đời 14" (đã điều tra, KHÔNG sửa — cần Admin quyết)
+
+Gọi trực tiếp API thật (server đang chạy ở cây chính, đọc `data/lineage.db` thật — không giả lập) cho `A013813`:
+
+```
+caodong (Tào Động)      number=14  status=candidate
+chan_ca_diep_1 (Thiền Tông) number=51  status=candidate
+linji (Lâm Tế Tông)     number=14  status=candidate
+```
+
+Lần theo `provenance.witnesses` (đường chứng minh từng hệ) → **cả 2 đường Tào Động và Lâm Tế Tông dùng chung một đoạn đuôi giống hệt nhau, 7 người liên tiếp**, bắt đầu từ 法遠 Pháp Viễn (`A004017`):
+
+```
+Pháp Viễn(A004017) → Nghĩa Thanh(A001466) → Đạo Khải(A001539) → Tử Thuần(A000084)
+  → Thanh Liễu(A006941) → Tông Giác(A014330) → Trí Giám(A014688) → Như Tịnh(A013813)
+```
+
+Tra `people.name_zh` xác nhận: Nghĩa Thanh/Đạo Khải/Tử Thuần/Thanh Liễu/Tông Giác/Trí Giám/Như Tịnh **đều là các Tổ TÀO ĐỘNG được công nhận trong sử Thiền tông** (không phải Lâm Tế). Nguyên nhân kỹ thuật: `parents()` (`generation_engine_v2.py:197`) duyệt **mọi** cạnh `dila:teacher_of` không phân biệt "thầy bổn sư" với "truyền pháp thay" (代付). Pháp Viễn có bổn sư thuộc dòng Lâm Tế (葉懸歸省 Quy Tỉnh, `A010933` — khớp đúng với đường `linji` phía trên ông), nhưng ông còn là người **được Đại Dương Cảnh Huyền (`A004661`, Tổ cuối Tào Động chưa có người nối pháp) nhờ truyền thay** giáo pháp Tào Động cho Nghĩa Thanh — một sự kiện nổi tiếng, có ghi trong sử Thiền tông (代付 — truyền pháp hộ). Vì DB chỉ ghi một loại cạnh `teacher_of` chung cho cả hai việc (bổn sư ordination và truyền-pháp-hộ), thuật toán đi ngược từ Như Tịnh lên tới Pháp Viễn rồi tiếp tục ngược lên theo nhánh bổn sư của ông (vốn thuộc Lâm Tế) — khiến toàn bộ 7 Tổ Tào Động phía dưới bị đếm luôn vào hệ "Lâm Tế Tông".
+
+**Đây không phải lỗi tính sai số học** — cây/`candidates` tính đúng theo đúng cạnh có trong `lineage_edge_assertions`. Nhưng **số "Lâm Tế Tông · Đời 14" là artefact từ một cạnh truyền-pháp-hộ chưa được phân loại**, không phải một sự kiện nối pháp Lâm Tế xác thực. Bản thân engine cũng đã tự đánh dấu cả 3 kết quả là `status=candidate` (chưa `derived_reviewable`) kèm message "còn mốc/teacher nguồn cần duyệt truyền pháp" — tức hệ thống **đã biết đây là số chưa duyệt**, chỉ là UI hiện "Đời thứ N" không phân biệt trực quan `candidate` vs đã duyệt.
+
+Có sẵn cơ chế loại cạnh tương tự (T270, `dharma_excluded_edge_ids()` + `data/dharma_edges.json`) dùng để loại cạnh `tham_hoc` đã xác định rõ không phải truyền pháp. Cơ chế này **có thể** mở rộng để loại cạnh Pháp Viễn→Nghĩa Thanh khỏi đồ thị đếm của hệ `linji`, nhưng đó là quyết định học thuật (cần review nguồn, không tự suy diễn bằng LLM) — **nằm ngoài phạm vi bug này** (chỉ sắp xếp + kiểm tra số đời), đề xuất mở thành việc theo dõi riêng nếu Admin muốn xử lý.
+
+**Changed files:**
+  - `admin/places-generation-v2.js` — `renderInto()`: thêm `visible=visible.slice().sort(function(a,b){return b.number-a.number;});` ngay sau bước filter `visible` (dòng ~30), kèm comment giải thích. Không đổi logic ẩn "Thích Ca 1" / nhánh `results` rỗng.
+
+**Test evidence:**
+  - `node --check admin/places-generation-v2.js` → PASS (không lỗi cú pháp).
+  - **Click thật trên UI (BEFORE):** mở `http://127.0.0.1:8080/daoanh/places.html?mode=lineage&focus=A013813` trên server đang chạy ở cây chính (chỉ đọc, không sửa file cây chính) → panel hiện đúng thứ tự lỗi Admin mô tả (Tào Động, Thiền Tông, Lâm Tế Tông). Network log: `GET /daoanh/api/admin/ttl_v2/generation/calculate/A013813 → 200 OK`. Ảnh: `tool-results/mcp-Claude_Browser-blob-1795061329429-ap89p7.jpg` (full) + zoom `...-bg2nyv.png` (panel).
+  - **Click thật trên UI (AFTER):** vì không được ghi vào cây chính (hook chặn lệnh ghi/git nhắm cây chính), dựng 1 server tĩnh QA-only (`python http.server`, chỉ nằm trong scratchpad phiên làm việc, không phải deliverable) phục vụ **file JS thật đã sửa trong `wt/bugs`** + **JSON fixture = response thật đã capture bằng `curl` từ API đang chạy** (không tính toán lại, không bịa số) tại đúng path API gốc; trang harness gọi đúng hook public `window._ptdaLoadGenerationV2('A013813')` mà `places.html` thật cũng gọi khi chọn node (không override/inject state giả). Kết quả DOM thật: `Truyền Thừa Thiền Tông · Đời thứ 51` → `Truyền Thừa Tào Động · Đời thứ 14` → `Truyền Thừa Lâm Tế Tông · Đời thứ 14` — đúng thứ tự Admin yêu cầu. Network log: `GET http://127.0.0.1:8099/daoanh/api/admin/ttl_v2/generation/calculate/A013813 → 200 OK`.
+  - Fallback case: entity chỉ có 1 kết quả hợp lệ (`visible.length===1`) hoặc 0 kết quả (`visible.length===0`) → sort trên mảng 0/1 phần tử là no-op, hành vi cũ (ẩn wrap khi `results` rỗng thật, giữ wrap trống khi có `results` nhưng không chốt được số — theo fix cũ BUG-027) không đổi.
+  - **Giới hạn:** chưa click qua `places.html` thật trên 1 bản server dựng từ chính worktree (worktree không có `data/lineage.db`, `data/` cây chính 33GB không copy được trong phạm vi bug này) — bằng chứng AFTER dùng harness tĩnh nạp đúng file thật + dữ liệu thật đã capture thay vì toàn bộ `places.html`. Cần re-verify bằng click `places.html` thật ngay sau khi tích hợp vào cây chính.
+**Trạng thái:** 🔍 ĐÃ SỬA (code, trong worktree) — **CHƯA tích hợp, CHƯA Admin xác nhận DONE.** Phần "nghi vấn trùng đời 14" đã điều tra xong root cause, KHÔNG sửa (cần Admin quyết có mở việc loại cạnh 代付 khỏi hệ Lâm Tế hay không).
+**Nguồn:** `docs/BUG-053_PHAP_HE_ORDER_AND_GENERATION_CHECK_REPORT.md`
+
+---
