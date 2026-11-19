@@ -6569,6 +6569,13 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
         }
 
         // Fetch ancestor-path rồi render quicklist. Abort fetch cũ nếu đang chạy.
+        // BUG-054 (2026-11-19): quicklist (chuỗi Huệ Năng → ... → tâm) trước đây LUÔN
+        // gọi ancestor-path KHÔNG kèm trees=/overlay= -> API luôn trả theo
+        // lineage_edge_consensus (đa nguồn gộp), bất kể đang bấm tab "Cây DILA /
+        // Marcus / TTL / Chồng cây" nào -> panel trái trông như "đứng yên" khi đổi
+        // tab. Truyền window._currentTreeSource (cùng state mà loadLineageTree() và
+        // centerLineageOn() đã dùng, xem T426/BUG-T502) để chuỗi tổ sư khớp đúng
+        // nguồn đang xem.
         function _fetchAndRenderQuicklist(ql, pid) {
             if (_lineageState && _lineageState._qlFetchCtrl) {
                 _lineageState._qlFetchCtrl.abort();
@@ -6576,7 +6583,15 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             var ctrl = new AbortController();
             if (_lineageState) _lineageState._qlFetchCtrl = ctrl;
             ql.innerHTML = '<span style="font-size:10px;color:var(--da-muted)">Đang truy tìm pháp mạch…</span>';
-            fetch('/daoanh/api/monk/' + encodeURIComponent(pid) + '/ancestor-path?root=' + encodeURIComponent(_LINEAGE_ROOT_ID), { signal: ctrl.signal })
+            var qpParams = 'root=' + encodeURIComponent(_LINEAGE_ROOT_ID);
+            if (typeof window._currentTreeSource !== 'undefined' && window._currentTreeSource !== 'consensus') {
+                if (window._currentTreeSource === 'overlay') {
+                    qpParams += '&overlay=1';
+                } else {
+                    qpParams += '&trees=' + encodeURIComponent(window._currentTreeSource);
+                }
+            }
+            fetch('/daoanh/api/monk/' + encodeURIComponent(pid) + '/ancestor-path?' + qpParams, { signal: ctrl.signal })
                 .then(function(r){ return r.json(); })
                 .then(function(d){
                     if (!d.ok || !d.path || !d.path.length) { _renderLineageQuicklistFlat(ql, _lineageState); return; }

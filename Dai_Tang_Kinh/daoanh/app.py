@@ -7758,17 +7758,27 @@ def api_monk_ancestor_path(dila_id):
     """GET /daoanh/api/monk/<dila_id>/ancestor-path?root=A001719&max_depth=40
     BFS từ dila_id đi ngược lên (teachers) qua lineage_edge_consensus cho đến khi
     gặp root (mặc định: Huệ Năng A001719). Trả path được sắp xếp root→dila_id.
-    Nếu không tìm thấy root, trả partial path lên đến tổ xa nhất tìm được."""
+    Nếu không tìm thấy root, trả partial path lên đến tổ xa nhất tìm được.
+
+    BUG-054 (2026-11-19): thêm tham số tùy chọn ?trees=dila|marcus|ttl hoặc
+    ?overlay=1 — khi có, BFS dùng VIEW T425/T426 (_t426_neighbors_view, cùng
+    helper mà /lineage-tree?trees=... đã dùng) để chuỗi tổ sư khớp đúng nguồn
+    đang chọn trên panel trái (Cây DILA/Marcus/TTL/Chồng cây). Không truyền
+    tham số -> giữ nguyên hành vi cũ (lineage_edge_consensus, đa nguồn gộp)."""
     root_id = request.args.get('root', 'A001719')
     try:
         max_depth = max(1, min(int(request.args.get('max_depth', 40)), 60))
     except (TypeError, ValueError):
         max_depth = 40
+    trees_param = request.args.get('trees', '').strip().lower()
+    _trees = [t.strip() for t in trees_param.split(',') if t.strip() in ('dila', 'marcus', 'ttl')]
+    _overlay = request.args.get('overlay', '0') == '1'
+    view_name = ('overlay' if _overlay else (_trees[0] if _trees else None))
     conn = get_db_connection()
     try:
         from collections import deque
 
-        # BFS từ dila_id đi lên theo teachers trong lineage_edge_consensus
+        # BFS từ dila_id đi lên theo teachers
         parent = {dila_id: None}
         depth_map = {dila_id: 0}
         queue = deque([dila_id])
@@ -7779,13 +7789,19 @@ def api_monk_ancestor_path(dila_id):
             d = depth_map[pid]
             if d >= max_depth:
                 continue
-            teachers = conn.execute(
-                "SELECT teacher_id FROM lineage_edge_consensus"
-                " WHERE disciple_id=? AND is_default_visible=1",
-                (pid,)
-            ).fetchall()
-            for t in teachers:
-                tid = t['teacher_id']
+            if view_name:
+                # BUG-054: nguồn cụ thể — dùng VIEW T425 qua _t426_neighbors_view
+                # (giống /lineage-tree) thay vì consensus đa nguồn.
+                nb, _cnt = _t426_neighbors_view(conn, pid, 'up', view_name)
+                teacher_ids = [nbv['id'] for nbv in nb]
+            else:
+                teachers = conn.execute(
+                    "SELECT teacher_id FROM lineage_edge_consensus"
+                    " WHERE disciple_id=? AND is_default_visible=1",
+                    (pid,)
+                ).fetchall()
+                teacher_ids = [t['teacher_id'] for t in teachers]
+            for tid in teacher_ids:
                 if tid not in parent:
                     parent[tid] = pid
                     depth_map[tid] = d + 1
@@ -7831,6 +7847,7 @@ def api_monk_ancestor_path(dila_id):
             "path": path_nodes,
             "start": dila_id,
             "root": root_id,
+            "tree_source": view_name or "consensus",
             "depth": len(chain_ids) - 1,
         })
     except Exception as e:
