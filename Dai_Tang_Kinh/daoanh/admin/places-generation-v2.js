@@ -16,6 +16,15 @@ function renderInto(container,id,data,wrap){
   var visible=results.filter(function(r){
     return r.number!==null && !(r.label&&r.label.includes('Thích Ca 1'));
   });
+  /* BUG-053: trước đây giữ nguyên thứ tự results trả về từ API (= scheme_id
+     alphabet A→Z: caodong, chan_ca_diep_1, linji, ...) nên dòng "Tào Động"
+     luôn đứng trước "Thiền Tông" dù số đời Thiền Tông (đếm từ Ca Diếp, hệ
+     tổng quát bao trùm mọi hệ nhánh) lớn hơn nhiều so với hệ nhánh 5 phái
+     (Tào Động/Lâm Tế/...). Sắp theo number giảm dần — hệ tổng quát có số đời
+     lớn hơn lên trước, hệ nhánh cùng mức sau; Array.sort ổn định (ES2019+)
+     nên các dòng bằng number vẫn giữ thứ tự scheme_id cũ làm tie-break,
+     không hard-code tên hệ cụ thể nào. */
+  visible=visible.slice().sort(function(a,b){return b.number-a.number;});
   if(!visible.length){
     /* fix_lineage22_duplicate_text (2026-11-15): trước đây ở đây dựng câu "Chưa xác định số
        đời: N tông chưa nối tới mốc, ..." — Admin yêu cầu bỏ hẳn (không chỉ ẩn bằng CSS) vì dư
