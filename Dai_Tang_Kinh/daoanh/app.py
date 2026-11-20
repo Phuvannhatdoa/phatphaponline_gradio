@@ -17027,14 +17027,16 @@ def admin_namevi_xcm_confirm():
             "SELECT id FROM name_vi_map WHERE dila_id = ? ORDER BY confidence DESC, id ASC LIMIT 1",
             (dila_id,)
         ).fetchone()
+        print(f"[XCM-DEBUG] dila_id={dila_id!r} ttl={ttl_name_vi!r} db={SQLITE_DB} existing_row={row}", flush=True)
         if row:
             # Chỉ ghi name_vi_final — KHÔNG đụng cột name_vi/name_zh (tránh
             # UNIQUE(name_vi, name_zh) conflict nêu trong comment gốc frontend).
-            conn.execute("""
+            cur_u = conn.execute("""
                 UPDATE name_vi_map SET
                     name_vi_final = ?, approved_by = 'admin', approved_at = ?
                 WHERE id = ?
             """, (ttl_name_vi, now, row[0]))
+            print(f"[XCM-DEBUG] UPDATE rowcount={cur_u.rowcount}", flush=True)
         else:
             # Chưa có row cho dila_id này trong name_vi_map — phải INSERT, và
             # name_vi là NOT NULL nên buộc có giá trị; vẫn có thể đụng UNIQUE khi
@@ -17052,8 +17054,10 @@ def admin_namevi_xcm_confirm():
                     VALUES (?, ?, NULL, ?, 'admin', ?, 1.0, ?)
                 """, (ttl_name_vi, ttl_name_vi, dila_id, now, now))
         conn.commit()
+        print(f"[XCM-DEBUG] COMMIT ok, total_changes={conn.total_changes}", flush=True)
         return jsonify({'success': True, 'dila_id': dila_id, 'name_vi_final': ttl_name_vi})
     except Exception as e:
+        print(f"[XCM-DEBUG] EXCEPTION {e!r}", flush=True)
         return jsonify({'success': False, 'error': str(e)}), 500
     finally:
         conn.close()
