@@ -778,8 +778,10 @@
 
         <div style="background:var(--bg-sidebar);border:1px solid var(--border);border-left:3px solid #3b82f6;border-radius:6px;padding:12px 16px;margin-bottom:16px;font-size:13px;color:var(--text-muted);line-height:1.6">
             <strong style="color:var(--text-main)">Xác Minh danh tính TTL → DILA.</strong>
-            Danh sách dưới đây gồm tất cả vị trong <code>vn_person_authority</code> <em>chưa được admin Pass</em>
-            (bao gồm cả đã Reject bằng nút "—"). Kiểm tra thủ công từ nguồn khác rồi:
+            Danh sách dưới đây chỉ gồm các vị có <strong>xung đột tên</strong> giữa <code>vn_person_authority</code>
+            (TTL, name_vi) và <code>people</code> (DILA, name_vi) — tức hai bên khác tên — và <em>chưa được admin
+            Pass</em> (bao gồm cả đã Reject bằng nút "—"). ID mà TTL và DILA đã khớp tên sẵn sẽ <strong>không hiện
+            ở đây</strong> (không có gì cần xác minh). Kiểm tra thủ công từ nguồn khác rồi:
             <br>• <strong style="color:var(--success)">✓ Pass</strong> — xác nhận TTL và DILA là cùng một người → tên TTL hiện trên Tree.
             <br>• <strong style="color:#ef4444">—</strong> — xác nhận là hai người khác nhau → Tree dùng tên DILA.
         </div>
@@ -2462,9 +2464,21 @@
             if (totEl) totEl.textContent = `${d.total.toLocaleString()} mục`;
 
             if (!d.items.length) {
-                const emptyMsg = _xcmFilter === 'rejected'
-                    ? '✅ Không có mục nào đã từ chối'
-                    : (_xcmQ ? 'Không tìm thấy' : '✅ Tất cả đã được xác nhận!');
+                let emptyMsg;
+                if (_xcmFilter === 'rejected') {
+                    emptyMsg = '✅ Không có mục nào đã từ chối';
+                } else if (_xcmQ) {
+                    // Không tìm thấy trong danh sách FLAG (TTL≠DILA) — có thể ID/tên này
+                    // đã khớp tên sẵn (không cần xác minh) hoặc chưa có trong vn_person_authority.
+                    emptyMsg = `"${_esc(_xcmQ)}" không có xung đột — TTL và DILA đã khớp (hoặc chưa có trong danh sách).`;
+                    const idMatch = /^A\d{5,}$/i.test(_xcmQ.trim());
+                    if (idMatch) {
+                        const idVal = _xcmQ.trim().toUpperCase();
+                        emptyMsg += ` <a href="/daoanh/admin/person.html?id=${encodeURIComponent(idVal)}" target="_blank" style="color:#60a5fa;text-decoration:underline">Xem hồ sơ ${_esc(idVal)} →</a>`;
+                    }
+                } else {
+                    emptyMsg = '✅ Tất cả đã được xác nhận!';
+                }
                 tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px">${emptyMsg}</td></tr>`;
                 return;
             }
