@@ -424,3 +424,69 @@ khi `status="active"`).
 **Trạng thái:** BUG-055 vẫn **MỞ** — mắt xích nay đúng theo DB nhưng CHƯA có sử liệu
 (sách cổ) ngoài DB cho 3 mắt xích mới, nên chain vẫn `pending`. Chưa `git add/commit`,
 chưa tích hợp, chưa đánh Done — chờ Admin cung cấp trích dẫn sử liệu + QA.
+
+## 11. Ghi trích dẫn 五燈會元 và bật chain (2026-11-20)
+
+Admin cung cấp trích dẫn sử liệu cho 3 mắt xích còn `citation_status="missing"` (vị trí
+9, 10, 11), đã được Admin xác minh bằng WebFetch trên `https://zh.wikisource.org/wiki/
+五燈會元/卷第十四` (bản số hóa, quyển 14) — ba tiêu đề đều có trên trang:
+
+- Link 9 (vị trí 9→10, `丹霞子淳 A000084 → 真歇清了 A006941`): 《五燈會元》卷14，
+  "青原下十三世丹霞淳禪師法嗣長蘆清了禪師"（mục 長蘆真歇清了禪師）.
+- Link 10 (vị trí 10→11, `真歇清了 A006941 → 天童宗玨 A014330`): 《五燈會元》卷14，
+  "青原下十四世長蘆了禪師法嗣天童宗玨禪師"（mục 明州天童宗玨禪師）.
+- Link 11 (vị trí 11→12, `天童宗玨 A014330 → 雪竇智鑒 A014688`): 《五燈會元》卷14，
+  "青原下十五世天童玨禪師法嗣雪竇智鑒禪師"（mục 明州雪竇智鑒禪師）.
+
+Nguồn: zh.wikisource.org (bản số hóa, quyển 14) — không ghi số trang in.
+
+**Backup trước sửa:** `docs/sessions/2026-11-19/lineage_overrides.json.before_citations`
+(bản đầy đủ `src_python/overrides/lineage_overrides.json` trước khi ghi 3 trích dẫn).
+
+**Thay đổi trong `src_python/overrides/lineage_overrides.json` (`canonical_chains[0]`):**
+- Link 9/10/11: `citation` đổi từ ghi chú "BẰNG CHỨNG DB (không phải trích dẫn sử liệu
+  đã duyệt)" sang nội dung trích dẫn 《五燈會元》卷14 ở trên (kèm URL nguồn + vẫn giữ tham
+  chiếu `lineage_edge_consensus`/`lineage_edge_assertions.id` cũ để đối chiếu); `citation_status`
+  đổi `"missing"` → `"provided"` cho cả 3 link. Các link khác (1–8, 12) giữ nguyên, không đổi.
+- `blocking.missing_citation_links`: `[9, 10, 11]` → `[]`. `blocking.pending_admin_decisions`:
+  xoá 2 mục cũ (đã giải quyết), thay bằng `resolved_2026_11_20` ghi lại tóm tắt việc đã
+  giải quyết (nguồn trích dẫn + xác minh WebFetch + xác nhận đường qua 清了/宗玨).
+- `status` chain: `"pending"` → `"active"` — hợp lệ vì sau khi ghi trích dẫn, mọi link
+  (1–12) đều `citation_status="provided"`, đúng điều kiện `validate_canonical_chains()`
+  yêu cầu khi `status="active"`.
+
+**Kết quả validator (chạy thật, `conn` mở `data/lineage.db` thật qua `mode=ro`, không ghi
+DB):**
+- Trước khi đổi `status` (còn `"pending"`, 3 link vừa chuyển `provided`):
+  `validate_canonical_chains(conn, data['canonical_chains'])` — KHÔNG raise, trả về 1 chain.
+- Sau khi đổi `status` → `"active"`: `validate_canonical_chains(conn, data['canonical_chains'])`
+  — KHÔNG raise, trả về 1 chain, `chains[0]['status'] == 'active'` — đúng, vì mọi 12 link
+  đều `citation_status="provided"` (điều kiện bắt buộc riêng cho `status="active"` trong
+  `validate_canonical_chains()`).
+
+**Kết quả `compute()` thật (đường đầy đủ, không bypass) cho `A013813`/scheme `caodong`:**
+- Trước khi đổi `status` (chain còn `pending`, `canonical_chain_for()` trả `None`):
+  `number=13`, `status='candidate'`, đi qua nhánh duyệt đồ thị DILA bình thường (không
+  qua canonical_chain) — khớp đúng số cũ trước lần sửa citation này.
+- Sau khi đổi `status` → `"active"`: `number=13`, `status='candidate'`,
+  `message="Số đời theo canonical_chains đã duyệt (chain_id=BUG055-CHAIN-caodong-nhu-tinh-v1);
+  không duyệt đồ thị DILA cho người này."` — `canonical_chain_for()` nay trả đúng chain (vì
+  `status="active"` + khớp `target_person_id`/`scheme_id`), `compute_from_canonical_chain()`
+  được dùng, `provenance.edges` chứa các cạnh dạng `CHAIN:BUG055-CHAIN-caodong-nhu-tinh-v1:*`
+  — xác nhận đã đi qua đường chain chuẩn, không phải graph-walk.
+
+**Hồi quy:** `number=13` KHÔNG đổi so với trước khi bật chain (13 trước = qua graph-walk
+tự nhiên vì các cạnh DB `confirmed_2plus` vốn đã tồn tại; 13 sau = qua canonical_chain cố
+định) — đúng kỳ vọng "không đổi". `canonical_chains[0]` chỉ có 1 mục, `target_person_id=
+"A013813"` duy nhất — không ảnh hưởng người khác (không có mục canonical_chain nào khác
+trong file để so sánh thêm).
+
+**Tài liệu đã cập nhật cùng lượt:** `docs/bugs.md` (mục BUG-055, thêm đoạn "Cập nhật
+2026-11-20 (ghi trích dẫn + bật chain)"), `docs/tasktodo.md` (dòng BUG-055 trong block
+`<!-- BUG-055:START -->...END -->`, ghi trạng thái chain đã active, BUG-055 vẫn mở).
+
+**Trạng thái:** BUG-055 vẫn **MỞ** — chain `BUG055-CHAIN-caodong-nhu-tinh-v1` nay
+`status="active"` với đầy đủ trích dẫn sử liệu, validator không raise, `compute(A013813)`
+vẫn ra 13 qua đường chain. Chưa `git add/commit`, chưa tích hợp (`wt_integrate.py`), chưa
+tự đánh Done — chờ Admin xác nhận DONE và kiểm chứng UI (tab hiển thị số đời + nguồn trích
+dẫn cho 天童如淨 trên route thật).
