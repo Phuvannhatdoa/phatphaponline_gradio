@@ -17687,24 +17687,10 @@ def admin_namevi_bulk_pass():
             name_vi = r['dila_vi']
             if not name_vi:
                 continue
-            existing = conn.execute(
-                "SELECT id FROM name_vi_map WHERE dila_id = ?", (dila_id,)
-            ).fetchone()
-            if existing:
-                conn.execute("""
-                    UPDATE name_vi_map
-                    SET name_vi_final = ?, name_vi = ?,
-                        approved_by = 'bulk_pass', approved_at = ?
-                    WHERE dila_id = ?
-                """, (name_vi, name_vi, now, dila_id))
-            else:
-                name_zh = r['dila_zh'] or ''
-                conn.execute("""
-                    INSERT INTO name_vi_map
-                        (dila_id, name_vi, name_vi_final, name_zh,
-                         approved_by, approved_at, confidence, created_at)
-                    VALUES (?, ?, ?, ?, 'bulk_pass', ?, 1.0, ?)
-                """, (dila_id, name_vi, name_vi, name_zh, now, now))
+            # Điểm ghi duy nhất (person_name_writer): đồng bộ people, name_vi_map,
+            # vn_person_authority, lịch sử tên. Đụng UNIQUE thì chỉ ghi name_vi_final.
+            set_person_name_vi(conn, dila_id, name_vi, approved_by='bulk_pass',
+                               on_conflict='fallback', now=now)
             updated += 1
 
         conn.commit()
@@ -18442,11 +18428,14 @@ if True:
             final_val = override or row['name_vi_auto'] or ''
             if not final_val:
                 return jsonify({"success": False, "error": "Không có name_vi_auto để duyệt"}), 400
-            now = datetime.now().isoformat()
-            conn.execute("""
-                UPDATE name_vi_map SET name_vi_final = ?, name_vi = ?, approved_by = 'admin', approved_at = ?
-                WHERE dila_id = ?
-            """, (final_val, final_val, now, dila_id))
+            # Điểm ghi duy nhất (person_name_writer): đồng bộ people, name_vi_map,
+            # vn_person_authority, lịch sử tên.
+            try:
+                set_person_name_vi(conn, dila_id, final_val, approved_by='admin',
+                                   on_conflict='fallback')
+            except LookupError as e:
+                conn.rollback()
+                return jsonify({"success": False, "error": str(e)}), 404
             conn.commit()
             return jsonify({"success": True, "dila_id": dila_id, "name_vi_final": final_val})
         except Exception as e:
