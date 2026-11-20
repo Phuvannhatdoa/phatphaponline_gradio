@@ -97,6 +97,25 @@ from canonical_lock import (  # noqa: E402
     build_entity_prompt_instruction as _p8_build_entity_prompt_instruction,
     parse_entity_xml as _p8_parse_entity_xml,
     check_entity_assertions as _p8_check_entity_assertions,
+    # QA fix (T-person-approve, 2026-11-18): canonical_lock._query_all_sources
+    # nguồn #6 (name_vi_map.final+approved, level 1.0) chỉ nhận cvi khi
+    # is_valid_vi(cvi) — xem canonical_lock.py:995. api_admin_save_person_name_vi
+    # phải kiểm đúng điều kiện này trước khi báo approved=True.
+    is_valid_vi as _t166_is_valid_vi,
+    # [Phương án A, Admin chốt 2026-11-18] QUYẾT ĐỊNH CUỐI "approved=true" +
+    # badge xanh "Đã duyệt" KHÔNG còn theo điều kiện tường minh tay
+    # (`canonical_lock.can_lock_name_vi_map_row` — nay chỉ dùng NỘI BỘ trong
+    # `canonical_lock.guard_locks_name` để sinh lý do nhanh, không còn import
+    # trực tiếp ở app.py) — mà gọi CHÍNH `build_canonical_lock` (guard thật)
+    # để xem có thật sự khoá được đúng (name_zh, name_vi) này không. Dùng
+    # CHUNG ở endpoint ghi (api_admin_save_person_name_vi) VÀ resolver badge
+    # (_t360_resolve_person_name_vi_source) để 2 nơi LUÔN khớp nhau.
+    guard_locks_name as _t_person_approve_guard_locks,
+    # [T-person-approve, chặn mất khoá người khác, Admin chốt 2026-11-18]
+    # Trước khi ghi name_vi_map, mô phỏng thật việc ghi trong SAVEPOINT rồi
+    # ROLLBACK để biết có làm người KHÁC (đang LOCKED, dùng chung name_zh)
+    # mất khoá không — nếu có, CHẶN ghi hẳn (không write), trả 409.
+    simulate_write_lock_impact as _t_person_approve_simulate_impact,
 )
 
 # [T200] vn_person_authority.dila_id KHÔNG unique (33 nhóm 2–3 dòng) ⇒ mọi tra cứu theo
@@ -7084,6 +7103,9 @@ def _t360_classify_name_vi_source(raw_source, confidence):
         'auto_generated': 'ZQ tự động',
         'DILA': 'DILA chính thức',
         'places': 'DILA chính thức',
+        # T-person-approve (2026-11-18): Admin duyệt trực tiếp trên person.html —
+        # ghi name_vi_map.name_vi_final + approved_by (xem _t360_resolve_person_name_vi_source).
+        'person_approved': 'Đã duyệt',
     }
     label = label_map.get(raw_source, raw_source or 'Không rõ nguồn')
     if confidence is None:
@@ -7130,12 +7152,74 @@ def _t360_resolve_place_name_vi_source(detail):
 def _t360_resolve_person_name_vi_source(conn, person_id):
     """T360 — Xác định nguồn/độ tin cậy THẬT của people.name_vi.
     Thứ tự ưu tiên (đọc trực tiếp DB, không hard-code theo ID):
+      0) name_vi_map (name_vi_final + approved_by THẬT, dila_id=person_id) — đây
+         là nguồn LOCK cao nhất trong canonical_lock.SOURCE_LEVELS
+         ('name_vi_map.final+approved' = 1.0); Admin có thể tạo nguồn này trực
+         tiếp từ person.html (T-person-approve, 2026-11-18) hoặc namevimap.html.
       1) person_display_names (verification_status thật — hiện có rất ít record)
       2) vn_person_authority (status thật — dila_id khớp person_id)
       3) Fallback theo quy tắc đã ghi trong CLAUDE.md: mọi name_vi còn lại trong
          `people` đều do ZQ phiên âm tự động, confidence 0.5 (KHÔNG phải DILA).
     Bọc try/except theo CLAUDE.md: các bảng authority có thể thiếu trên VPS.
     """
+    try:
+        # [T-person-approve RUI RO 1, 2026-11-18] canonical_lock._query_all_sources
+        # (nguon #6, canonical_lock.py:989-998) chi LOCK duoc dong name_vi_map khi
+        # `name_zh IN (han_runs)` khop — tuc BAT BUOC name_zh phai co gia tri thuc.
+        # Truoc fix, dieu kien o day CHI doc approved_by/name_vi_final theo dila_id,
+        # khong doi hoi name_zh => badge co the bao "Da duyet"/xanh dù guard khong
+        # bao gio khoa duoc dong do (name_zh rong/NULL khong bao gio khop IN (...)).
+        # Them dieu kien name_zh de badge luon phan anh dung kha nang khoa cua guard.
+        #
+        # [QA fix, 2026-11-18] canonical_lock._query_all_sources nguồn #6 CŨNG
+        # yêu cầu is_valid_vi(name_vi_final) (canonical_lock.py:995) — tên Việt
+        # không dấu (ví dụ "Tri Khai") không bao giờ LOCK được dù có name_zh.
+        #
+        # [Phương án A, Admin chốt 2026-11-18] Nhãn/màu CHỈ xanh "Đã duyệt" khi
+        # `guard_locks_name` (gọi CHÍNH build_canonical_lock — guard thật)
+        # xác nhận khoá được ĐÚNG (name_zh, name_vi) của dòng name_vi_map này.
+        # Dùng CHUNG hàm với endpoint ghi `api_admin_save_person_name_vi` để 2
+        # nơi LUÔN khớp nhau — badge khi tải lại trang khớp kết quả lúc lưu.
+        row = conn.execute(
+            "SELECT approved_by, name_vi_final, name_zh FROM name_vi_map "
+            "WHERE dila_id = ? AND name_vi_final IS NOT NULL AND name_vi_final != '' "
+            "  AND approved_by IS NOT NULL AND approved_by != '' "
+            "ORDER BY approved_at DESC LIMIT 1",
+            (person_id,)
+        ).fetchone()
+        if row:
+            prow_zh = conn.execute(
+                "SELECT name_zh FROM people WHERE id = ?", (person_id,)
+            ).fetchone()
+            people_name_zh = prow_zh['name_zh'] if prow_zh else None
+            # [Phương án A, bắt bằng QA4 C03] Tham số ĐẦU (name_zh) phải là
+            # Hán danh GỐC của người này (`people_name_zh`), KHÔNG phải
+            # `row['name_zh']` (name_zh THỰC TẾ còn trên dòng name_vi_map —
+            # có thể lệch do nhánh fallback UNIQUE). `row['name_zh']` chỉ
+            # dùng làm `written_zh` để sinh lý do nhanh khi không locked.
+            locked, _reason, _conflicts = _t_person_approve_guard_locks(
+                conn, people_name_zh, row['name_vi_final'], written_zh=row['name_zh'])
+            if locked:
+                label, color = _t360_classify_name_vi_source('person_approved', 1.0)
+                return label, 1.0, color
+            # [QA7 fix, 2026-11-19, Admin chốt mục C] Có dòng name_vi_map ĐÃ
+            # DUYỆT của CHÍNH người này (approved_by thật) nhưng guard không
+            # khoá được (CONFLICT với 1 nguồn khác, name_zh lệch gốc, hoặc
+            # name_vi không hợp lệ) — trả đúng vàng "Đã lưu, chưa khóa guard"
+            # (0.7) GIỐNG CHÍNH XÁC badge lúc lưu (api_admin_save_person_name_vi,
+            # ~app.py:24467-24469), KHÔNG rơi tiếp xuống person_display_names/
+            # vn_person_authority (trước đây rơi xuống đó có thể trả XANH sai —
+            # ca C09, xem giới hạn đã ghi ở PHUONG_AN_A_GUARD_THAT_REPORT.md §4.1
+            # — hoặc trả XÁM "ZQ tự động" sai ở fallback cuối, cả 2 đều SAI vì
+            # người này ĐÃ LƯU qua person.html, không phải chưa có dữ liệu).
+            # Trả trực tiếp (không qua _t360_classify_name_vi_source) vì
+            # confidence 0.7 < 0.8 sẽ bị hàm đó tự xếp màu xám theo ngưỡng
+            # chung — phải khớp ĐÚNG cặp (0.7, 'yellow') hard-code ở endpoint
+            # ghi để nhãn lúc lưu == nhãn lúc tải lại ở MỌI ca (yêu cầu D).
+            return "Đã lưu, chưa khóa guard", 0.7, "yellow"
+    except Exception:
+        pass
+
     try:
         row = conn.execute(
             "SELECT verification_status, source_type FROM person_display_names "
@@ -7161,12 +7245,28 @@ def _t360_resolve_person_name_vi_source(conn, person_id):
 
     try:
         row = conn.execute(
-            "SELECT status FROM vn_person_authority WHERE dila_id = ? "
+            "SELECT status, name_vi FROM vn_person_authority WHERE dila_id = ? "
             "ORDER BY created_at DESC LIMIT 1",
             (person_id,)
         ).fetchone()
         if row:
             status = row['status'] or 'pending'
+            # [QA7 fix, 2026-11-19, Admin chốt mục C] 'verified' CHỈ được coi
+            # là xanh (0.95) khi vn_person_authority.name_vi TRÙNG ĐÚNG
+            # people.name_vi đang hiển thị. Nếu lệch (ví dụ dòng
+            # vn_person_authority 'verified' khoá 1 tên KHÁC — đã có nhánh ưu
+            # tiên 0 ở trên trả riêng cho ca người này tự lưu tên khác chưa
+            # khoá được; nhánh này xử lý tình huống còn lại nơi 'verified' tồn
+            # tại nhưng không khớp giá trị đang hiển thị) — hạ xuống mức
+            # 'pending' để KHÔNG báo xanh sai cho 1 giá trị không phải cái
+            # 'verified' xác nhận.
+            if status == 'verified':
+                prow_vi = conn.execute(
+                    "SELECT name_vi FROM people WHERE id = ?", (person_id,)
+                ).fetchone()
+                people_name_vi_now = (prow_vi['name_vi'] if prow_vi else None) or ''
+                if (row['name_vi'] or '') != people_name_vi_now:
+                    status = 'pending'
             conf_map = {
                 'verified': 0.95,
                 'auto_ttl': 0.8,
@@ -16991,60 +17091,6 @@ def admin_namevi_xcm_stats():
         return jsonify({'ok': False, 'error': str(e)}), 500
 
 
-@app.route('/api/admin/namevi-map/xcm-confirm', methods=['POST'])
-@app.route('/daoanh/api/admin/namevi-map/xcm-confirm', methods=['POST'])
-def admin_namevi_xcm_confirm():
-    """BUG-054 (2026-11-17): tab Xác Minh — nút '✓ Cùng người' (xcmPassFlag() trong
-    admin/namevimap.html) gọi endpoint này nhưng route này CHƯA TỪNG được viết ở
-    backend ⇒ Flask trả 404 HTML ⇒ frontend `r.json()` ném
-    "Unexpected token '<' ... is not valid JSON" (xác nhận bằng curl thật, xem
-    docs/BUG-053-054_T50_XCM_CONFIRM_REPORT.md).
-
-    Khác /api/admin/namevi-map/update (ghi name_vi_map.name_vi + name_vi_final +
-    sync people.name_vi): endpoint này CHỈ ghi name_vi_map.name_vi_final +
-    approved_by/approved_at — ĐÚNG như comment gốc của xcmPassFlag() ("không thay
-    name_vi, tránh UNIQUE conflict"). Lý do: UNIQUE constraint của name_vi_map là
-    UNIQUE(name_vi, name_zh); cột name_vi_final KHÔNG nằm trong constraint đó, nên
-    chỉ ghi name_vi_final là an toàn tuyệt đối, không cần try/except IntegrityError.
-    Không sync people.name_vi — tên TTL (ttl_name_vi) là nguồn biên tập TTL, không
-    phải DILA; ghi thẳng vào people.name_vi sẽ đổi tên chuẩn hệ thống chỉ vì admin
-    xác nhận 2 bên là cùng 1 người, trong khi /update (đổi tên thật) đã có luồng
-    riêng. Tiêu chí "đã Pass" ở xcm-stats (dòng ~16964) và flag-list mode=xcm
-    (dòng ~17360) đều chỉ đọc approved_by + name_vi_final — ghi 2 cột này là đủ để
-    row biến mất khỏi danh sách "chưa dịch" và được tính vào thống kê Pass.
-    """
-    token = request.headers.get('X-Session-Token', '')
-    if not verify_session(token):
-        return jsonify({'success': False, 'error': 'Unauthorized'}), 403
-    data = request.get_json(silent=True) or {}
-    dila_id = (data.get('dila_id') or '').strip()
-    ttl_name_vi = (data.get('ttl_name_vi') or '').strip()
-    if not dila_id or not ttl_name_vi:
-        return jsonify({'success': False, 'error': 'Missing dila_id or ttl_name_vi'}), 400
-    conn = get_db_connection()
-    try:
-        # Điểm ghi duy nhất (person_name_writer). Ưu tiên tên Admin đã sửa ở
-        # people.name_vi; chỉ dùng tên TTL gửi lên khi người đó chưa có tên.
-        cur = conn.execute("SELECT name_vi FROM people WHERE id = ?", (dila_id,)).fetchone()
-        current = (cur[0] or '').strip() if cur else ''
-        name_vi = current if current and current != '—' else ttl_name_vi
-        res = set_person_name_vi(conn, dila_id, name_vi, approved_by='admin',
-                                 on_conflict='final_only')
-        conn.commit()
-        return jsonify({'success': True, 'dila_id': dila_id, 'name_vi_final': res['name_vi_final']})
-    except LookupError as e:
-        conn.rollback()
-        return jsonify({'success': False, 'error': str(e)}), 404
-    except ValueError as e:
-        conn.rollback()
-        return jsonify({'success': False, 'error': str(e)}), 400
-    except Exception as e:
-        conn.rollback()
-        return jsonify({'success': False, 'error': str(e)}), 500
-    finally:
-        conn.close()
-
-
 @app.route('/daoanh/api/admin/namevi-map/delete', methods=['POST'])
 @app.route('/api/admin/namevi-map/delete', methods=['POST'])
 def admin_namevi_map_delete():
@@ -17068,6 +17114,122 @@ def admin_namevi_map_delete():
     finally:
         conn.close()
 
+def _namevi_map_update_write(conn, dila_id, name_vi, name_zh_provided, name_zh_value,
+                              existing_id, now):
+    """[Phương án B, 2026-11-20] Ghi qua set_person_name_vi (điểm ghi duy nhất),
+    on_conflict='raise': UNIQUE(name_vi, name_zh) đụng người khác -> NameViConflict,
+    caller trả 409. KHÔNG tự commit/rollback. existing_id giữ để tương thích chữ ký.
+    """
+    set_person_name_vi(conn, dila_id, name_vi, approved_by='admin', on_conflict='raise',
+                       name_zh=name_zh_value if name_zh_provided else None, now=now)
+    return {'ok': True}
+
+def _namevi_map_guarded_write(conn, dila_id, name_vi, name_zh_provided=False, name_zh_value=None):
+    """Logic ghi + guard khoá tên dùng CHUNG cho admin_namevi_map_update()
+    ('/update', nút ✓ Pass/Lưu Tab ETL) và admin_namevi_map_xcm_confirm()
+    ('/xcm-confirm', nút ✓ Cùng người Tab Xác Minh) — tách ra từ
+    admin_namevi_map_update() (BUG fix 2026-11-20) để route xcm-confirm mới
+    (BUG fix 2026-11-20 lần 2, xem admin_namevi_map_xcm_confirm) dùng lại
+    ĐÚNG guard mô phỏng-trong-SAVEPOINT, không copy-paste rời.
+    Trả về (ok: bool, payload: dict, http_status: int).
+    """
+    now = datetime.now().isoformat()
+
+    person = conn.execute(
+        "SELECT name_zh FROM people WHERE id = ?", (dila_id,)
+    ).fetchone()
+    person_name_zh = person['name_zh'] if person else None
+
+    # Tìm row canonical (confidence cao nhất) theo dila_id
+    nrow_before = conn.execute(
+        "SELECT id, name_zh FROM name_vi_map WHERE dila_id = ? "
+        "ORDER BY confidence DESC, id ASC LIMIT 1",
+        (dila_id,)
+    ).fetchone()
+    existing_id = nrow_before['id'] if nrow_before else None
+
+    # Hán danh cần theo dõi trước/sau mô phỏng: Hán gốc của người này
+    # (people.name_zh), name_zh hiện có trên dòng name_vi_map riêng (nếu
+    # có), và name_zh Admin vừa gõ đè (nếu có, vd saveMapping()).
+    candidate_zh = []
+    for v in (person_name_zh, nrow_before['name_zh'] if nrow_before else None,
+              name_zh_value):
+        v = (v or '').strip()
+        if v and v not in candidate_zh:
+            candidate_zh.append(v)
+
+    def _do_write(c):
+        return _namevi_map_update_write(
+            c, dila_id, name_vi, name_zh_provided, name_zh_value,
+            existing_id, now)
+
+    # Hán danh dùng để báo lỗi UNIQUE (dòng name_zh THỰC TẾ sẽ được ghi
+    # bởi lần UPDATE/INSERT thật — tính 1 lần, dùng chung cho cả 2 chỗ có
+    # thể bắt IntegrityError dưới đây: trong mô phỏng SAVEPOINT lẫn ở lần
+    # ghi thật — UNIQUE(name_vi, name_zh) có thể vỡ ở CẢ HAI, không chỉ
+    # lần ghi thật, vì `write_fn` chạy y hệt cả 2 lần).
+    conflict_zh = name_zh_value if name_zh_provided else (
+        (nrow_before['name_zh'] if nrow_before else None) or person_name_zh)
+
+    def _integrity_conflict_response():
+        conflict = conn.execute(
+            "SELECT dila_id FROM name_vi_map WHERE name_vi = ? AND name_zh = ? AND dila_id != ?",
+            (name_vi, conflict_zh, dila_id)
+        ).fetchone()
+        conflict_id = conflict['dila_id'] if conflict else 'một ID khác'
+        return False, {
+            'success': False,
+            'error': (f"Tên Việt '{name_vi}' với tên Hán '{conflict_zh}' đã gán cho ID "
+                      f"{conflict_id}; cần xử lý trùng trước khi lưu.")
+        }, 409
+
+    if candidate_zh:
+        try:
+            sim = _t_person_approve_simulate_impact(conn, dila_id, candidate_zh, _do_write)
+        except (sqlite3.IntegrityError, NameViConflict):
+            # UNIQUE(name_vi, name_zh) vỡ ngay trong mô phỏng (savepoint
+            # của simulate_write_lock_impact đã tự ROLLBACK/RELEASE trước
+            # khi exception nổi lên tới đây — DB chưa đổi gì).
+            conn.rollback()
+            return _integrity_conflict_response()
+        if sim['blocked']:
+            # Mô phỏng đã tự ROLLBACK savepoint — connection ở trạng thái
+            # y hệt trước khi gọi, KHÔNG ghi gì thêm, KHÔNG commit.
+            affected = []
+            for item in sim['affected']:
+                for peer in item['peers']:
+                    affected.append({
+                        'id': peer['id'],
+                        'name_vi_locked': item['locked_value'],
+                        'name_zh': item['name_zh'],
+                    })
+            return False, {
+                'success': False,
+                'error_type': 'would_break_other_lock',
+                'error': ('Không thể lưu: việc này sẽ làm MẤT khoá tên đã duyệt của '
+                          'người khác đang dùng chung chữ Hán. Chưa ghi gì.'),
+                'affected': affected,
+            }, 409
+        try:
+            _do_write(conn)
+            conn.commit()
+        except (sqlite3.IntegrityError, NameViConflict):
+            conn.rollback()
+            return _integrity_conflict_response()
+    else:
+        # Không có Hán danh nào để theo dõi (người chưa có trong `people`,
+        # dòng name_vi_map cũ cũng chưa có name_zh) — không mô phỏng được
+        # guard, nhưng VẪN không fallback âm thầm khi UNIQUE xung đột.
+        try:
+            _do_write(conn)
+            conn.commit()
+        except (sqlite3.IntegrityError, NameViConflict):
+            conn.rollback()
+            return _integrity_conflict_response()
+
+    return True, {'success': True, 'dila_id': dila_id, 'name_vi': name_vi, 'name_vi_final': name_vi}, 200
+
+
 @app.route('/daoanh/api/admin/namevi-map/update', methods=['POST'])
 @app.route('/api/admin/namevi-map/update', methods=['POST'])
 def admin_namevi_map_update():
@@ -17075,6 +17237,25 @@ def admin_namevi_map_update():
     # Endpoint này ghi name_vi_map.name_vi_final + approved_by='admin' + people.name_vi
     # ⇒ đây chính là nguồn tạo LOCKED authority (SOURCE_LEVELS['name_vi_map.final+approved']=1.0).
     # Không có auth ⇒ bất kỳ ai cũng "đúc" được nguồn LOCK (SPEC §20.2 #15).
+    #
+    # [BUG fix 2026-11-20, tab "Xác Minh" namevimap.html — nút ✓ Pass/Lưu]
+    # Trước đây endpoint này KHÔNG chạy guard khoá tên
+    # (canonical_lock.simulate_write_lock_impact/guard_locks_name) như luồng
+    # "Xác minh tác giả" (api_admin_work_verify_pass, ~dòng 18002) và luôn
+    # fallback ÂM THẦM khi UNIQUE(name_vi, name_zh) xung đột (chỉ ghi
+    # name_vi_final, giữ name_vi cũ, vẫn báo success=true) — có thể âm thầm
+    # làm MẤT khoá của người khác dùng chung chữ Hán, và che mất xung đột
+    # UNIQUE thật. Nay dùng ĐÚNG pattern mô phỏng-trong-SAVEPOINT của
+    # api_admin_work_verify_pass: mô phỏng ghi trước (KHÔNG ghi gì nếu làm
+    # mất khoá người khác → 409 error_type='would_break_other_lock'), rồi
+    # ghi thật; sqlite3.IntegrityError (UNIQUE) KHÔNG còn fallback im lặng —
+    # trả 409 rõ ràng. KHÔNG đổi source_origin (giữ đúng hành vi gốc). Hành
+    # vi thành công khi KHÔNG xung đột giữ nguyên 100% (response shape cũ).
+    #
+    # [BUG fix 2026-11-20 lần 2] Logic guard/ghi tách sang
+    # _namevi_map_guarded_write() để dùng chung với /xcm-confirm (route mới
+    # — xem admin_namevi_map_xcm_confirm). Hành vi/response shape của route
+    # này KHÔNG đổi.
     token = request.headers.get('X-Session-Token', '')
     if not verify_session(token):
         return jsonify({"success": False, "error": "Unauthorized"}), 403
@@ -17082,25 +17263,64 @@ def admin_namevi_map_update():
     data = request.get_json()
     dila_id = data.get('dila_id')
     name_vi = data.get('name_vi')
-    
+
     if not dila_id or not name_vi:
         return jsonify({'success': False, 'error': 'Missing dila_id or name_vi'}), 400
-    
-    conn = get_db_connection()
+
+    name_zh_provided = 'name_zh' in data
+    name_zh_value = data.get('name_zh')
+
+    conn = sqlite3.connect(SQLITE_DB)
+    conn.row_factory = sqlite3.Row
     try:
-        # Điểm ghi duy nhất (person_name_writer): people (nguồn chuẩn), name_vi_map,
-        # vn_person_authority, lịch sử tên và hanviet debug đều cập nhật cùng lúc.
-        res = set_person_name_vi(conn, dila_id, name_vi, approved_by='admin',
-                                 on_conflict='fallback', name_zh=data.get('name_zh'))
-        conn.commit()
-        return jsonify({'success': True, 'dila_id': dila_id, 'name_vi': name_vi,
-                        'name_vi_final': res['name_vi_final']})
-    except LookupError as e:
-        conn.rollback()
-        return jsonify({'success': False, 'error': str(e)}), 404
-    except ValueError as e:
-        conn.rollback()
-        return jsonify({'success': False, 'error': str(e)}), 400
+        ok, payload, status = _namevi_map_guarded_write(
+            conn, dila_id, name_vi, name_zh_provided, name_zh_value)
+        return jsonify(payload), status
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/namevi-map/xcm-confirm', methods=['POST'])
+@app.route('/api/admin/namevi-map/xcm-confirm', methods=['POST'])
+def admin_namevi_map_xcm_confirm():
+    """Tab "Xác Minh" (namevimap.html) — nút "✓ Cùng người" (xcmPassFlag(),
+    ~namevimap.html dòng 2250). Admin xác nhận: tên TTL (`ttl_name_vi`) và
+    người DILA (`dila_id`) là CÙNG MỘT NGƯỜI ⇒ tree dùng tên TTL — cùng hiệu
+    ứng ghi với nút "✓ Cùng người" ở view rejected (unrejectEtlFlag(), gọi
+    '/update' với name_vi=ttl_name) và với chính '/update'.
+
+    [BUG fix 2026-11-20] Route này CHƯA TỪNG TỒN TẠI trong app.py — mọi lần
+    bấm nút trên đều nhận 404 HTML mặc định của Flask (Content-Type
+    text/html, body bắt đầu bằng '<!doctype html>'), khiến
+    `const d = await r.json()` ở xcmPassFlag() ném
+    SyntaxError("Unexpected token '<', \"<!doctype \"... is not valid JSON")
+    → catch(e) hiện "Lỗi kết nối: " + e.message. KHÔNG phải do phiên đăng
+    nhập hết hạn (đã tái hiện trực tiếp bằng curl: thiếu token vẫn ra 404
+    HTML giống nhau trước khi chạm verify_session; route xcm-stats có thật
+    cùng thiếu token lại ra đúng 403 JSON) và KHÔNG phải do gateway proxy
+    (local_gateway.py đã forward đúng, app.py tự trả 404 Flask default).
+    Dùng LẠI guard khoá tên qua _namevi_map_guarded_write() (cùng hàm route
+    /update dùng) — KHÔNG tự viết lại UPDATE/INSERT rời để tránh lặp y hệt
+    lỗi "fallback âm thầm khi UNIQUE xung đột" mà /update đã từng mắc.
+    """
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'success': False, 'error': 'Unauthorized'}), 403
+
+    data = request.get_json() or {}
+    dila_id = data.get('dila_id')
+    ttl_name_vi = data.get('ttl_name_vi')
+
+    if not dila_id or not ttl_name_vi:
+        return jsonify({'success': False, 'error': 'Missing dila_id or ttl_name_vi'}), 400
+
+    conn = sqlite3.connect(SQLITE_DB)
+    conn.row_factory = sqlite3.Row
+    try:
+        ok, payload, status = _namevi_map_guarded_write(conn, dila_id, ttl_name_vi)
+        return jsonify(payload), status
     except Exception as e:
         conn.rollback()
         return jsonify({'success': False, 'error': str(e)}), 500
@@ -17932,28 +18152,87 @@ def api_admin_work_verify_pass(person_id):
         if not name_vi:
             return jsonify({'ok': False, 'error': 'name_vi không được rỗng'}), 400
 
+        # [Pass = Lưu tên, 2026-11-19, Admin duyệt] Pass dùng ĐÚNG luồng lưu như
+        # person.html: mô phỏng trong SAVEPOINT → 409 nếu làm mất khoá người khác
+        # (không ghi gì) → ghi thật + guard_locks_name. KHÔNG đổi source_origin
+        # (giữ DILA theo quyết định rủi ro 2). approved_by giữ 'work_verify_pass'
+        # để danh sách "đã Pass" (wv GET, ~dòng 17888) vẫn đọc đúng.
         conn = get_db_connection()
-        person = conn.execute("SELECT id, name_zh FROM people WHERE id = ?", (person_id,)).fetchone()
-        if not person:
-            conn.close()
-            return jsonify({'ok': False, 'error': f'Không có người {person_id} trong bảng people'}), 404
-
         try:
-            set_person_name_vi(conn, person_id, name_vi, approved_by='work_verify_pass')
-            conn.commit()
-        except NameViConflict as e:
-            # T486: UNIQUE(name_vi, name_zh) đụng người đồng danh khác — rollback, 409.
-            conn.rollback()
-            conn.close()
-            return jsonify({
-                'ok': False,
-                'error': (f"Tên Việt '{name_vi}' với tên Hán '{name_zh}' đã gán cho ID "
-                          f"{e.conflict_id}; cần xử lý trùng trước khi Pass.")
-            }), 409
+            person = conn.execute(
+                "SELECT id, name_zh, source_origin FROM people WHERE id = ?", (person_id,)
+            ).fetchone()
+            if not person:
+                return jsonify({'ok': False, 'error': f'Không có người {person_id} trong bảng people'}), 404
 
-        conn.close()
-        _wv_invalidate_cache()
-        return jsonify({'ok': True, 'person_id': person_id, 'name_vi': name_vi})
+            name_zh = person['name_zh'] or ''
+            old_origin = person['source_origin'] or 'DILA'
+            now = datetime.now().isoformat(timespec='seconds')
+            nrow_before = conn.execute(
+                "SELECT name_zh FROM name_vi_map WHERE dila_id = ? "
+                "ORDER BY confidence DESC, id ASC LIMIT 1",
+                (person_id,)
+            ).fetchone()
+            candidate_zh = [name_zh]
+            if nrow_before and nrow_before['name_zh']:
+                candidate_zh.append(nrow_before['name_zh'])
+
+            def _do_write(c):
+                return _t_person_approve_write_name_vi(
+                    c, person_id, name_zh, name_vi, old_origin, 'work_verify_pass', now)
+
+            sim = _t_person_approve_simulate_impact(conn, person_id, candidate_zh, _do_write)
+            if sim['blocked']:
+                affected = []
+                for item in sim['affected']:
+                    for peer in item['peers']:
+                        affected.append({
+                            'id': peer['id'],
+                            'name_vi_locked': item['locked_value'],
+                            'name_zh': item['name_zh'],
+                        })
+                return jsonify({
+                    'ok': False,
+                    'error_type': 'would_break_other_lock',
+                    'error': ('Không thể Pass: việc này sẽ làm MẤT khoá tên đã duyệt của '
+                              'người khác đang dùng chung chữ Hán. Chưa ghi gì.'),
+                    'affected': affected,
+                }), 409
+
+            try:
+                write_result = _do_write(conn)
+                conn.commit()
+            except (sqlite3.IntegrityError, NameViConflict):
+                # T486: UNIQUE(name_vi, name_zh) đụng dòng đồng danh khác người.
+                conn.rollback()
+                conflict = conn.execute(
+                    "SELECT dila_id FROM name_vi_map WHERE name_vi = ? AND name_zh = ? AND dila_id != ?",
+                    (name_vi, name_zh, person_id)
+                ).fetchone()
+                conflict_id = conflict['dila_id'] if conflict else 'một ID khác'
+                return jsonify({
+                    'ok': False,
+                    'error': (f"Tên Việt '{name_vi}' với tên Hán '{name_zh}' đã gán cho ID "
+                              f"{conflict_id}; cần xử lý trùng trước khi Pass.")
+                }), 409
+
+            _wv_invalidate_cache()
+            locked = write_result['locked']
+            resp = {
+                'ok': True,
+                'person_id': person_id,
+                'name_vi': name_vi,
+                'approved': locked,
+                'approved_at': now,
+            }
+            if not locked:
+                resp['warning'] = write_result['lock_warning'] or (
+                    'Đã lưu name_vi_map nhưng chưa khoá được theo canonical_lock.')
+                if write_result['lock_conflicts']:
+                    resp['lock_conflicts'] = write_result['lock_conflicts']
+            return jsonify(resp)
+        finally:
+            conn.close()
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)}), 500
 
@@ -22829,7 +23108,16 @@ def api_person_dila_translate(person_id):
                 except Exception:
                     vi_fb = {}
                 _missing_fb = _t148_dila_missing_fields(source_data, vi_fb)
-                return jsonify({"ok": True, "from_cache": True, "vi": vi_fb,
+                # BUG-person-dila-vi-save (2026-11-20): nhánh fallback này từng thiếu
+                # "translation_id" dù đã có sẵn fallback['id'] — frontend (person.html
+                # loadDilaExtra -> tv.translation_id) đọc undefined, giữ nguyên
+                # _dilaTranslationId=null, khiến saveDilaEdit() gửi translation_id:null.
+                # Backend api_admin_save_person_dila_vi() chỉ ghi translation_cache khi
+                # translation_id truthy -> sửa trường (vd place_of_origin_vi) bị bỏ qua
+                # hoàn toàn nhưng vẫn trả ok:true "đã lưu" (false-positive). Trả đúng id
+                # có sẵn để UI lưu lại đúng bản ghi.
+                return jsonify({"ok": True, "from_cache": True, "translation_id": fallback['id'],
+                                "vi": vi_fb,
                                 "missing_fields": _missing_fb, "done": len(_missing_fb) == 0})
             # Last resort: dùng bản invalidated nếu không có bản nào khác
             stale = conn.execute(
@@ -22844,7 +23132,11 @@ def api_person_dila_translate(person_id):
                 except Exception:
                     vi_st = {}
                 _missing_st = _t148_dila_missing_fields(source_data, vi_st)
-                return jsonify({"ok": True, "from_cache": True, "stale": True, "vi": vi_st,
+                # BUG-person-dila-vi-save (2026-11-20): cùng lý do với nhánh fallback
+                # ở trên — thiếu translation_id khiến Lưu tất cả trên person.html
+                # không ghi được DB dù trả ok:true. stale['id'] đã có sẵn.
+                return jsonify({"ok": True, "from_cache": True, "stale": True,
+                                "translation_id": stale['id'], "vi": vi_st,
                                 "missing_fields": _missing_st, "done": len(_missing_st) == 0})
             # BUG-052: chưa dịch gì cả — missing_fields = TẤT CẢ trường có Hán văn
             # (không phải []; [] từng bị UI hiểu lầm là "đã đủ, không thiếu gì").
@@ -24082,6 +24374,22 @@ def api_admin_save_person_dila_vi(person_id):
     if not updates:
         return jsonify({"ok": False, "error": "Không có field nào để lưu"}), 400
 
+    # BUG-person-dila-vi-save (2026-11-20): trước đây thiếu translation_id khiến
+    # khối "if translation_id:" dưới đây bị bỏ qua hoàn toàn -> mọi field edit
+    # (trừ bio_concise_vi, ghi thẳng people.bio_vi) KHÔNG được ghi vào
+    # translation_cache, nhưng route vẫn trả ok:true "status: edited" (false-
+    # positive, UI hiện "Đã lưu" dù DB không đổi). Nguồn gốc translation_id rỗng
+    # đã sửa ở GET /dila_translate (2 nhánh fallback/stale giờ trả kèm id có
+    # sẵn); guard này chặn trường hợp còn lại (chưa từng dịch — không có
+    # translation_cache row nào) để báo lỗi rõ thay vì âm thầm không ghi.
+    _non_bio_updates = {k: v for k, v in updates.items() if k != 'bio_concise_vi'}
+    if not translation_id and _non_bio_updates:
+        return jsonify({
+            "ok": False,
+            "error": "Chưa có bản dịch DILA (translation_id) để lưu — hãy bấm 'AI Dịch DILA' "
+                     "hoặc tải lại trang rồi thử lại."
+        }), 409
+
     import json as _j
     conn = get_db_connection()
     try:
@@ -24139,12 +24447,53 @@ def api_admin_save_person_dila_vi(person_id):
         conn.close()
 
 
+def _t_person_approve_write_name_vi(conn, person_id, name_zh, name_vi, new_origin,
+                                     editor_email, now):
+    """[Phương án B, 2026-11-20] Ghi tên Việt qua ĐIỂM GHI DUY NHẤT
+    person_name_writer.set_person_name_vi (people, name_vi_map, vn_person_authority,
+    lịch sử, hanviet debug), rồi khóa canonical_lock ngay trong cùng connection.
+    KHÔNG tự commit. Ném NameViConflict nếu UNIQUE(name_vi, name_zh) đụng người khác
+    (không còn fallback âm thầm).
+    Trả {'locked', 'lock_warning', 'lock_conflicts'}.
+    """
+    set_person_name_vi(conn, person_id, name_vi, approved_by=editor_email,
+                       on_conflict='raise', name_zh=name_zh, now=now)
+    conn.execute("UPDATE people SET source_origin=? WHERE id=?", (new_origin, person_id))
+    locked, lock_warning, lock_conflicts = _t_person_approve_guard_locks(
+        conn, name_zh, name_vi, written_zh=name_zh)
+    return {'locked': locked, 'lock_warning': lock_warning, 'lock_conflicts': lock_conflicts}
+
 @app.route('/daoanh/api/admin/person/<person_id>/name_vi', methods=['POST'])
 def api_admin_save_person_name_vi(person_id):
     """POST /daoanh/api/admin/person/<person_id>/name_vi
     Body: {name_vi: str}
-    Lưu tên tiếng Việt (name_vi) vào bảng people.
+    Lưu tên tiếng Việt (name_vi) vào bảng people, VÀ (T-person-approve, 2026-11-18,
+    Admin chốt) đồng thời ghi name_vi_map (upsert theo dila_id=person_id) để nguồn
+    LOCK thật của canonical_lock (SOURCE_LEVELS['name_vi_map.final+approved']=1.0)
+    nhận diện lần duyệt này — trước đây endpoint CHỈ ghi people.name_vi (level
+    0.7, không thuộc _LOCK_FLAGS) nên Admin duyệt trên person.html không có tác
+    dụng với guard; phải sang namevimap.html mới LOCK được.
+    approved_by lấy THẬT từ session (_t427_session_email), KHÔNG hard-code.
     Header: X-Session-Token (bắt buộc).
+
+    [RỦI RO 1 fix, 2026-11-18] Response `approved` CHỈ true khi dòng
+    name_vi_map vừa ghi thực sự thoả điều kiện khớp của
+    canonical_lock._query_all_sources (#6: name_zh IN (han_runs) — bắt buộc
+    name_zh có giá trị thật). Nếu name_zh rỗng/NULL hoặc nhánh fallback
+    UNIQUE(name_vi,name_zh) phải bỏ name_zh, response trả approved=false kèm
+    `warning` giải thích.
+
+    [T-person-approve, chặn mất khoá người khác, Admin chốt 2026-11-18]
+    TRƯỚC khi ghi thật: mô phỏng việc ghi trong SAVEPOINT rồi ROLLBACK
+    (`canonical_lock.simulate_write_lock_impact`) để kiểm việc ghi này có làm
+    người KHÁC (đang LOCKED, dùng chung chữ Hán — đồng âm hoặc còn sót
+    name_zh lệch gốc từ nhánh fallback UNIQUE) từ LOCKED chuyển sang
+    CONFLICT/không khoá được không. Nếu CÓ: KHÔNG ghi gì cả (DB giữ nguyên
+    100%, không name_vi_map, không people, không source_origin) — trả 409
+    `error_type='would_break_other_lock'` kèm danh sách người bị ảnh hưởng,
+    hướng dẫn Admin xử lý qua namevimap.html. Nếu KHÔNG: ghi THẬT (gọi lại
+    đúng logic ghi lần 2, ngoài savepoint) rồi commit, giữ nguyên hành vi A
+    (approved theo guard thật) như trước.
     """
     token = request.headers.get('X-Session-Token', '')
     if not verify_session(token):
@@ -24155,19 +24504,146 @@ def api_admin_save_person_name_vi(person_id):
     if not name_vi:
         return jsonify({"ok": False, "error": "name_vi không được để trống"}), 400
 
+    editor_email = _t427_session_email(token)
+    now = datetime.now().isoformat(timespec='seconds')
+
     conn = get_db_connection()
     try:
-        # Điểm ghi duy nhất (person_name_writer): people + name_vi_map + person_hanviet_debug.
-        try:
-            set_person_name_vi(conn, person_id, name_vi, approved_by='admin_person_edit')
-        except NameViConflict as e:
-            conn.rollback()
-            return jsonify({"ok": False, "error": f"Tên Việt '{name_vi}' đã gán cho ID {e.conflict_id}; cần xử lý trùng trước."}), 409
-        except LookupError as e:
-            conn.rollback()
-            return jsonify({"ok": False, "error": str(e)}), 404
+        prow = conn.execute(
+            "SELECT name_zh, source_origin FROM people WHERE id=?", (person_id,)
+        ).fetchone()
+        if not prow:
+            return jsonify({"ok": False, "error": "Không tìm thấy person"}), 404
+        name_zh = prow['name_zh']
+        old_origin = prow['source_origin'] or 'DILA'
+        # Giữ nguyên nguồn gốc dữ liệu (DILA), chỉ THÊM cờ approved — KHÔNG xoá
+        # 'DILA' để không phá quy tắc "name_zh luôn gốc DILA" (data-integrity.md).
+        new_origin = old_origin if 'approved' in old_origin.lower() else (old_origin + '+person_approved')
+
+        # Đọc TRƯỚC khi ghi gì: name_zh HIỆN TẠI trên dòng name_vi_map riêng
+        # của người này (nếu có) — nhánh fallback UNIQUE có thể giữ nguyên
+        # giá trị này (có thể là Hán danh của MỘT NGƯỜI KHÁC còn sót lại từ
+        # một lần đụng UNIQUE trước đó) nhưng vẫn nâng approved_by/name_vi_final
+        # lên mức LOCK — cần theo dõi cả giá trị này, không chỉ Hán danh gốc.
+        nrow_before = conn.execute(
+            "SELECT name_zh FROM name_vi_map WHERE dila_id = ? "
+            "ORDER BY confidence DESC, id ASC LIMIT 1",
+            (person_id,)
+        ).fetchone()
+        candidate_zh = [name_zh]
+        if nrow_before and nrow_before['name_zh']:
+            candidate_zh.append(nrow_before['name_zh'])
+
+        def _do_write(c):
+            return _t_person_approve_write_name_vi(
+                c, person_id, name_zh, name_vi, new_origin, editor_email, now)
+
+        sim = _t_person_approve_simulate_impact(conn, person_id, candidate_zh, _do_write)
+
+        if sim['blocked']:
+            # Mô phỏng đã tự ROLLBACK savepoint — connection ở trạng thái y hệt
+            # trước khi gọi hàm này (0 thay đổi). KHÔNG ghi gì thêm, KHÔNG commit.
+            # [QA6 Lỗi 2 fix, 2026-11-18] `peer['name_vi']` là people.name_vi
+            # của người peer (có thể lệch/khác dấu, vd "Lieu Nhien" không dấu)
+            # — KHÔNG phải tên đang bị khoá thật. Tên đang khoá thật là
+            # `item['locked_value']` (canonical_value snapshot TRƯỚC khi mô
+            # phỏng ghi, xem simulate_write_lock_impact) — dùng đúng giá trị
+            # này để Admin thấy chữ Hán đang khoá tên gì (vd "Liễu Nhiên").
+            affected = []
+            for item in sim['affected']:
+                for peer in item['peers']:
+                    affected.append({
+                        "id": peer['id'],
+                        "name_vi_locked": item['locked_value'],
+                        "name_zh": item['name_zh'],
+                    })
+            return jsonify({
+                "ok": False,
+                "error_type": "would_break_other_lock",
+                "error": (
+                    "Không thể lưu: việc này sẽ làm MẤT khoá tên đã duyệt của "
+                    "người khác đang dùng chung chữ Hán. Vui lòng xử lý qua "
+                    "trang Name-VI Map (namevimap.html) để tránh phá khoá của họ."
+                ),
+                "affected": affected,
+            }), 409
+
+        # Không chặn -> ghi THẬT (gọi lại đúng logic ghi, ngoài savepoint throwaway
+        # ở trên) rồi commit.
+        write_result = _do_write(conn)
         conn.commit()
-        return jsonify({"ok": True})
+
+        locked = write_result['locked']
+        lock_warning = write_result['lock_warning']
+        lock_conflicts = write_result['lock_conflicts']
+
+        # [QA6 Lỗi 1 phần 2, 2026-11-18] Khi `sim['self_locked']` có entry
+        # (broke=True nhưng KHÔNG có peer nào — không chặn, xem
+        # simulate_write_lock_impact) mà khoá đó đến từ 1 nguồn authority
+        # RIÊNG của chính người này (vn_person_authority.verified hoặc
+        # person_name_correction.applied — KHÔNG phải name_vi_map/people do
+        # chính endpoint này ghi), guard_locks_name sau khi ghi thật sẽ thấy
+        # CONFLICT và trả về message CHUNG (không nói rõ đây là nguồn của
+        # chính người này). Ghi đè bằng câu cụ thể theo yêu cầu Admin, chỉ
+        # khi thật sự không khoá được (locked=False) để không che mất 1 lần
+        # locked=True hợp lệ.
+        # [QA8 fix, 2026-11-19, Admin chốt — Lỗi 2] Trước đây chỉ lọc theo
+        # TÊN NGUỒN (`authority_source` bắt đầu bằng 1 trong 2 prefix) —
+        # không hề kiểm `owner` có đúng là `person_id` không, nên 1 self_locked
+        # entry có authority_source khớp prefix nhưng chủ khoá THẬT (owner)
+        # KHÔNG xác định được (hoặc do _query_all_sources khác version trả
+        # sai) vẫn bị gán nhầm câu "chính người này". Theo quy tắc Admin chốt:
+        # câu "nguồn riêng của chính người này" CHỈ dùng khi
+        # `sl['owner'] == person_id` — canonical_lock.py đã đảm bảo điều này
+        # (owner=None khi không xác định được chủ), kiểm lại ở đây cho chắc.
+        # [QA9 fix, 2026-11-19, Admin chốt bổ sung] 2 thay đổi ở
+        # `canonical_lock.simulate_write_lock_impact` làm câu này LUÔN đúng
+        # nguồn của chính `person_id`, không cần sửa gì thêm ở đây:
+        #   (1) `sl['owner']` giờ LUÔN = `person_id` khi entry này còn nằm
+        #       trong `self_locked` (owner rỗng/không xác định không còn rơi
+        #       vào `self_locked` nữa — đã chuyển sang `affected` → 409 thẳng,
+        #       không bao giờ chạy tới đoạn code này — ca 5a/5b/5c/5d).
+        #   (2) `sl['authority_source']` giờ lấy từ `_own_source_for` (ĐÚNG
+        #       dòng mà owner là `person_id`), KHÔNG còn là nguồn "đứng đầu"
+        #       nhóm theo SOURCE_PRIORITY (trước đây có thể là 1 nguồn KHÁC
+        #       owner rỗng đứng cao hơn trong CÙNG nhóm giá trị, khiến câu
+        #       cảnh báo trích dẫn sai — ca 5d: nêu `vn_person_authority` của
+        #       chủ rỗng trong khi nguồn thật của A5 là `person_name_correction`).
+        _OWN_SOURCE_PREFIXES = ('vn_person_authority', 'person_name_correction')
+        if not locked:
+            own_conflict = next(
+                (sl for sl in (sim.get('self_locked') or [])
+                 if sl.get('owner') == person_id
+                 and (sl.get('authority_source') or '').startswith(_OWN_SOURCE_PREFIXES)),
+                None)
+            if own_conflict:
+                lock_warning = (
+                    'Tên này đang bị khoá bởi nguồn riêng của chính người này '
+                    f"({own_conflict['authority_source']} = \"{own_conflict['locked_value']}\"); "
+                    'cần sửa nguồn đó trước khi tên mới được khoá.'
+                )
+
+        resp = {
+            "ok": True,
+            "name_vi": name_vi,
+            "approved": locked,
+            "approved_by": editor_email,
+            "approved_at": now,
+        }
+        if locked:
+            resp["source_of_name_vi"] = "Đã duyệt"
+            resp["confidence_name_vi"] = 1.0
+            resp["badge_color_name_vi"] = "green"
+        else:
+            resp["source_of_name_vi"] = "Đã lưu, chưa khóa guard"
+            resp["confidence_name_vi"] = 0.7
+            resp["badge_color_name_vi"] = "yellow"
+            if lock_conflicts:
+                resp["lock_conflicts"] = lock_conflicts
+            resp["warning"] = lock_warning or (
+                "Đã lưu name_vi_map nhưng không thoả điều kiện LOCK của canonical_lock."
+            )
+        return jsonify(resp)
     finally:
         conn.close()
 
