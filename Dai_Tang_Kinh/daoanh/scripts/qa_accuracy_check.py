@@ -147,8 +147,14 @@ def section(lines, start_label, stop_labels):
 def parse_dila(text):
     lines = html_lines(text)
     d = {}
-    # Tên Hán: dòng dạng "玄奘(" ngay sau phần "說明"
-    d["name_zh"] = next((l[:-1] for l in lines if re.fullmatch(r"[\u4e00-\u9fff·]{1,8}\(", l)), None)
+    # Tên nằm ngay sau nhãn "說明". Có năm thì in "玄奘(", không có thì in tên trơn.
+    d["name_zh"] = None
+    if "說明" in lines:
+        cand = lines[lines.index("說明") + 1].rstrip("(").strip()
+        if re.fullmatch(r"[一-鿿·]{1,8}", cand):
+            d["name_zh"] = cand
+    if d["name_zh"] is None:
+        d["name_zh"] = next((l.rstrip("(") for l in lines if re.fullmatch(r"[\u4e00-\u9fff·]{1,8}\(", l)), None)
     d["birth_year"] = ce_year(value_after(lines, "生年 Birth"))
     d["death_year"] = ce_year(value_after(lines, "卒年 Death"))
     dyn = value_after(lines, "朝代 Dynasty")
@@ -171,8 +177,14 @@ def parse_dila(text):
 def cmp_field(items, field, db, api, dila, label_dila=""):
     """Trường có trên DILA: khớp khi DB = DILA và web = DB."""
     if dila is None:
-        items.append(dict(field=field, db=db, api=api, dila=None,
-                          status="CHƯA KIỂM ĐƯỢC", note="DILA không đọc được trường này"))
+        # DILA không ghi trường này. Nếu hệ thống cũng trống thì khớp, còn có dữ liệu thì cần xem.
+        empty = lambda v: v in (None, "", [])
+        if empty(db) and empty(api):
+            items.append(dict(field=field, db=db, api=api, dila=None,
+                              status="ĐÚNG", note="DILA không ghi; hệ thống cũng trống"))
+        else:
+            items.append(dict(field=field, db=db, api=api, dila=None,
+                              status="CẦN XÁC NHẬN", note="DILA không ghi nhưng hệ thống có giá trị"))
         return
     ok = str(db) == str(dila) and (api is None or str(api) == str(db))
     note = ""
@@ -201,8 +213,12 @@ def compare(pid, row, api, d):
     # Nơi sinh/quán: mã PL của DILA phải có trong danh sách địa điểm của website
     api_places = {p.get("place_id") for p in (api or {}).get("places", [])}
     if d.get("place_id") is None:
-        items.append(dict(field="Quán/nơi sinh (PL)", db=None, api=None, dila=None,
-                          status="CHƯA KIỂM ĐƯỢC", note="DILA không có mã PL"))
+        has_web = bool(api_places - {None})
+        items.append(dict(field="Quán/nơi sinh (PL)", db=None,
+                          api=sorted(p for p in api_places if p) or None, dila=None,
+                          status="CẦN XÁC NHẬN" if has_web else "ĐÚNG",
+                          note="DILA không ghi mã PL; hệ thống có địa điểm" if has_web
+                          else "DILA và hệ thống đều không có địa điểm"))
     else:
         ok = d["place_id"] in api_places
         items.append(dict(field="Quán/nơi sinh (PL)", db=None,
@@ -236,15 +252,24 @@ def compare(pid, row, api, d):
 
     # Tiểu sử: đầu ghi chú DILA phải có trong bio của hệ thống
     db_bio = (row or {}).get("bio") or ""
+    api_bio = api_p.get("bio") or ""
     head = d.get("bio_head", "")[:12]
     if not head:
-        items.append(dict(field="Tiểu sử (bio)", db=db_bio[:30], api=None, dila=None,
-                          status="CHƯA KIỂM ĐƯỢC", note="DILA không có ghi chú"))
+        items.append(dict(field="Tiểu sử (bio)", db=db_bio[:30], api=api_bio[:30] or None,
+                          dila=None, status="CHƯA KIỂM ĐƯỢC", note="DILA không có ghi chú"))
     else:
-        ok = db_bio.startswith(head)
-        items.append(dict(field="Tiểu sử (bio, 12 ký tự đầu)", db=db_bio[:30], api=None,
-                          dila=head, status="ĐÚNG" if ok else "SAI",
-                          note="" if ok else "Mở đầu tiểu sử không khớp DILA"))
+        db_ok = db_bio.startswith(head)
+        api_ok = api_bio.startswith(head)
+        ok = db_ok and api_ok
+        if ok:
+            note = ""
+        elif not db_ok:
+            note = "DB: mở đầu tiểu sử không khớp DILA"
+        else:
+            note = "Website: mở đầu tiểu sử không khớp DILA"
+        items.append(dict(field="Tiểu sử (bio, 12 ký tự đầu)", db=db_bio[:30],
+                          api=api_bio[:30] or None, dila=head,
+                          status="ĐÚNG" if ok else "SAI", note=note))
 
     # Phái: DILA không ghi trường này → không tự kết luận đúng/sai
     items.append(dict(field="Phái (sect)", db=(row or {}).get("sect"),
