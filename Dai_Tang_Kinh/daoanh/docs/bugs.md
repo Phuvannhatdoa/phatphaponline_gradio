@@ -1182,4 +1182,6 @@ không đổi so với trước khi bật (13 trước = qua graph-walk tự nhi
 `git add/commit`, chưa tích hợp, chưa tự đánh Done — chờ Admin xác nhận DONE + kiểm chứng
 UI. Chi tiết đầy đủ: `docs/sessions/2026-11-19_BUG-055-phase2-canonical-chains.md` mục 11.
 
+**Đóng 2026-11-20 — ✅ DONE (Admin xác nhận):** cây Tào Động đúng thông tin; 天童如淨 (A013813) = đời 13 qua chain active `BUG055-CHAIN-caodong-nhu-tinh-v1`. Kiểm chứng UI thật: panel "Truyền Thừa Tào Động · Đời thứ 13", network `number 13` (provenance `CHAIN:…`), không lỗi console. Commit `c7029458`, tích hợp `wt/bugs`. Còn lại ngoài BUG-055: kiểm chứng UI của BUG-053/BUG-054 chưa làm.
+
 ---
