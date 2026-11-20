@@ -1,0 +1,18 @@
+{
+  "source_name": "CBETA (chỉ một phần)",
+  "restore_path": "daoanh/data/cbeta/",
+  "origin": "worktree .kilo/worktrees/tar-catfish/Dai_Tang_Kinh/daoanh/data/cbeta",
+  "status": "PARTIAL: chỉ 5 văn bản. Không phải toàn bộ kho CBETA.",
+  "files": [
+    {"path": "cbeta.db", "size_bytes": 16896000, "sha256": "2a39f1e9bbb6f36b00bcdda8e129a12d2f99265228287c2acf9df586e51201fe", "note": "SQLite; quick_check ok; cbeta_texts=5, cbeta_content_index=7563"},
+    {"path": "xml-p5a/T/T50/T50n2060.xml", "size_bytes": 6654760, "sha256": "eab94d0e9885787998fee683b4fa9e625479f9430a5ce4e891959982686ad2bd"},
+    {"path": "xml-p5a/T/T50/T50n2061.xml", "size_bytes": 2224871, "sha256": "c5b384cb7df7ea59d0bfae5145931ae7e923e61919c655b5b67b52db5bba41a3"},
+    {"path": "xml-p5a/T/T50/T50n2062.xml", "size_bytes": 279769, "sha256": "93b903656d4c6a30786f711e51fd820af1d2cdc51aa568d713fee631b803d023"},
+    {"path": "xml-p5a/T/T51/T51n2076.xml", "size_bytes": 3686176, "sha256": "b334779941282744bc3cd4a35def33a4df9ed1aeee6f5d1bc11abb7bb914cd30"},
+    {"path": "xml-p5a/X/X77/X77n1524.xml", "size_bytes": 1956609, "sha256": "b3379a1f8ba941c6448f68347244e9078d5b4ea0da4e890b05ae722c1660409f"}
+  ],
+  "missing_refs": [
+    "X77n1523 (1 dòng trong cbeta_ref_passages) — chưa có file nguồn trên đĩa"
+  ],
+  "note": "Đã kiểm: các file trong daoanh/data/cbeta khớp sha256 với nguồn tar-catfish."
+}
