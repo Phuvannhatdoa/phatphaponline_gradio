@@ -6569,6 +6569,13 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
         }
 
         // Fetch ancestor-path rồi render quicklist. Abort fetch cũ nếu đang chạy.
+        // BUG-054 (2026-11-19): quicklist (chuỗi Huệ Năng → ... → tâm) trước đây LUÔN
+        // gọi ancestor-path KHÔNG kèm trees=/overlay= -> API luôn trả theo
+        // lineage_edge_consensus (đa nguồn gộp), bất kể đang bấm tab "Cây DILA /
+        // Marcus / TTL / Chồng cây" nào -> panel trái trông như "đứng yên" khi đổi
+        // tab. Truyền window._currentTreeSource (cùng state mà loadLineageTree() và
+        // centerLineageOn() đã dùng, xem T426/BUG-T502) để chuỗi tổ sư khớp đúng
+        // nguồn đang xem.
         function _fetchAndRenderQuicklist(ql, pid) {
             if (_lineageState && _lineageState._qlFetchCtrl) {
                 _lineageState._qlFetchCtrl.abort();
@@ -6576,7 +6583,15 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             var ctrl = new AbortController();
             if (_lineageState) _lineageState._qlFetchCtrl = ctrl;
             ql.innerHTML = '<span style="font-size:10px;color:var(--da-muted)">Đang truy tìm pháp mạch…</span>';
-            fetch('/daoanh/api/monk/' + encodeURIComponent(pid) + '/ancestor-path?root=' + encodeURIComponent(_LINEAGE_ROOT_ID), { signal: ctrl.signal })
+            var qpParams = 'root=' + encodeURIComponent(_LINEAGE_ROOT_ID);
+            if (typeof window._currentTreeSource !== 'undefined' && window._currentTreeSource !== 'consensus') {
+                if (window._currentTreeSource === 'overlay') {
+                    qpParams += '&overlay=1';
+                } else {
+                    qpParams += '&trees=' + encodeURIComponent(window._currentTreeSource);
+                }
+            }
+            fetch('/daoanh/api/monk/' + encodeURIComponent(pid) + '/ancestor-path?' + qpParams, { signal: ctrl.signal })
                 .then(function(r){ return r.json(); })
                 .then(function(d){
                     if (!d.ok || !d.path || !d.path.length) { _renderLineageQuicklistFlat(ql, _lineageState); return; }
@@ -6593,8 +6608,21 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             _fetchAndRenderQuicklist(ql, st.d.center.id);
         }
 
+        // BUG-056 (2026-11-20): bộ đếm riêng cho fetch số đời của chuỗi tổ sư — dùng để
+        // bỏ qua kết quả về chậm/cũ khi render khác đã chạy sau (tránh gắn nhầm "Đời thứ N"
+        // của tâm trước vào chuỗi tên của tâm vừa đổi).
+        let _qlGenSerial = 0;
+
         function _renderLineageAncestorChain(ql, path, centerId, found) {
-            // path = [root, ..., center] — hiển thị dọc với mũi tên giữa
+            // path = [root, ..., center] — hiển thị dọc, mỗi đời một dòng, mũi tên giữa.
+            // BUG-056: trước đây container #lineage-quicklist là flex-wrap:wrap nên các
+            // dòng (div/row) ngắn (tên 2-3 chữ) bị gói chung 1 hàng ngang thay vì xuống
+            // dòng — vd "Đức Sơn Tuyên Giám" và "Toàn Khoát" (2 đời khác nhau) nằm chung
+            // 1 dòng. Ép cột dọc riêng cho renderer này (không đổi _renderLineageQuicklistFlat
+            // bên dưới — đó là layout chip ngang có chủ đích, giữ nguyên).
+            ql.style.flexDirection = 'column';
+            ql.style.flexWrap = 'nowrap';
+            ql.style.gap = '0';
             ql.innerHTML = '';
             if (!found) {
                 var note = document.createElement('div');
@@ -6602,6 +6630,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 note.textContent = '↑ Mạch pháp chưa nối tới Huệ Năng';
                 ql.appendChild(note);
             }
+            var buttonsByPid = {};
             path.forEach(function(n, idx) {
                 var isCenter = n.id === centerId;
                 var isRoot = idx === 0;
@@ -6619,7 +6648,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
 
                 // Button/chip
                 var b = document.createElement('button');
-                var baseStyle = 'font-size:10.5px;border-radius:4px;padding:2px 8px;cursor:pointer;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:140px;';
+                var baseStyle = 'font-size:10.5px;border-radius:4px;padding:2px 8px;cursor:pointer;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:200px;';
                 if (isCenter) {
                     b.style.cssText = baseStyle + 'color:var(--da-gold);background:rgba(217,119,6,0.12);border:1px solid var(--da-gold);font-weight:700';
                 } else if (isRoot) {
@@ -6634,6 +6663,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 }
                 row.appendChild(b);
                 ql.appendChild(row);
+                buttonsByPid[n.id] = { button: b, label: label };
 
                 // Arrow connector (trừ node cuối)
                 if (idx < path.length - 1) {
@@ -6643,10 +6673,37 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     ql.appendChild(arrow);
                 }
             });
+            // BUG-056: gắn "Đời thứ N - " trước tên mỗi đời. Số đời lấy từ ĐÚNG cùng
+            // generation engine mà panel "Truyền Thừa ... · Đời thứ N" (admin/places-
+            // generation-v2.js, generation_engine_v2.py) đã dùng — qua
+            // provenance.witnesses[number].person_ids (chuỗi anchor→center từng bước
+            // +1 đời, xem src_python/generation_engine_v2.py compute()) — KHÔNG tự suy
+            // số đời bằng offset tùy ý trong UI. Chạy async, không chặn việc render tên/
+            // mũi tên ở trên; nếu không lấy được (API lỗi, hệ chưa chốt số, hoặc người
+            // trong chuỗi không nằm trong witnesses) thì giữ nguyên tên không có số —
+            // không đoán số đời khi thiếu bằng chứng.
+            if (typeof window._ptdaGetGenerationNumbers === 'function') {
+                var _token = ++_qlGenSerial;
+                window._ptdaGetGenerationNumbers(centerId).then(function (info) {
+                    if (_token !== _qlGenSerial || !info || !info.map) return;
+                    Object.keys(buttonsByPid).forEach(function (pid) {
+                        var num = info.map[pid];
+                        if (num === undefined || num === null) return;
+                        var entry = buttonsByPid[pid];
+                        entry.button.textContent = 'Đời thứ ' + num + ' - ' + entry.label;
+                    });
+                }).catch(function () { /* im lặng: giữ tên không số, không chặn UI */ });
+            }
         }
 
         function _renderLineageQuicklistFlat(ql, st) {
-            // Fallback: flat chips như cũ khi API không có path
+            // Fallback: flat chips như cũ khi API không có path (không phải chuỗi đời có
+            // thứ tự xác nhận -> không gắn "Đời thứ N", tránh suy số đời không có bằng chứng).
+            // BUG-056: khôi phục layout chip ngang gốc (renderer trên đổi container sang
+            // flex-direction:column cho chuỗi tổ sư) — reset lại đây mỗi lần render.
+            ql.style.flexDirection = 'row';
+            ql.style.flexWrap = 'wrap';
+            ql.style.gap = '4px';
             ql.innerHTML = '';
             const chips = (st.d.nodes||[]).map(n => n.id);
             const order = [st.d.center.id].concat(chips.filter(c => c !== st.d.center.id).slice(0, 8));

@@ -6,6 +6,7 @@ import os
 import json
 import hashlib
 from datetime import datetime
+from person_name_writer import set_person_name_vi, NameViConflict
 import requests
 import urllib.parse
 import shutil
@@ -7858,17 +7859,27 @@ def api_monk_ancestor_path(dila_id):
     """GET /daoanh/api/monk/<dila_id>/ancestor-path?root=A001719&max_depth=40
     BFS từ dila_id đi ngược lên (teachers) qua lineage_edge_consensus cho đến khi
     gặp root (mặc định: Huệ Năng A001719). Trả path được sắp xếp root→dila_id.
-    Nếu không tìm thấy root, trả partial path lên đến tổ xa nhất tìm được."""
+    Nếu không tìm thấy root, trả partial path lên đến tổ xa nhất tìm được.
+
+    BUG-054 (2026-11-19): thêm tham số tùy chọn ?trees=dila|marcus|ttl hoặc
+    ?overlay=1 — khi có, BFS dùng VIEW T425/T426 (_t426_neighbors_view, cùng
+    helper mà /lineage-tree?trees=... đã dùng) để chuỗi tổ sư khớp đúng nguồn
+    đang chọn trên panel trái (Cây DILA/Marcus/TTL/Chồng cây). Không truyền
+    tham số -> giữ nguyên hành vi cũ (lineage_edge_consensus, đa nguồn gộp)."""
     root_id = request.args.get('root', 'A001719')
     try:
         max_depth = max(1, min(int(request.args.get('max_depth', 40)), 60))
     except (TypeError, ValueError):
         max_depth = 40
+    trees_param = request.args.get('trees', '').strip().lower()
+    _trees = [t.strip() for t in trees_param.split(',') if t.strip() in ('dila', 'marcus', 'ttl')]
+    _overlay = request.args.get('overlay', '0') == '1'
+    view_name = ('overlay' if _overlay else (_trees[0] if _trees else None))
     conn = get_db_connection()
     try:
         from collections import deque
 
-        # BFS từ dila_id đi lên theo teachers trong lineage_edge_consensus
+        # BFS từ dila_id đi lên theo teachers
         parent = {dila_id: None}
         depth_map = {dila_id: 0}
         queue = deque([dila_id])
@@ -7879,13 +7890,19 @@ def api_monk_ancestor_path(dila_id):
             d = depth_map[pid]
             if d >= max_depth:
                 continue
-            teachers = conn.execute(
-                "SELECT teacher_id FROM lineage_edge_consensus"
-                " WHERE disciple_id=? AND is_default_visible=1",
-                (pid,)
-            ).fetchall()
-            for t in teachers:
-                tid = t['teacher_id']
+            if view_name:
+                # BUG-054: nguồn cụ thể — dùng VIEW T425 qua _t426_neighbors_view
+                # (giống /lineage-tree) thay vì consensus đa nguồn.
+                nb, _cnt = _t426_neighbors_view(conn, pid, 'up', view_name)
+                teacher_ids = [nbv['id'] for nbv in nb]
+            else:
+                teachers = conn.execute(
+                    "SELECT teacher_id FROM lineage_edge_consensus"
+                    " WHERE disciple_id=? AND is_default_visible=1",
+                    (pid,)
+                ).fetchall()
+                teacher_ids = [t['teacher_id'] for t in teachers]
+            for tid in teacher_ids:
                 if tid not in parent:
                     parent[tid] = pid
                     depth_map[tid] = d + 1
@@ -7931,6 +7948,7 @@ def api_monk_ancestor_path(dila_id):
             "path": path_nodes,
             "start": dila_id,
             "root": root_id,
+            "tree_source": view_name or "consensus",
             "depth": len(chain_ids) - 1,
         })
     except Exception as e:
@@ -17098,47 +17116,13 @@ def admin_namevi_map_delete():
 
 def _namevi_map_update_write(conn, dila_id, name_vi, name_zh_provided, name_zh_value,
                               existing_id, now):
-    """Thực thi câu ghi THẬT của admin_namevi_map_update(): upsert name_vi_map
-    + sync people.name_vi. KHÔNG tự commit/rollback — caller gọi lần 1 bên
-    trong SAVEPOINT mô phỏng (canonical_lock.simulate_write_lock_impact, sẽ
-    bị ROLLBACK), rồi nếu không bị chặn, gọi lại lần 2 THẬT rồi commit (cùng
-    pattern _t_person_approve_write_name_vi ở api_admin_work_verify_pass).
-
-    [BUG fix 2026-11-20] KHÔNG còn nuốt sqlite3.IntegrityError (UNIQUE
-    (name_vi, name_zh)) để fallback âm thầm — để exception nổi lên cho
-    caller trả 409 rõ ràng thay vì báo thành công giả.
-    `existing_id`: id dòng name_vi_map hiện có (None nếu phải INSERT mới).
-    KHÔNG đổi people.source_origin (khác api_admin_save_person_name_vi —
-    endpoint này giữ đúng hành vi gốc, chỉ thêm guard).
+    """[Phương án B, 2026-11-20] Ghi qua set_person_name_vi (điểm ghi duy nhất),
+    on_conflict='raise': UNIQUE(name_vi, name_zh) đụng người khác -> NameViConflict,
+    caller trả 409. KHÔNG tự commit/rollback. existing_id giữ để tương thích chữ ký.
     """
-    if existing_id is not None:
-        # Chỉ update name_zh khi caller TRUYỀN KÈM (vd saveMapping()) — đổi
-        # name_zh ngoài ý Admin dễ gây UNIQUE(name_vi, name_zh) conflict.
-        if name_zh_provided:
-            conn.execute("""
-                UPDATE name_vi_map SET
-                    name_vi = ?, name_vi_final = ?, name_zh = ?,
-                    approved_by = 'admin', approved_at = ?
-                WHERE id = ?
-            """, (name_vi, name_vi, name_zh_value, now, existing_id))
-        else:
-            conn.execute("""
-                UPDATE name_vi_map SET
-                    name_vi = ?, name_vi_final = ?,
-                    approved_by = 'admin', approved_at = ?
-                WHERE id = ?
-            """, (name_vi, name_vi, now, existing_id))
-    else:
-        conn.execute("""
-            INSERT INTO name_vi_map (name_vi, name_vi_final, name_zh, dila_id, approved_by, approved_at, confidence, created_at)
-            VALUES (?, ?, ?, ?, 'admin', ?, 1.0, ?)
-        """, (name_vi, name_vi, name_zh_value, dila_id, now, now))
-
-    # Sync people.name_vi — nhưng KHÔNG ghi '—' (sentinel reject) vào people
-    if name_vi != '—':
-        conn.execute("UPDATE people SET name_vi = ? WHERE id = ?", (name_vi, dila_id))
+    set_person_name_vi(conn, dila_id, name_vi, approved_by='admin', on_conflict='raise',
+                       name_zh=name_zh_value if name_zh_provided else None, now=now)
     return {'ok': True}
-
 
 def _namevi_map_guarded_write(conn, dila_id, name_vi, name_zh_provided=False, name_zh_value=None):
     """Logic ghi + guard khoá tên dùng CHUNG cho admin_namevi_map_update()
@@ -17202,7 +17186,7 @@ def _namevi_map_guarded_write(conn, dila_id, name_vi, name_zh_provided=False, na
     if candidate_zh:
         try:
             sim = _t_person_approve_simulate_impact(conn, dila_id, candidate_zh, _do_write)
-        except sqlite3.IntegrityError:
+        except (sqlite3.IntegrityError, NameViConflict):
             # UNIQUE(name_vi, name_zh) vỡ ngay trong mô phỏng (savepoint
             # của simulate_write_lock_impact đã tự ROLLBACK/RELEASE trước
             # khi exception nổi lên tới đây — DB chưa đổi gì).
@@ -17229,7 +17213,7 @@ def _namevi_map_guarded_write(conn, dila_id, name_vi, name_zh_provided=False, na
         try:
             _do_write(conn)
             conn.commit()
-        except sqlite3.IntegrityError:
+        except (sqlite3.IntegrityError, NameViConflict):
             conn.rollback()
             return _integrity_conflict_response()
     else:
@@ -17239,7 +17223,7 @@ def _namevi_map_guarded_write(conn, dila_id, name_vi, name_zh_provided=False, na
         try:
             _do_write(conn)
             conn.commit()
-        except sqlite3.IntegrityError:
+        except (sqlite3.IntegrityError, NameViConflict):
             conn.rollback()
             return _integrity_conflict_response()
 
@@ -17338,6 +17322,7 @@ def admin_namevi_map_xcm_confirm():
         ok, payload, status = _namevi_map_guarded_write(conn, dila_id, ttl_name_vi)
         return jsonify(payload), status
     except Exception as e:
+        conn.rollback()
         return jsonify({'success': False, 'error': str(e)}), 500
     finally:
         conn.close()
@@ -17922,24 +17907,10 @@ def admin_namevi_bulk_pass():
             name_vi = r['dila_vi']
             if not name_vi:
                 continue
-            existing = conn.execute(
-                "SELECT id FROM name_vi_map WHERE dila_id = ?", (dila_id,)
-            ).fetchone()
-            if existing:
-                conn.execute("""
-                    UPDATE name_vi_map
-                    SET name_vi_final = ?, name_vi = ?,
-                        approved_by = 'bulk_pass', approved_at = ?
-                    WHERE dila_id = ?
-                """, (name_vi, name_vi, now, dila_id))
-            else:
-                name_zh = r['dila_zh'] or ''
-                conn.execute("""
-                    INSERT INTO name_vi_map
-                        (dila_id, name_vi, name_vi_final, name_zh,
-                         approved_by, approved_at, confidence, created_at)
-                    VALUES (?, ?, ?, ?, 'bulk_pass', ?, 1.0, ?)
-                """, (dila_id, name_vi, name_vi, name_zh, now, now))
+            # Điểm ghi duy nhất (person_name_writer): đồng bộ people, name_vi_map,
+            # vn_person_authority, lịch sử tên. Đụng UNIQUE thì chỉ ghi name_vi_final.
+            set_person_name_vi(conn, dila_id, name_vi, approved_by='bulk_pass',
+                               on_conflict='fallback', now=now)
             updated += 1
 
         conn.commit()
@@ -18231,7 +18202,7 @@ def api_admin_work_verify_pass(person_id):
             try:
                 write_result = _do_write(conn)
                 conn.commit()
-            except sqlite3.IntegrityError:
+            except (sqlite3.IntegrityError, NameViConflict):
                 # T486: UNIQUE(name_vi, name_zh) đụng dòng đồng danh khác người.
                 conn.rollback()
                 conflict = conn.execute(
@@ -18736,11 +18707,14 @@ if True:
             final_val = override or row['name_vi_auto'] or ''
             if not final_val:
                 return jsonify({"success": False, "error": "Không có name_vi_auto để duyệt"}), 400
-            now = datetime.now().isoformat()
-            conn.execute("""
-                UPDATE name_vi_map SET name_vi_final = ?, name_vi = ?, approved_by = 'admin', approved_at = ?
-                WHERE dila_id = ?
-            """, (final_val, final_val, now, dila_id))
+            # Điểm ghi duy nhất (person_name_writer): đồng bộ people, name_vi_map,
+            # vn_person_authority, lịch sử tên.
+            try:
+                set_person_name_vi(conn, dila_id, final_val, approved_by='admin',
+                                   on_conflict='fallback')
+            except LookupError as e:
+                conn.rollback()
+                return jsonify({"success": False, "error": str(e)}), 404
             conn.commit()
             return jsonify({"success": True, "dila_id": dila_id, "name_vi_final": final_val})
         except Exception as e:
@@ -24475,104 +24449,19 @@ def api_admin_save_person_dila_vi(person_id):
 
 def _t_person_approve_write_name_vi(conn, person_id, name_zh, name_vi, new_origin,
                                      editor_email, now):
-    """Thực thi ĐÚNG các câu ghi của T-person-approve: UPDATE people,
-    UPDATE person_hanviet_debug, upsert name_vi_map (+ guard_locks_name sau
-    khi ghi). KHÔNG tự commit/rollback — caller quyết định: gọi lần 1 bên
-    trong SAVEPOINT mô phỏng (sẽ bị ROLLBACK, xem
-    `canonical_lock.simulate_write_lock_impact`), và nếu không bị chặn, gọi
-    lại lần 2 THẬT (ngoài savepoint) rồi `conn.commit()`.
-
-    Trả {'locked': bool, 'lock_warning': str|None, 'lock_conflicts': list}.
+    """[Phương án B, 2026-11-20] Ghi tên Việt qua ĐIỂM GHI DUY NHẤT
+    person_name_writer.set_person_name_vi (people, name_vi_map, vn_person_authority,
+    lịch sử, hanviet debug), rồi khóa canonical_lock ngay trong cùng connection.
+    KHÔNG tự commit. Ném NameViConflict nếu UNIQUE(name_vi, name_zh) đụng người khác
+    (không còn fallback âm thầm).
+    Trả {'locked', 'lock_warning', 'lock_conflicts'}.
     """
-    conn.execute(
-        "UPDATE people SET name_vi=?, source_origin=? WHERE id=?",
-        (name_vi, new_origin, person_id)
-    )
-    # Sync person_hanviet_debug: legacy + match_status + validation_status + reason
-    conn.execute(
-        "UPDATE person_hanviet_debug "
-        "SET han_viet_legacy=?, "
-        "    legacy_match_status=CASE WHEN lower(han_viet_charwise)=lower(?) THEN 'ok' ELSE 'differs' END, "
-        "    han_viet_validation_status=CASE WHEN lower(han_viet_charwise)=lower(?) THEN 'valid' ELSE han_viet_validation_status END, "
-        "    han_viet_validation_reason=CASE WHEN lower(han_viet_charwise)=lower(?) THEN '' ELSE 'legacy name_vi khác charwise' END "
-        "WHERE person_id=?",
-        (name_vi, name_vi, name_vi, name_vi, person_id)
-    )
-
-    # name_vi_map upsert (cùng pattern /daoanh/api/admin/namevi-map/update) —
-    # đây là nguồn ghi 'approved_by' thật (LOCK flag name_vi_map.final+approved).
-    #
-    # [T-person-approve RUI RO 1, 2026-11-18] canonical_lock._query_all_sources
-    # (nguon #6, canonical_lock.py:989-998) khoa theo `name_zh IN (han_runs)` —
-    # KHONG theo dila_id. Neu dong ghi ra co name_zh rong/NULL (nguoi chua co
-    # name_zh goc, hoac nhanh fallback UNIQUE(name_vi,name_zh) phai ghi NULL de
-    # tranh dung dong khac) thi canonical_lock KHONG BAO GIO khop duoc dong nay
-    # (`NULL IN (...)` luon la NULL trong SQLite) => guard khong LOCK, du
-    # approved_by da co gia tri. `locked` duoi day phan anh DUNG kha nang khop
-    # cua guard (name_zh thuc te tren dong vua ghi), khong suy doan "approved=true"
-    # vo dieu kien nhu truoc.
-    #
-    # [Phương án A, Admin chốt 2026-11-18] `locked` gọi `guard_locks_name`
-    # (CHÍNH build_canonical_lock, guard thật) NGAY SAU khi ghi xong dòng
-    # name_vi_map, TRƯỚC commit, trong CÙNG connection (uncommitted write vẫn
-    # đọc được bởi chính connection đó) — bắt được cả case 2 người cùng
-    # name_zh (homonym) tranh chấp CONFLICT.
-    locked = False
-    lock_warning = None
-    lock_conflicts = []
-    nrow = conn.execute(
-        "SELECT id FROM name_vi_map WHERE dila_id = ? ORDER BY confidence DESC, id ASC LIMIT 1",
-        (person_id,)
-    ).fetchone()
-    if nrow:
-        try:
-            conn.execute(
-                "UPDATE name_vi_map SET name_vi=?, name_vi_final=?, name_zh=?, "
-                "    approved_by=?, approved_at=? WHERE id=?",
-                (name_vi, name_vi, name_zh, editor_email, now, nrow['id'])
-            )
-            locked, lock_warning, lock_conflicts = _t_person_approve_guard_locks(
-                conn, name_zh, name_vi, written_zh=name_zh)
-        except sqlite3.IntegrityError:
-            # UNIQUE(name_vi, name_zh) đụng dòng khác — chỉ ghi name_vi_final (không
-            # đổi name_vi/name_zh gốc) để tránh conflict, theo pattern namevi-map/update.
-            conn.execute(
-                "UPDATE name_vi_map SET name_vi_final=?, approved_by=?, approved_at=? WHERE id=?",
-                (name_vi, editor_email, now, nrow['id'])
-            )
-            existing = conn.execute(
-                "SELECT name_zh FROM name_vi_map WHERE id=?", (nrow['id'],)
-            ).fetchone()
-            existing_zh = existing['name_zh'] if existing else None
-            locked, lock_warning, lock_conflicts = _t_person_approve_guard_locks(
-                conn, name_zh, name_vi, written_zh=existing_zh)
-    else:
-        try:
-            conn.execute(
-                "INSERT INTO name_vi_map (name_vi, name_vi_final, name_zh, dila_id, "
-                "    approved_by, approved_at, confidence, created_at) "
-                "VALUES (?,?,?,?,?,?,1.0,?)",
-                (name_vi, name_vi, name_zh, person_id, editor_email, now, now)
-            )
-            locked, lock_warning, lock_conflicts = _t_person_approve_guard_locks(
-                conn, name_zh, name_vi, written_zh=name_zh)
-        except sqlite3.IntegrityError:
-            conn.execute(
-                "INSERT INTO name_vi_map (name_vi, name_vi_final, name_zh, dila_id, "
-                "    approved_by, approved_at, confidence, created_at) "
-                "VALUES (?,?,NULL,?,?,?,1.0,?)",
-                (name_vi, name_vi, person_id, editor_email, now, now)
-            )
-            locked, lock_warning, lock_conflicts = _t_person_approve_guard_locks(
-                conn, name_zh, name_vi, written_zh=None)
-            if not locked and not lock_warning:
-                lock_warning = (
-                    "Đụng ràng buộc UNIQUE(name_vi, name_zh) với một dòng name_vi_map khác — "
-                    "đã ghi name_vi_final nhưng phải để name_zh rỗng, canonical_lock KHÔNG khoá được tên này."
-                )
-
+    set_person_name_vi(conn, person_id, name_vi, approved_by=editor_email,
+                       on_conflict='raise', name_zh=name_zh, now=now)
+    conn.execute("UPDATE people SET source_origin=? WHERE id=?", (new_origin, person_id))
+    locked, lock_warning, lock_conflicts = _t_person_approve_guard_locks(
+        conn, name_zh, name_vi, written_zh=name_zh)
     return {'locked': locked, 'lock_warning': lock_warning, 'lock_conflicts': lock_conflicts}
-
 
 @app.route('/daoanh/api/admin/person/<person_id>/name_vi', methods=['POST'])
 def api_admin_save_person_name_vi(person_id):
