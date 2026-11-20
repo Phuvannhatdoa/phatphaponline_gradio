@@ -6,6 +6,7 @@ import os
 import json
 import hashlib
 from datetime import datetime
+from person_name_writer import set_person_name_vi, NameViConflict
 import requests
 import urllib.parse
 import shutil
@@ -17020,44 +17021,25 @@ def admin_namevi_xcm_confirm():
     ttl_name_vi = (data.get('ttl_name_vi') or '').strip()
     if not dila_id or not ttl_name_vi:
         return jsonify({'success': False, 'error': 'Missing dila_id or ttl_name_vi'}), 400
-    conn = sqlite3.connect(SQLITE_DB)
+    conn = get_db_connection()
     try:
-        now = datetime.now().isoformat()
-        row = conn.execute(
-            "SELECT id FROM name_vi_map WHERE dila_id = ? ORDER BY confidence DESC, id ASC LIMIT 1",
-            (dila_id,)
-        ).fetchone()
-        print(f"[XCM-DEBUG] dila_id={dila_id!r} ttl={ttl_name_vi!r} db={SQLITE_DB} existing_row={row}", flush=True)
-        if row:
-            # Chỉ ghi name_vi_final — KHÔNG đụng cột name_vi/name_zh (tránh
-            # UNIQUE(name_vi, name_zh) conflict nêu trong comment gốc frontend).
-            cur_u = conn.execute("""
-                UPDATE name_vi_map SET
-                    name_vi_final = ?, approved_by = 'admin', approved_at = ?
-                WHERE id = ?
-            """, (ttl_name_vi, now, row[0]))
-            print(f"[XCM-DEBUG] UPDATE rowcount={cur_u.rowcount}", flush=True)
-        else:
-            # Chưa có row cho dila_id này trong name_vi_map — phải INSERT, và
-            # name_vi là NOT NULL nên buộc có giá trị; vẫn có thể đụng UNIQUE khi
-            # INSERT (khác hẳn case UPDATE ở trên) nên giữ fallback như /update.
-            p = conn.execute("SELECT name_zh FROM people WHERE id = ?", (dila_id,)).fetchone()
-            name_zh = p[0] if p else None
-            try:
-                conn.execute("""
-                    INSERT INTO name_vi_map (name_vi, name_vi_final, name_zh, dila_id, approved_by, approved_at, confidence, created_at)
-                    VALUES (?, ?, ?, ?, 'admin', ?, 1.0, ?)
-                """, (ttl_name_vi, ttl_name_vi, name_zh, dila_id, now, now))
-            except sqlite3.IntegrityError:
-                conn.execute("""
-                    INSERT INTO name_vi_map (name_vi, name_vi_final, name_zh, dila_id, approved_by, approved_at, confidence, created_at)
-                    VALUES (?, ?, NULL, ?, 'admin', ?, 1.0, ?)
-                """, (ttl_name_vi, ttl_name_vi, dila_id, now, now))
+        # Điểm ghi duy nhất (person_name_writer). Ưu tiên tên Admin đã sửa ở
+        # people.name_vi; chỉ dùng tên TTL gửi lên khi người đó chưa có tên.
+        cur = conn.execute("SELECT name_vi FROM people WHERE id = ?", (dila_id,)).fetchone()
+        current = (cur[0] or '').strip() if cur else ''
+        name_vi = current if current and current != '—' else ttl_name_vi
+        res = set_person_name_vi(conn, dila_id, name_vi, approved_by='admin',
+                                 on_conflict='final_only')
         conn.commit()
-        print(f"[XCM-DEBUG] COMMIT ok, total_changes={conn.total_changes}", flush=True)
-        return jsonify({'success': True, 'dila_id': dila_id, 'name_vi_final': ttl_name_vi})
+        return jsonify({'success': True, 'dila_id': dila_id, 'name_vi_final': res['name_vi_final']})
+    except LookupError as e:
+        conn.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 404
+    except ValueError as e:
+        conn.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 400
     except Exception as e:
-        print(f"[XCM-DEBUG] EXCEPTION {e!r}", flush=True)
+        conn.rollback()
         return jsonify({'success': False, 'error': str(e)}), 500
     finally:
         conn.close()
@@ -18010,44 +17992,17 @@ def api_admin_work_verify_pass(person_id):
             conn.close()
             return jsonify({'ok': False, 'error': f'Không có người {person_id} trong bảng people'}), 404
 
-        now = datetime.now().isoformat()
-        name_zh = person['name_zh'] or ''
-        existing = conn.execute(
-            "SELECT id FROM name_vi_map WHERE dila_id = ?", (person_id,)
-        ).fetchone()
         try:
-            if existing:
-                conn.execute("""
-                    UPDATE name_vi_map
-                    SET name_vi_final = ?, name_vi = ?,
-                        approved_by = 'work_verify_pass', approved_at = ?
-                    WHERE dila_id = ?
-                """, (name_vi, name_vi, now, person_id))
-            else:
-                conn.execute("""
-                    INSERT INTO name_vi_map
-                        (dila_id, name_vi, name_vi_final, name_zh,
-                         approved_by, approved_at, confidence, created_at)
-                    VALUES (?, ?, ?, ?, 'work_verify_pass', ?, 1.0, ?)
-                """, (person_id, name_vi, name_vi, name_zh, now, now))
-
-            conn.execute("UPDATE people SET name_vi = ? WHERE id = ?", (name_vi, person_id))
+            set_person_name_vi(conn, person_id, name_vi, approved_by='work_verify_pass')
             conn.commit()
-        except sqlite3.IntegrityError:
-            # T486 BUG: UNIQUE(name_vi_map.name_vi, name_vi_map.name_zh) đụng dòng
-            # đồng danh khác người (ví dụ A000061 vs A046651 cùng 'Đại Huệ'/'大惠').
-            # Rollback, KHÔNG ghi gì, trả 409 kèm ID đang giữ cặp tên đó để Admin xử lý trùng.
+        except NameViConflict as e:
+            # T486: UNIQUE(name_vi, name_zh) đụng người đồng danh khác — rollback, 409.
             conn.rollback()
-            conflict = conn.execute(
-                "SELECT dila_id FROM name_vi_map WHERE name_vi = ? AND name_zh = ? AND dila_id != ?",
-                (name_vi, name_zh, person_id)
-            ).fetchone()
             conn.close()
-            conflict_id = conflict['dila_id'] if conflict else 'một ID khác'
             return jsonify({
                 'ok': False,
                 'error': (f"Tên Việt '{name_vi}' với tên Hán '{name_zh}' đã gán cho ID "
-                          f"{conflict_id}; cần xử lý trùng trước khi Pass.")
+                          f"{e.conflict_id}; cần xử lý trùng trước khi Pass.")
             }), 409
 
         conn.close()
@@ -24253,17 +24208,15 @@ def api_admin_save_person_name_vi(person_id):
 
     conn = get_db_connection()
     try:
-        conn.execute("UPDATE people SET name_vi=? WHERE id=?", (name_vi, person_id))
-        # Sync person_hanviet_debug: legacy + match_status + validation_status + reason
-        conn.execute(
-            "UPDATE person_hanviet_debug "
-            "SET han_viet_legacy=?, "
-            "    legacy_match_status=CASE WHEN lower(han_viet_charwise)=lower(?) THEN 'ok' ELSE 'differs' END, "
-            "    han_viet_validation_status=CASE WHEN lower(han_viet_charwise)=lower(?) THEN 'valid' ELSE han_viet_validation_status END, "
-            "    han_viet_validation_reason=CASE WHEN lower(han_viet_charwise)=lower(?) THEN '' ELSE 'legacy name_vi khác charwise' END "
-            "WHERE person_id=?",
-            (name_vi, name_vi, name_vi, name_vi, person_id)
-        )
+        # Điểm ghi duy nhất (person_name_writer): people + name_vi_map + person_hanviet_debug.
+        try:
+            set_person_name_vi(conn, person_id, name_vi, approved_by='admin_person_edit')
+        except NameViConflict as e:
+            conn.rollback()
+            return jsonify({"ok": False, "error": f"Tên Việt '{name_vi}' đã gán cho ID {e.conflict_id}; cần xử lý trùng trước."}), 409
+        except LookupError as e:
+            conn.rollback()
+            return jsonify({"ok": False, "error": str(e)}), 404
         conn.commit()
         return jsonify({"ok": True})
     finally:
