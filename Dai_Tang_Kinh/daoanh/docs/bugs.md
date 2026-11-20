@@ -1185,3 +1185,49 @@ UI. Chi tiết đầy đủ: `docs/sessions/2026-11-19_BUG-055-phase2-canonical-
 **Đóng 2026-11-20 — ✅ DONE (Admin xác nhận):** cây Tào Động đúng thông tin; 天童如淨 (A013813) = đời 13 qua chain active `BUG055-CHAIN-caodong-nhu-tinh-v1`. Kiểm chứng UI thật: panel "Truyền Thừa Tào Động · Đời thứ 13", network `number 13` (provenance `CHAIN:…`), không lỗi console. Commit `c7029458`, tích hợp `wt/bugs`. Còn lại ngoài BUG-055: kiểm chứng UI của BUG-053/BUG-054 chưa làm.
 
 ---
+
+## Bug verify: BUG-056: Panel "Pháp hệ" (chuỗi tổ sư Huệ Năng → tâm) gộp nhiều đời chung 1 dòng, không có số đời trước tên
+
+**Route/URL:** `http://127.0.0.1:8081/daoanh/places.html?mode=lineage&focus=A020304&lm=tree` → panel trái "Pháp hệ · 黃龍 (Hoàng Long)" → khối chuỗi chip Huệ Năng→...→Hoàng Long (`#lineage-quicklist`, hàm `_renderLineageAncestorChain` trong `places.html`)
+**Worktree:** `wt/bugs` (chưa tích hợp vào cây chính)
+**Thời gian phát hiện:** 2026-11-20 (Admin báo, kèm ảnh: "Đức Sơn Tuyên Giám" và "Toàn Khoát" chung 1 dòng)
+**Expected:** Mỗi đời truyền thừa = 1 dòng riêng; trước tên có số đời, ví dụ "Đời thứ 43 - Hoàng Long", "Đời thứ 35 - Thạch Đầu Hy Thiên".
+**Actual (trước fix, xác nhận bằng browser thật, không JS inject):** mở đúng URL, đọc DOM `#lineage-quicklist` — "Đức Sơn Tuyên Giám" và "Toàn Khoát" (2 đời khác nhau) nằm cùng 1 hàng ngang; "Huyền Tuyền" và "Hối Cơ" cũng vậy. Không có số đời trước tên nào.
+
+### Root cause (xác nhận bằng code + DOM thật)
+
+1. **Layout gộp dòng:** `places.html` dòng 636, container `#lineage-quicklist` có style `display:flex;flex-wrap:wrap;gap:4px`. Mỗi đời được `_renderLineageAncestorChain()` (dòng ~6611-6661) dựng thành 1 `<div>` "row" (không có `width:100%`/`flex-basis`) rồi `appendChild` trực tiếp vào container flex-wrap — các row ngắn (tên 2-3 chữ, ví dụ "Toàn Khoát") bị flex đóng gói chung 1 hàng ngang thay vì xuống dòng, vì `flex-wrap:wrap` chỉ xuống dòng khi KHÔNG CÒN CHỖ NGANG, không ép mỗi item 1 dòng. Xác nhận qua `outerHTML` thật của `#lineage-quicklist` (JS đọc DOM, không phải đoán): style từng row là `display:flex;align-items:center;gap:5px;margin-bottom:2px` — không có gì buộc xuống dòng.
+2. **Thiếu số đời:** `_renderLineageAncestorChain()` chỉ gọi `_qlNodeLabel(n)` lấy tên hiển thị, không gắn số đời nào. Số đời từng người trong chuỗi **đã có sẵn** trong response `/daoanh/api/admin/ttl_v2/generation/calculate/<id>` (API mà `admin/places-generation-v2.js::renderInto()` đã gọi cho khối "Truyền Thừa X · Đời thứ N" phía trên) — cụ thể trường `report.results[i].provenance.witnesses[String(number)].person_ids`: mảng id theo đúng thứ tự anchor→...→center, mỗi bước +1 đời (xác nhận bằng `src_python/generation_engine_v2.py::compute()` dòng 558-568: witness `person_ids` dựng bằng cách đi ngược con trỏ `previous`, mỗi bước `n+1`) — nhưng `places.html` chưa từng đọc trường này.
+
+### Fix
+
+- `admin/places-generation-v2.js`:
+  - Tách logic lọc/sắp xếp results (BUG-053) ra hàm dùng chung `_visibleSortedResults(results)` — để `renderInto()` và hàm mới bên dưới luôn chọn **đúng cùng 1 hệ** (không lệch số đời hiển thị giữa 2 panel).
+  - Thêm `window._ptdaGetGenerationNumbers(id)` (async): tự fetch `/generation/calculate/<id>` (độc lập với `load()`/`renderInto()` — không chia sẻ biến `current`/`serial`, tránh tái diễn race BUG-033), lấy `visible[0]` (hệ tổng quát, cùng hệ hiển thị ở khối "Truyền Thừa · Đời thứ N"), đọc `provenance.witnesses[number].person_ids`, suy số đời từng `person_id` theo vị trí (`number - (len-1-idx)`) — đây là số đời **do generation_engine_v2 tính**, không phải suy đoán tự do trong UI. Trả `null` nếu không tính được (API lỗi, hệ chưa chốt số) — nơi gọi phải tự xử lý "không có số", không đoán.
+- `places.html::_renderLineageAncestorChain()`:
+  - Ép `ql.style.flexDirection='column'; flexWrap='nowrap'; gap='0'` ngay khi render (chỉ áp dụng cho renderer này) — mỗi đời xuống dòng riêng, không ảnh hưởng `_renderLineageQuicklistFlat()` (layout chip ngang có chủ đích, được reset lại `row/wrap/gap:4px` ở đầu hàm đó).
+  - Sau khi dựng xong các dòng tên/mũi tên (không chặn render), gọi `window._ptdaGetGenerationNumbers(centerId)` (async, có token `_qlGenSerial` chống stale update khi đổi tâm liên tục) để gắn `"Đời thứ N - "` trước tên — chỉ gắn khi `info.map[pid]` tồn tại; người không nằm trong witness chain (ví dụ nhánh rẽ nhiều đường, bị `compute()` loại khỏi witness vì `conflicting_paths`) giữ nguyên tên không có số, không bịa.
+  - `_renderLineageQuicklistFlat()` (fallback khi API không có path): KHÔNG gắn số đời (không phải chuỗi có thứ tự xác nhận — tránh suy số đời không bằng chứng), chỉ khôi phục lại layout chip ngang gốc.
+
+**Changed files:**
+- `daoanh/admin/places-generation-v2.js` — thêm `_visibleSortedResults()`, `window._ptdaGetGenerationNumbers()`; `renderInto()` dùng lại `_visibleSortedResults()`.
+- `daoanh/places.html` — `_renderLineageAncestorChain()` (~dòng 6611-6694): ép layout cột + gắn số đời async; `_renderLineageQuicklistFlat()` (~dòng 6695-6714): reset layout chip ngang.
+- Backup trước sửa: `daoanh/docs/sessions/2026-11-20/places.html.before_bug056`, `daoanh/docs/sessions/2026-11-20/places-generation-v2.js.before_bug056`.
+
+**Test evidence:**
+- `node --check admin/places-generation-v2.js` → OK.
+- Kiểm cú pháp mọi `<script>` trong `places.html` (`new Function` trên nội dung từng block, 8/8) → 0 lỗi.
+- **BEFORE (browser thật, port 8081 → app.py cây chính tại 5010):** DOM `#lineage-quicklist` đọc qua `outerHTML` xác nhận "Đức Sơn Tuyên Giám" và "Toàn Khoát" chung 1 `<div>` dòng cha flex-wrap (ảnh + outerHTML lưu trong transcript phiên làm việc).
+- **AFTER (browser thật, server dựng riêng từ worktree — `local_gateway.py` chạy tại chỗ với `GATEWAY_PORT=8098`, `APP_PORT=5010` trỏ về đúng backend admin đã dùng cho BEFORE, không khởi động/dừng port 5000/5001/8080):**
+  - `http://127.0.0.1:8098/daoanh/places.html?mode=lineage&focus=A020304&lm=tree` → `#lineage-quicklist` 11 nút, mỗi nút 1 dòng, textContent: "Đời thứ 33 - Huệ Năng", "Đời thứ 34 - Thanh Nguyên Hành Tư", "Đời thứ 35 - Thạch Đầu Hy Thiên", "Đời thứ 36 - Thích Đạo Ngộ", "Đời thứ 37 - Long Đàm Sùng Tín", "Đời thứ 38 - Đức Sơn Tuyên Giám", "Đời thứ 39 - Toàn Khoát", "Đời thứ 40 - Huyền Tuyền", "Đời thứ 41 - Hối Cơ", "Đời thứ 42 - Kế Đạt", "Đời thứ 43 - Hoàng Long" — khớp đúng 2 ví dụ Admin nêu ("Đời thứ 43 - Hoàng Long", "Đời thứ 35 - Thạch Đầu Hy Thiên"); Đức Sơn Tuyên Giám/Toàn Khoát đã tách dòng.
+  - Click nút "Kế Đạt" để recenter → `centerLineageOn()` chạy lại, chuỗi mới (10 nút, kết thúc ở "Đời thứ 42 - Kế Đạt") đúng, không lỗi console — xác nhận token `_qlGenSerial` không bị race.
+  - `read_console_messages(onlyErrors)` → không có lỗi.
+- **Hồi quy A013813** (`http://127.0.0.1:8098/daoanh/places.html?mode=lineage&focus=A013813&lm=tree`):
+  - Khối trên: "Truyền Thừa Thiền Tông · Đời thứ 50", "Truyền Thừa Tào Động · Đời thứ 13" — đúng như trước BUG-055 đóng, không đổi.
+  - Chuỗi quicklist: 19 dòng, mỗi dòng riêng, từ "Đời thứ 33 - Huệ Năng" đến "Đời thứ 50 - Thiên Đồng Như Tịnh"; 1 dòng "Phù Sơn Pháp Viễn" không có số (người này không có trong `witnesses` của hệ Thiền Tông ở nhánh đó — không suy số đời khi thiếu bằng chứng, đúng thiết kế, không phải lỗi mới).
+  - `read_console_messages(onlyErrors)` → không có lỗi.
+- **Giới hạn:** verify AFTER chạy qua server riêng dựng từ worktree (proxy API đọc về đúng app.py port 5010 mà Admin đang dùng, không sửa/khởi động lại app.py) — chưa chạy qua chính port 8081 vì đó là server chỉ-đọc của Admin, không ghi đè được. Cần re-verify qua `places.html` thật ngay sau khi tích hợp vào cây chính.
+
+**Trạng thái:** 🔍 ĐÃ SỬA (code, trong worktree `wt/bugs`) — **CHƯA `git add/commit`, CHƯA tích hợp, CHƯA Admin xác nhận DONE.**
+
+---
