@@ -16990,6 +16990,75 @@ def admin_namevi_xcm_stats():
         return jsonify({'ok': False, 'error': str(e)}), 500
 
 
+@app.route('/api/admin/namevi-map/xcm-confirm', methods=['POST'])
+@app.route('/daoanh/api/admin/namevi-map/xcm-confirm', methods=['POST'])
+def admin_namevi_xcm_confirm():
+    """BUG-054 (2026-11-17): tab Xác Minh — nút '✓ Cùng người' (xcmPassFlag() trong
+    admin/namevimap.html) gọi endpoint này nhưng route này CHƯA TỪNG được viết ở
+    backend ⇒ Flask trả 404 HTML ⇒ frontend `r.json()` ném
+    "Unexpected token '<' ... is not valid JSON" (xác nhận bằng curl thật, xem
+    docs/BUG-053-054_T50_XCM_CONFIRM_REPORT.md).
+
+    Khác /api/admin/namevi-map/update (ghi name_vi_map.name_vi + name_vi_final +
+    sync people.name_vi): endpoint này CHỈ ghi name_vi_map.name_vi_final +
+    approved_by/approved_at — ĐÚNG như comment gốc của xcmPassFlag() ("không thay
+    name_vi, tránh UNIQUE conflict"). Lý do: UNIQUE constraint của name_vi_map là
+    UNIQUE(name_vi, name_zh); cột name_vi_final KHÔNG nằm trong constraint đó, nên
+    chỉ ghi name_vi_final là an toàn tuyệt đối, không cần try/except IntegrityError.
+    Không sync people.name_vi — tên TTL (ttl_name_vi) là nguồn biên tập TTL, không
+    phải DILA; ghi thẳng vào people.name_vi sẽ đổi tên chuẩn hệ thống chỉ vì admin
+    xác nhận 2 bên là cùng 1 người, trong khi /update (đổi tên thật) đã có luồng
+    riêng. Tiêu chí "đã Pass" ở xcm-stats (dòng ~16964) và flag-list mode=xcm
+    (dòng ~17360) đều chỉ đọc approved_by + name_vi_final — ghi 2 cột này là đủ để
+    row biến mất khỏi danh sách "chưa dịch" và được tính vào thống kê Pass.
+    """
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'success': False, 'error': 'Unauthorized'}), 403
+    data = request.get_json(silent=True) or {}
+    dila_id = (data.get('dila_id') or '').strip()
+    ttl_name_vi = (data.get('ttl_name_vi') or '').strip()
+    if not dila_id or not ttl_name_vi:
+        return jsonify({'success': False, 'error': 'Missing dila_id or ttl_name_vi'}), 400
+    conn = sqlite3.connect(SQLITE_DB)
+    try:
+        now = datetime.now().isoformat()
+        row = conn.execute(
+            "SELECT id FROM name_vi_map WHERE dila_id = ? ORDER BY confidence DESC, id ASC LIMIT 1",
+            (dila_id,)
+        ).fetchone()
+        if row:
+            # Chỉ ghi name_vi_final — KHÔNG đụng cột name_vi/name_zh (tránh
+            # UNIQUE(name_vi, name_zh) conflict nêu trong comment gốc frontend).
+            conn.execute("""
+                UPDATE name_vi_map SET
+                    name_vi_final = ?, approved_by = 'admin', approved_at = ?
+                WHERE id = ?
+            """, (ttl_name_vi, now, row[0]))
+        else:
+            # Chưa có row cho dila_id này trong name_vi_map — phải INSERT, và
+            # name_vi là NOT NULL nên buộc có giá trị; vẫn có thể đụng UNIQUE khi
+            # INSERT (khác hẳn case UPDATE ở trên) nên giữ fallback như /update.
+            p = conn.execute("SELECT name_zh FROM people WHERE id = ?", (dila_id,)).fetchone()
+            name_zh = p[0] if p else None
+            try:
+                conn.execute("""
+                    INSERT INTO name_vi_map (name_vi, name_vi_final, name_zh, dila_id, approved_by, approved_at, confidence, created_at)
+                    VALUES (?, ?, ?, ?, 'admin', ?, 1.0, ?)
+                """, (ttl_name_vi, ttl_name_vi, name_zh, dila_id, now, now))
+            except sqlite3.IntegrityError:
+                conn.execute("""
+                    INSERT INTO name_vi_map (name_vi, name_vi_final, name_zh, dila_id, approved_by, approved_at, confidence, created_at)
+                    VALUES (?, ?, NULL, ?, 'admin', ?, 1.0, ?)
+                """, (ttl_name_vi, ttl_name_vi, dila_id, now, now))
+        conn.commit()
+        return jsonify({'success': True, 'dila_id': dila_id, 'name_vi_final': ttl_name_vi})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
 @app.route('/daoanh/api/admin/namevi-map/delete', methods=['POST'])
 @app.route('/api/admin/namevi-map/delete', methods=['POST'])
 def admin_namevi_map_delete():
