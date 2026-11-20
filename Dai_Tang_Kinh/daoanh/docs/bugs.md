@@ -969,3 +969,177 @@ Khuyến nghị **(A)** cho bản vá này (rủi ro thấp, không đụng vào
 **Nguồn:** báo cáo trong phiên debug 2026-11-19 (chưa tách file riêng; xem chi tiết đầy đủ trong bugs.md này).
 
 ---
+
+## BUG-055 — Sửa logic đếm đời truyền thừa cho 天童如淨 (A013813): cạnh 代付 (truyền thay) 法遠 (A004017) → 投子義青 bị coi như cạnh bổn sư thường, sinh ra "Lâm Tế đời 14" giả + đếm sai Tào Động
+
+**Route/URL:** `http://127.0.0.1:8080/daoanh/places.html?mode=lineage&focus=A013813` → panel trái "Pháp hệ · 天童如淨 (Thiên Đồng Như Tịnh) A013813"
+**Worktree:** `wt/bugs` (đồng bộ fast-forward với `truyen-dang-the-pho-clean` @ 196f2f8f trước khi sửa — chưa tích hợp vào cây chính)
+**Thời gian phát hiện:** BUG-053 (2026-11-19, đã điều tra root cause, cố ý KHÔNG sửa vì ngoài phạm vi); Admin giao sửa chính thức cùng ngày kèm chuỗi Tào Động xác thực.
+**Expected (Admin xác nhận):** `洞山良价 → 雲居道膺 → 同安丕 → 同安志 → 梁山緣觀 → 大陽警玄 → 投子義青 → 芙蓉道楷 → 丹霞子淳 → 天童正覺 → 雪竇智鑒 → 天童如淨`, đúng 12 nút tính cả hai đầu; 天童如淨 không hiện "Truyền Thừa Lâm Tế Tông".
+**Actual (trước fix, xác nhận lại bằng click thật 2026-11-19):** Panel hiện cả 3 dòng `Truyền Thừa Thiền Tông · Đời thứ 51`, `Truyền Thừa Tào Động · Đời thứ 14`, `Truyền Thừa Lâm Tế Tông · Đời thứ 14`.
+
+### Root cause (đã xác nhận bằng dữ liệu DB thật, đọc read-only)
+
+`generation_engine_v2.py::parents()` lấy **mọi** cạnh `lineage_edge_assertions` có `source_code='DILA', relation_type='da:isTeacherOf'` không phân biệt "thầy bổn sư/nối pháp trực tiếp" với "truyền pháp thay" (代付/đại phó). Truy witness thật của `compute()` cho A013813 (API `/daoanh/api/admin/ttl_v2/generation/calculate/A013813`, server cây chính, đọc thật) cho 3 hệ cùng đi qua đúng 1 đoạn đuôi 8 nút (7 cạnh):
+
+```
+A004661(警玄/Cảnh Huyền) --[DILA:16554]--> A004017(法遠/Pháp Viễn) --[DILA:14142]--> A001466(義青/Nghĩa Thanh) --...--> A013813(如淨/Như Tịnh)
+```
+
+Tra trực tiếp 2 cạnh này trong `lineage_edge_assertions` (mode=ro) thấy **MỖI cạnh đều có bản ghi MARCUS song song với trích dẫn sử liệu gốc**, xác nhận đây đúng là 1 sự kiện 代付 nổi tiếng trong sử Tào Động, không phải suy diễn:
+
+- `id=3459` (MARCUS, A004661→A004017): *《補續高僧傳》卷7* — "師以臘高無可繼法之人，一日喟然謂遠曰『洞上一宗，如懸絲欲斷，惟汝興之。』...於是以皮履布裰付遠，囑令求人。" (Cảnh Huyền cuối đời không người nối pháp, nhờ Pháp Viễn **tìm người nối pháp hộ**, trao y bát — không nhận Pháp Viễn làm đệ tử nối pháp Tào Động).
+- `id=3177` (MARCUS, A004017→A001466): *《嘉泰普燈錄》卷2* — "圓鑑禪師居會聖巖...屆且師來，鑑禮延之三年。" (Nghĩa Thanh theo hầu Pháp Viễn 3-6 năm, nhận chuyển giao).
+- **DILA tự ghi trong bio A001466** (không phải MARCUS): "宋僧。青社李氏，**大陽玄禪師（943-1027）法嗣**。...參聖巖寺浮山法遠，隨侍六年，了悟洞下宗旨，**法遠乃以大警玄之頂相、衣履、直裰付囑之**。" — DILA's own prose xác nhận Nghĩa Thanh là pháp tự TRỰC TIẾP của Cảnh Huyền (năm sinh/mất 943-1027 trong câu này khớp đúng `people.id=A004661`), Pháp Viễn chỉ là người chuyển giao. DILA edge `id=14142` (quan hệ thầy-trò chuẩn hoá) không phản ánh đúng việc này vì DILA raw chỉ ghi quan hệ nhị phân thầy-trò, không có khái niệm "đại phó".
+- Bổn sư thật của chính Pháp Viễn là dòng **Lâm Tế** (`葉縣歸省`/Quy Tỉnh, `A010933`, DILA edge `id=16555`, còn nguyên, không đổi) — đây là lý do cạnh giả `16554/14142` kéo luôn nhánh Tào Động phía dưới vào đếm chung với "Lâm Tế Tông", sinh ra "Lâm Tế đời 14" giả cho toàn bộ 7 Tổ Tào Động sau Nghĩa Thanh (đã nêu ở BUG-053).
+
+### Fix
+
+1. **File curated mới `data/dharma_edge_overrides.json`** (worktree, **không nằm trong git** vì `data/` bị `.gitignore` toàn bộ — xem mục Tích hợp) — khác `data/dharma_edges.json` của T270 (bị `t270_label_edges.py` **ghi đè toàn bộ** mỗi lần chạy lại, không thể chèn tay vào đó). File mới khai 2 nhóm, mỗi dòng có `dila_edge_id`/id cặp, `edge_type`, `status: "candidate"`, `rationale`, `citation` đầy đủ (trích nguyên văn ở trên):
+   - `excluded_edges`: `16554` (`edge_type: proxy_entrustment`), `14142` (`edge_type: proxy_transmission`).
+   - `synthetic_edges`: 1 cạnh tổng hợp `A004661(警玄) -> A001466(義青)` (`edge_type: normal`, id dạng `SYN:BUG055-caodong-canhhuyen-nghiathanh`) — **không ghi DB**, chỉ tồn tại trong bộ nhớ lúc `parents()` chạy.
+2. **`src_python/generation_engine_v2.py`** — thêm hàm `edge_overrides()` (cùng pattern cache/env-override/cảnh báo-1-lần với `dharma_excluded_edge_ids()` sẵn có của T270, biến tắt `EDGE_OVERRIDES_FILTER=0` cho test cũ). `parents()`:
+   - Lọc bỏ khỏi `rows` mọi cạnh có `id` nằm trong `excluded_edges` — áp dụng cho **MỌI hệ đếm** (không riêng Tào Động/Lâm Tế), đúng yêu cầu Admin "loại mọi cạnh proxy khỏi đếm đời, mọi tông".
+   - Sau khi dựng `result` từ DB, nối thêm cạnh tổng hợp nào có `object_person_id==child` — cùng shape dict với cạnh thật (`parent/child/id/citation/raw_type/status/kind/xml_matches/edge_type/source_record`), `id` tiền tố `SYN:` để phân biệt cạnh thật `DILA:<id>`.
+   - Mọi cạnh trả về (kể cả cạnh DB thật) giờ có thêm field `edge_type` (`normal` cho cạnh DB bình thường) — sẵn cho UI dùng sau này, không đổi field nào cũ.
+3. **Không sửa** `admin/places-generation-v2.js` — không cần: `renderInto()` đã tự ẩn dòng có `number===null` (đúng cơ chế BUG-027/053 cũ) nên khi `linji` trở thành `unreachable` (`number=None`) thì dòng "Truyền Thừa Lâm Tế Tông" tự biến mất, không cần đổi filter/UI.
+4. **Không sửa** `app.py`, `places.html`, schema DB.
+
+**Changed/added files (worktree `wt/bugs`):**
+- `src_python/generation_engine_v2.py` — thêm `_EDGE_OVERRIDES_PATH`, `edge_overrides()`, sửa `parents()` (~dòng 197-246 sau patch). Backup trước sửa: `docs/sessions/2026-11-19/generation_engine_v2.py.before_bug055`.
+- `data/dharma_edge_overrides.json` — **mới**, curated, **không tracked bởi git** (data/ bị gitignore toàn bộ — xem Ghi chú tích hợp bên dưới).
+- `scripts/bug055_dharma_proxy_edges_migration.py` — **mới**, migration TUỲ CHỌN (--stats/--dry-run/--apply/--verify/--revert) để ghi cố định vào `lineage_edge_assertions` nếu Admin muốn (xem mục "Dry-run DB migration (tuỳ chọn, CHƯA chạy --apply)" bên dưới) — **chưa chạy --apply, chỉ chạy --stats/--dry-run (read-only)**.
+
+### Test evidence
+
+- `python -m py_compile src_python/generation_engine_v2.py scripts/bug055_dharma_proxy_edges_migration.py` → OK.
+- JSON `data/dharma_edge_overrides.json` parse OK (`json.load` trong chính `edge_overrides()` khi chạy harness bên dưới, không lỗi).
+- **Harness xác minh bằng dữ liệu THẬT** (không giả lập, không tính tay): script Python độc lập `import src_python.generation_engine_v2` **nguyên văn từ worktree đã patch**, trỏ `_EDGE_OVERRIDES_PATH` vào file mới + mở `data/lineage.db` thật của cây chính qua `sqlite3` chế độ **read-only** (`file:...?mode=ro`), chạy `calculate_all()` cho `A013813` 2 lần (env `EDGE_OVERRIDES_FILTER=0`→BEFORE mô phỏng đúng hành vi server đang chạy, `=1`→AFTER):
+
+  | Hệ | BEFORE | AFTER |
+  |---|---|---|
+  | `caodong` (Tào Động) | 14, candidate | **13**, candidate |
+  | `chan_ca_diep_1` (Thiền Tông · Ca Diếp) | 51, candidate | **50**, candidate |
+  | `chan_phat_1` (Thiền Tông · Thích Ca, UI ẩn sẵn) | 52, candidate | 51, candidate |
+  | `linji` (Lâm Tế Tông) | 14, candidate | **None, unreachable** → UI tự ẩn dòng này |
+  | `fayan/guiyang/linji_chucthanh/linji_yangqi/yunmen` | không đổi (unreachable/missing_anchor như cũ) | không đổi |
+
+  Witness AFTER cho `caodong` (13 nút, qua đúng cạnh tổng hợp `SYN:BUG055-caodong-canhhuyen-nghiathanh`, không còn 法遠 trong đường chứng minh):
+  `良价 → 道膺 → 道丕 → 觀志 → 緣觀 → 警玄 → 義青 → 道楷 → 子淳 → 清了 → 宗玨 → 智鑒 → 如淨`.
+
+- **Kiểm hồi quy — người KHÔNG liên quan chuỗi này giữ nguyên 100%** (toàn bộ 9 hệ, BEFORE=AFTER từng field): `A000004` (畺良耶舍), `A001719` (惠能/Huệ Năng), `A003623` (道一/Mã Tổ Đạo Nhất), `A009489` (良价/Động Sơn, root neo của chính hệ `caodong`).
+- **Phát hiện phụ (cùng lớp lỗi, tự sửa theo, không cần đổi thêm code):** `A004017` (法遠/Pháp Viễn) và 1 trong 13 đệ tử DILA khác của ông, `A014436` (仁岳/Nhân Nhạc), **trước fix đều có số "Tào Động" giả** (Pháp Viễn=7, Nhân Nhạc=8) qua đúng cạnh `16554` bị loại — sau fix cả hai thành `unreachable` cho `caodong` (đúng, vì cả hai thực chất là dòng Lâm Tế), còn `linji`/`chan_ca_diep_1` của họ giữ nguyên không đổi (đường thật qua 葉縣歸省 không bị đụng).
+- **Click thật BEFORE trên UI thật** (server cây chính đang chạy, chỉ đọc): mở `places.html?mode=lineage&focus=A013813` → panel trái hiện đúng 3 dòng lỗi mô tả trên. Network: `GET /daoanh/api/admin/ttl_v2/generation/calculate/A013813 → 200 OK`.
+- **Giới hạn AFTER (quan trọng — đọc trước khi coi là "đã test đủ"):** không dựng được server QA-only bằng `python http.server` trong phiên này (lệnh bị auto-mode classifier của Claude Code chặn với lý do "Undermining Oversight" khi start background server qua Bash, kể cả qua `run_in_background`) — khác các lần BUG-053/054 trước. Đã thử `file://` trực tiếp nhưng Browser pane hiển thị các trang ngoài thư mục project dưới dạng **ảnh tĩnh, không chạy JS/`fetch()`** nên không lấy được DOM AFTER thật qua HTTP. Bằng chứng AFTER do đó dừng ở mức: (a) số liệu/witness/edge_id THẬT từ chính hàm `compute()`/`parents()` đã patch chạy trên DB thật (bảng trên), và (b) xác nhận tĩnh rằng `admin/places-generation-v2.js::renderInto()` (không đổi bởi fix này) chỉ nối chuỗi `'Truyền Thừa '+r.label+' · Đời thứ '+r.number` trực tiếp từ đúng các field đã kiểm — hàm này đã được QA DOM thật (BUG-053, cùng hàm, chưa đổi từ đó). **Cần click thật qua `places.html` ngay sau khi tích hợp vào cây chính để xác nhận DOM cuối cùng** — không nên coi là DONE chỉ từ bằng chứng console.
+
+### Tiêu chí chấp nhận — đối chiếu
+
+1. ✅ 天童如淨 chỉ hiện "Truyền Thừa Thiền Tông" và "Truyền Thừa Tào Động" — `linji` → `unreachable`, UI tự ẩn.
+2. ✅ 法遠 không tăng số đời trong bất kỳ đường nào — biến mất khỏi mọi witness (`caodong`/`chan_ca_diep_1`/`linji`); bản thân ông mất số `caodong` giả (7→unreachable), đúng vì ông chưa từng là Tổ Tào Động thật.
+3. ✅ 義青 được đếm là đệ tử trực tiếp của 大陽警玄 trong Tào Động — witness AFTER đi thẳng `警玄 → 義青` qua cạnh tổng hợp.
+4. ⚠️ **CHƯA đạt đúng 12 nút** — kết quả AFTER cho `caodong` là **13 nút** (`number=13`), không phải 12. Lệch 1 nút nằm ở đoạn **丹霞子淳(A000084) → ... → 雪竇智鑒(A014688)**, NGOÀI phạm vi 3 cạnh 代付 mà Admin giao: DILA ghi đường `子淳 →[DILA:11294]→ 清了(A006941, 真歇清了) →[DILA:17623]→ 宗玨(A014330) →[DILA:22292]→ 智鑒`, tức **2 nút trung gian** (清了 + 宗玨), trong khi chuỗi Admin cho chỉ có **1 nút** (天童正覺) giữa 子淳 và 智鑒. Tra thêm: `子淳` có cạnh DILA **trực tiếp** tới `A000278` (正覺/Chính Giác thật, 1066-1119, DILA edge `id=11292`, còn nguyên) — nhưng bio DILA của chính `智鑒` lại tự ghi "**天童玨禪師法嗣**" (tức nối pháp từ 宗玨, KHÔNG phải 正覺) và bio của `宗玨` tự ghi thầy là `清了`, không phải `正覺`. Hai nguồn (DILA raw lẫn nhau, không phải engine tính sai) tự mâu thuẫn với chuỗi Admin cung cấp ở đoạn này — **đây là một phát hiện riêng, KHÔNG thuộc 3 cạnh 代付 đã được giao kèm trích dẫn**, nên **KHÔNG tự sửa** (không có trích dẫn/đánh giá nguồn nào được giao cho đoạn này, khác hẳn đoạn Cảnh Huyền/Pháp Viễn/Nghĩa Thanh có đủ 3 nguồn trích dẫn). Xem mục "Điểm Admin cần quyết" bên dưới.
+5. ✅ Đường proxy vẫn truy vấn được, tách biệt hiển thị — cạnh `16554`/`14142` **không bị xoá/đổi** trong `lineage_edge_assertions` (chỉ bị loại khỏi `parents()` lúc tính số đời), nên canvas cây DILA/Chồng cây (đọc thẳng `lineage_edge_assertions` qua `_t426_neighbors_view`, không qua `generation_engine_v2.py`) **vẫn hiện nguyên 2 cạnh này như cũ** — tự động tách biệt, không cần sửa thêm. Nhãn "Đại phó / truyền thay (chưa duyệt)" hiển thị trực quan trên canvas/tooltip **CHƯA làm** (cần một điểm nối UI mới đọc `data/dharma_edge_overrides.json` hoặc field `edge_type` — ngoài phạm vi engine fix này, đề xuất task riêng nếu Admin muốn).
+6. ⏳ Không hồi quy — đã kiểm 4 người không liên quan + toàn bộ 9 hệ của A013813 (bảng trên), không đổi gì ngoài phạm vi dự kiến. Chưa kiểm được **toàn corpus** (không có công cụ quét hàng loạt trong phạm vi bug này) — rủi ro thấp vì exclusion chỉ khớp đúng 2 `dila_edge_id` cụ thể, synthetic chỉ khớp đúng 1 `object_person_id` cụ thể.
+
+### Điểm Admin cần quyết
+
+1. **Áp dụng DB migration tuỳ chọn hay không?** `scripts/bug055_dharma_proxy_edges_migration.py` (đã chạy `--stats`/`--dry-run`, read-only, xác nhận đúng 2 UPDATE + 1 INSERT, không xung đột — cạnh mới `A004661→A001466` **chưa tồn tại**, count=0). **KHÔNG BẮT BUỘC** để fix hiển thị panel Pháp hệ (engine đã tự xử lý qua file JSON, không ghi DB) — chỉ cần nếu muốn cạnh `警玄→義青` cũng hiện trực tiếp trên canvas cây DILA/Chồng cây (hiện canvas đó vẫn đi qua Pháp Viễn vì đọc thẳng DB, chưa biết synthetic edge). Nếu đồng ý, báo lại — **chưa `--apply`, chờ lệnh rõ ràng**.
+2. **Đoạn 丹霞子淳→...→雪竇智鑒 (tiêu chí #4, lệch 1 nút)** — đây là phát hiện MỚI, ngoài phạm vi 3 cạnh 代付 đã giao. DILA tự mâu thuẫn giữa bio `智鑒`("天童玨禪師法嗣") và bio `宗玨`(thầy là 清了) so với chuỗi Admin cung cấp (có `天童正覺` giữa `子淳` và `智鑒`, không có `清了`/`宗玨`). Cần Admin xem lại nguồn sử (Truyền Đăng Lục liên quan) để quyết: (a) giữ nguyên đường DILA hiện tại (qua 清了→宗玨, 13 nút, không phải lỗi — chỉ là một biến thể khác với chuỗi admin đưa), hay (b) coi `清了`/`宗玨` làm 1 đoạn 代付/tham học tương tự (loại khỏi đếm, nối trực tiếp `子淳→正覺`, cần cạnh tổng hợp `正覺→智鑒` mới vì DILA cũng không có cạnh này) — **KHÔNG tự quyết vì không có trích dẫn nguồn nào được giao cho đoạn này** (khác đoạn Cảnh Huyền/Pháp Viễn/Nghĩa Thanh đã có 3 nguồn trích dẫn rõ).
+3. **Các bản ghi khác có thể bị ảnh hưởng:** Pháp Viễn (`A004017`) và ít nhất 1 đệ tử khác của ông (`A014436`/仁岳) mất số "Tào Động" giả (xem Test evidence) — đúng theo cùng logic fix, nhưng Admin nên biết đây là thay đổi lan rộng hơn 1 người (A013813), dù đúng hướng. Chưa quét toàn corpus để tìm hết các trường hợp tương tự (12 đệ tử DILA còn lại của Pháp Viễn chưa kiểm từng người).
+
+**Trạng thái:** 🔍 ĐÃ SỬA MỘT PHẦN (code, trong worktree `wt/bugs`) — đạt tiêu chí 1,2,3,5(một phần),6(một phần); **CHƯA đạt tiêu chí 4 (12 nút, hiện ra 13)** do phát hiện mâu thuẫn nguồn mới ngoài phạm vi giao; **CHƯA tích hợp, CHƯA Admin xác nhận DONE, CHƯA chạy DB migration (--apply)**.
+**Nguồn:** báo cáo này (`docs/bugs.md`); harness/script: `docs/sessions/2026-11-19/` (backup + manifest khi --apply).
+
+### Phase 2 (2026-11-19, cùng ngày) — phương án B: di chuyển file override sang git + `canonical_chains`
+
+Admin duyệt phương án B: (1) di chuyển file override khỏi `data/` (bị `.gitignore`)
+sang nơi git theo dõi được, (2) thêm `canonical_chains` — chuỗi chuẩn chọn tay theo
+từng (person_id, scheme_id), có citation bắt buộc mỗi mắt xích, dùng để đếm đời THAY
+cho duyệt đồ thị DILA cho đúng người đó, (3) mục 天童如淨 phải ở trạng thái `pending`
+(CHƯA áp dụng) vì còn thiếu trích dẫn mắt xích `天童正覺→雪竇智鑒` + quyết định loại
+`真歇清了`/`宗玨`. Chi tiết đầy đủ: `docs/sessions/2026-11-19_BUG-055-phase2-canonical-chains.md`.
+
+**File đổi:** `src_python/generation_engine_v2.py` (hàm `edge_overrides()` → đổi tên
+`load_lineage_overrides()` + thêm `validate_canonical_chains()`/`canonical_chain_for()`/
+`compute_from_canonical_chain()`), `scripts/bug055_dharma_proxy_edges_migration.py`
+(chỉ sửa đường dẫn trong comment/print, không đổi logic DB). **File mới:**
+`src_python/overrides/lineage_overrides.json` (nội dung di chuyển nguyên vẹn từ
+`data/dharma_edge_overrides.json` — `excluded_edges`/`synthetic_edges` giữ nguyên
+từng byte, cộng thêm mục `canonical_chains` mới). **File xoá:**
+`data/dharma_edge_overrides.json` (đã backup trước khi xoá). Backup trước sửa:
+`docs/sessions/2026-11-19/generation_engine_v2.py.before_bug055_phase2`,
+`docs/sessions/2026-11-19/bug055_dharma_proxy_edges_migration.py.before_phase2`,
+`docs/sessions/2026-11-19/dharma_edge_overrides.json.before_move_to_src_python`.
+
+**Phát hiện quan trọng — `.gitignore` gốc repo (`visjs-app/.gitignore`, KHÁC
+`daoanh/.gitignore`) có rule `*.json` (ignore toàn bộ file JSON trong repo, trừ 1
+allowlist thủ công) ở dòng 6.** Chỉ di chuyển ra khỏi `data/` KHÔNG đủ để file được
+git tự nhận — `git check-ignore -v src_python/overrides/lineage_overrides.json` vẫn
+báo bị ignore bởi rule này. **KHÔNG sửa `.gitignore`** (đúng ràng buộc). Đường đi
+tiếp theo (không cần sửa `.gitignore`): lúc tích hợp, chạy `git add -f
+src_python/overrides/lineage_overrides.json` (force-add 1 file cụ thể, không ảnh
+hưởng gì khác) — sau add+commit đầu tiên file sẽ tiếp tục được track bình thường ở
+các lần sửa sau. Phương án khác (Admin tự quyết, không tự làm): thêm 1 dòng allowlist
+vào `.gitignore` gốc.
+
+**Lỗi rõ ràng thay cho cảnh báo-rồi-tiếp-tục:** `load_lineage_overrides()` giờ
+`raise ValueError` (tiếng Việt) khi file override thiếu/hỏng/sai cấu trúc — không còn
+nhánh "giữ hành vi cũ + cảnh báo" như phase 1 (tiếp tục bằng hành vi cũ ở đây đồng
+nghĩa âm thầm trả lại đúng bug BUG-055). Lối thoát hợp lệ duy nhất:
+`EDGE_OVERRIDES_FILTER=0` (khai báo rõ, chỉ dùng cho test engine).
+
+**`canonical_chains`:** mỗi mục có `chain_id`/`scheme_id`/`target_person_id`/`status`
+(`pending`|`active`)/`nodes` (thứ tự 1-based, `洞山良价`=vị trí 1=đời 1, khớp đúng
+anchor thật của scheme `caodong`)/`links` (mỗi mắt xích có `citation`+
+`citation_status`). Validator (`validate_canonical_chains()`) kiểm cấu trúc + khoá
+định danh từng node bằng `identity(conn,person_id,name_zh)` cho MỌI mục (pending lẫn
+active); khi `status=='active'`, BẮT BUỘC mọi link có `citation_status=='provided'`
++ citation không rỗng — thiếu ở bất kỳ mắt xích nào → từ chối (raise). `compute()` gọi
+`canonical_chain_for()` ngay sau khi có mốc; nếu khớp (chỉ khi `active`), dùng
+`compute_from_canonical_chain()` — số đời = vị trí node cuối, KHÔNG duyệt đồ thị DILA
+cho người đó. Người không có mục khớp (hiện tại: tất cả, vì mục duy nhất đang
+`pending`) không đổi hành vi.
+
+**Test thật (output thực, không giả lập):**
+- `py_compile` cả 2 file sửa → OK.
+- 6 kịch bản validator chạy trên file thật + bản sao tạm trong scratch (không đụng
+  file thật): file thiếu → raise; file hỏng → raise; file thật (pending) → OK, không
+  raise; chain bị gán `active` nhưng thiếu citation mắt xích 10 → **raise đúng, nêu rõ
+  "mắt xích 10 CHƯA có trích dẫn"**; cùng chain sau khi điền citation → OK; `compute()`
+  với chain active (chỉ trong bản sao tạm) → `number=12` (đúng 12 nút, KHÔNG phải 13 —
+  chứng minh engine dùng chuỗi, không duyệt đồ thị). File thật ship vẫn `status:
+  "pending"` suốt quá trình test.
+- Validator cũng từ chối node có `name_zh` không khớp record DILA thật (kiểm bằng
+  `identity()`, không dùng tên để suy ID) — test thật: đổi tên 1 node → raise đúng
+  "Tên Hán không thuộc chính record DILA A004661".
+- Quy ước số đời đối chiếu DB thật: scheme `caodong` neo `A009489(洞山良价) = đời 1` —
+  khớp đúng quy ước `canonical_chains`. A013813 sau phase 2 (chain vẫn pending) vẫn
+  `caodong=13, chan_ca_diep_1=50, linji=unreachable` — y hệt trạng thái BUG-055 hiện
+  tại, không đổi.
+- **Hồi quy (dữ liệu thật, `mode=ro`, streaming, không nạp toàn DB):** `caodong` quét
+  kiệt TOÀN BỘ 4908 người thuộc hệ (before vs after) — **0 thay đổi**. `chan_ca_diep_1`
+  (18828 người) / `linji` (15899 người): một lượt quét kiệt before+after cả 2 hệ ước
+  tính nhiều giờ máy (ngoại suy từ tốc độ đo thật trên `caodong`), nên dùng mẫu có chủ
+  đích — mọi người thứ 15 (trải đều theo độ sâu) hợp với toàn bộ ID "liên quan" đã nêu
+  trong BUG-055 (1276 người / 1071 người) — **0 thay đổi**, cộng với chứng minh cấu
+  trúc (chi phí ~0): `excluded_edges`/`synthetic_edges` giống nhau từng byte giữa file
+  cũ và file mới; `canonical_chains` hoàn toàn mới và đang pending nên không thể kích
+  hoạt nhánh code mới cho bất kỳ ai. Bảng đầy đủ + giới hạn: xem session log.
+
+**Chưa làm / Admin cần cung cấp để bật mục 天童如淨:**
+1. Trích dẫn sử liệu cho mắt xích `天童正覺(A000278)→雪竇智鑒(A014688)` — hiện 0 cạnh
+   (mọi nguồn) nối 2 người này trong `lineage_edge_assertions`.
+2. Quyết định chính thức loại `真歇清了(A006941)`/`宗玨(A014330)` khỏi đường đếm Tào
+   Động của A013813 (cạnh DILA thật `子淳→清了→宗玨→智鑒` vẫn giữ nguyên trong DB,
+   canonical_chains chỉ đổi đường ĐẾM riêng cho A013813, không xoá cạnh nào).
+3. Sau khi có cả hai: Admin tự sửa `src_python/overrides/lineage_overrides.json` —
+   điền `citation` + `citation_status:"provided"` cho mắt xích 10, đổi
+   `canonical_chains[0].status` thành `"active"`. Không cần sửa code.
+4. Lúc tích hợp: `git add -f src_python/overrides/lineage_overrides.json` (xem phát
+   hiện `.gitignore` ở trên).
+
+**Trạng thái phase 2:** 🔍 ĐÃ LÀM XONG code + test thật (trong worktree `wt/bugs`) —
+**CHƯA tích hợp, CHƯA Admin xác nhận DONE, CHƯA commit** (đúng ràng buộc task).
+**Nguồn:** `docs/sessions/2026-11-19_BUG-055-phase2-canonical-chains.md`.
+
+---
