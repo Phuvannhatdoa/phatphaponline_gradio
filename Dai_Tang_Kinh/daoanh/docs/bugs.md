@@ -1162,4 +1162,24 @@ mới đổi `citation_status` thành `provided` + bật `status:"active"`. Chi 
 output validator/compute, lệnh đã chạy): `docs/sessions/2026-11-19_BUG-055-phase2-canonical-chains.md`
 mục 10.
 
+**Cập nhật 2026-11-20 (ghi trích dẫn + bật chain):** Admin cung cấp trích dẫn sử liệu cho
+3 mắt xích còn `citation_status:"missing"` (vị trí 9, 10, 11), đã xác minh bằng WebFetch
+trên `https://zh.wikisource.org/wiki/五燈會元/卷第十四` (ba tiêu đề đều có trên trang, đúng
+quyển 14): 《五燈會元》卷14 "青原下十三世丹霞淳禪師法嗣長蘆清了禪師" (丹霞子淳→真歇清了),
+"青原下十四世長蘆了禪師法嗣天童宗玨禪師" (真歇清了→天童宗玨), "青原下十五世天童玨禪師法嗣
+雪竇智鑒禪師" (天童宗玨→雪竇智鑒). Đã sửa `canonical_chains[0]` trong
+`src_python/overrides/lineage_overrides.json` (worktree `wt/bugs`, backup
+`docs/sessions/2026-11-19/lineage_overrides.json.before_citations`): 3 link đổi
+`citation_status` `"missing"`→`"provided"` kèm nội dung trích dẫn trên; `blocking.missing_citation_links`
+`[9,10,11]`→`[]`; chain `status` **`"pending"`→`"active"`**. Validator thật
+(`validate_canonical_chains()`, `conn` mở `data/lineage.db` qua `mode=ro`) — KHÔNG raise,
+trả `status="active"` hợp lệ (mọi 12 link đều `citation_status="provided"`). `compute()`
+thật (đường đầy đủ, không bypass) cho A013813/scheme `caodong` sau khi bật active:
+`number=13`, đi qua `compute_from_canonical_chain()` (message xác nhận dùng
+`chain_id=BUG055-CHAIN-caodong-nhu-tinh-v1`, không duyệt đồ thị DILA). Hồi quy: `number=13`
+không đổi so với trước khi bật (13 trước = qua graph-walk tự nhiên). Chain chỉ có 1 mục
+(`target_person_id="A013813"`) — không ảnh hưởng người khác. **BUG-055 vẫn MỞ** — chưa
+`git add/commit`, chưa tích hợp, chưa tự đánh Done — chờ Admin xác nhận DONE + kiểm chứng
+UI. Chi tiết đầy đủ: `docs/sessions/2026-11-19_BUG-055-phase2-canonical-chains.md` mục 11.
+
 ---
