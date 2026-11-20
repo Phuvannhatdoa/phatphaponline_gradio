@@ -316,3 +316,111 @@ Backup trước sửa: `docs/sessions/2026-11-19/generation_engine_v2.py.before_
 `docs/sessions/2026-11-19/bug055_dharma_proxy_edges_migration.py.before_phase2b`.
 `python -m py_compile` cả 2 file: PASS. Chưa `git add/commit`, chưa tích hợp, chưa
 đánh Done — chờ QA vòng 2.
+
+## 10. Sửa mắt xích theo DB (2026-11-20)
+
+Admin xác nhận (2026-11-19/20, phương án A, đọc trực tiếp `lineage_edge_consensus` trên
+`data/lineage.db` thật, bảng cột `teacher_id`/`disciple_id`):
+
+- `丹霞子淳(A000084) → 天童正覺(A000278)`: `confirmed_2plus`
+- `丹霞子淳(A000084) → 真歇清了(A006941)`: `confirmed_2plus`
+- `真歇清了(A006941) → 天童宗玨(A014330)`: `confirmed_2plus`
+- `天童宗玨(A014330) → 雪竇智鑒(A014688)`: `confirmed_2plus`
+- `雪竇智鑒(A014688) → 天童如淨(A013813)`: `confirmed_2plus`
+- `天童正覺(A000278) → 雪竇智鑒(A014688)`: **KHÔNG có cạnh nào** (0 dòng mọi nguồn)
+
+Kết luận: mắt xích 10 cũ (`天童正覺→雪竇智鑒`) trong `BUG055-CHAIN-caodong-nhu-tinh-v1`
+là SAI — không có cạnh trong DB. Admin duyệt phương án A: bỏ `天童正覺` khỏi đường đếm
+đời của `天童如淨`; đường đúng đi qua `真歇清了→天童宗玨→雪竇智鑒` (khớp cả DILA và
+Marcus, `consensus_status='confirmed_2plus'` mọi mắt xích). KHÔNG loại `清了`/`宗玨` —
+không còn exclusion nào cho 2 người này. Cạnh `丹霞子淳→正覺` (DILA:11292) vẫn giữ
+nguyên trong `lineage_edge_assertions`/`lineage_edge_consensus`, không xoá/đổi cạnh DB
+nào — `canonical_chains` chỉ thay đường ĐẾM riêng cho A013813.
+
+**Verify DB (độc lập, trước khi sửa file):** chạy lại đúng 6 cặp trên qua
+`lineage_edge_consensus` (cột `consensus_status`/`dila_asserted`/`marcus_asserted`/
+`agreeing_source_count`/`source_badge`) — khớp 100% với bối cảnh Admin đưa ra. Đồng thời
+đọc `lineage_edge_assertions` (lọc `relation_type='da:isTeacherOf'`,
+`raw_relation_type='dila:teacher_of'`, `status='active'`, `mapping_verified=1`, đúng
+điều kiện `parents()` dùng) cho 3 mắt xích mới — ra đúng `id=11294` (子淳→清了),
+`id=17623` (清了→宗玨), `id=22292` (宗玨→智鑒), khớp đúng 3 ID đã ghi sẵn trong
+`rationale`/`pending_admin_decisions` cũ của chain.
+
+**Diff `src_python/overrides/lineage_overrides.json` (`canonical_chains[0]`):**
+
+| Vị trí | Trước | Sau |
+|---|---|---|
+| 1–9 | (không đổi: 洞山良价, 雲居道膺, 同安丕, 同安志, 梁山緣觀, 大陽警玄, 投子義青, 芙蓉道楷, 丹霞子淳) | không đổi |
+| 10 | `天童正覺(A000278)` | `真歇清了(A006941)` |
+| 11 | `雪竇智鑒(A014688)` | `天童宗玨(A014330)` |
+| 12 | `天童如淨(A013813)` | `雪竇智鑒(A014688)` |
+| 13 | (không có) | `天童如淨(A013813)` |
+
+Tổng `nodes`: 12 → 13. Tổng `links`: 11 → 12.
+
+Mắt xích (links) đổi:
+- Link 9 (vị trí 9→10): `丹霞子淳→天童正覺` (citation `provided`, 望月) → `丹霞子淳→真歇
+  清了` (`source_edge_id: "DILA:11294"`, `citation`: ghi rõ là BẰNG CHỨNG DB
+  (`lineage_edge_consensus ... confirmed_2plus`; `lineage_edge_assertions.id=11294`),
+  `citation_status: "missing"` — CHƯA phải trích dẫn sử liệu đã duyệt).
+- Link 10 (vị trí 10→11): MỚI — `真歇清了→天童宗玨` (`source_edge_id: "DILA:17623"`,
+  citation DB tương tự, `citation_status: "missing"`). Thay cho link cũ `天童正覺→雪竇
+  智鑒` (`citation_status: "missing"`, citation rỗng, 0 cạnh DB) — đã XOÁ khỏi chain.
+- Link 11 (vị trí 11→12): MỚI — `天童宗玨→雪竇智鑒` (`source_edge_id: "DILA:22292"`,
+  citation DB tương tự, `citation_status: "missing"`).
+- Link 12 (vị trí 12→13, trước là link 11 vị trí 11→12): `雪竇智鑒→天童如淨` — GIỮ
+  NGUYÊN citation cũ (望月, `citation_status: "provided"`) — cạnh này không đổi, chỉ đổi
+  số vị trí do chèn 2 nút mới phía trước.
+- Link 1–8 (vị trí 1→2 .. 8→9): không đổi.
+
+`blocking.missing_citation_links`: `[10]` → `[9, 10, 11]` (3 mắt xích mới, chưa có sử
+liệu ngoài DB). `blocking.pending_admin_decisions` cập nhật: bỏ yêu cầu cũ (trích dẫn
+cho `天童正覺→智鑒`, nay không còn trong chain), thêm yêu cầu trích dẫn sử liệu cho 3
+mắt xích mới + xác nhận đường qua `清了`/`宗玨` (đã Admin duyệt). `rationale` viết lại
+mô tả đầy đủ lý do sửa + nguồn DB. `status` chain: **vẫn `"pending"`** (không đổi) —
+Validator (`validate_canonical_chains()`) bắt buộc mọi link `citation_status="provided"`
+mới cho phép `status="active"`; 3 mắt xích mới đang `"missing"` nên chain KHÔNG thể bật
+active cho tới khi Admin cung cấp trích dẫn sử liệu — đúng quy tắc hiện có, không đổi
+code validator.
+
+**Backup trước sửa:**
+`docs/sessions/2026-11-19/lineage_overrides.json.before_chain_fix` (bản đầy đủ trước
+khi sửa mục này).
+
+**Kết quả validator (chạy thật, script tạm `_bug055_validate.py` trong worktree, đã xoá
+sau khi chạy xong — không phải file bàn giao):** `validate_canonical_chains(conn, data)`
+gọi với `conn` mở `data/lineage.db` thật (`mode=ro`) + file override đã sửa — **KHÔNG
+raise**, trả về đúng 1 chain hợp lệ (`status="pending"`, `nodes=13`, `links=12`). Mọi
+node (bao gồm 2 node mới `A006941`/`A014330`) qua được `identity(conn, pid, name_zh)` —
+tên Hán khớp đúng record DILA thật.
+
+**Giả lập active (chỉ trong bộ nhớ, KHÔNG ghi file thật, KHÔNG ghi DB):** deepcopy chain
+từ file đã sửa, đặt `status="active"` CHỈ trên bản deepcopy, gọi thẳng
+`compute_from_canonical_chain(conn, 'A013813', c, base, chain_deepcopy)` (hàm thật được
+dùng khi chain active — không duyệt đồ thị DILA, chỉ dùng `nodes`/`links`). Kết quả:
+`number=13`, `status='candidate'`, `nodes_checked=13`, `edges_checked=12` — **khớp đúng
+kỳ vọng 13**. (Không chạy qua đường đầy đủ `compute()→canonical_chain_for()→
+load_lineage_overrides()→validate_canonical_chains()` với `status="active"` thật, vì
+validator sẽ `raise` đúng thiết kế do 3 mắt xích còn `citation_status="missing"` — đây
+KHÔNG phải lỗi, mà là rào chặn chủ đích chờ Admin cung cấp sử liệu; gọi thẳng
+`compute_from_canonical_chain()` là cách duy nhất kiểm được số đời sẽ ra bao nhiêu MỘT
+KHI chain được bật active hợp lệ, mà không phá quy tắc validator.)
+
+**Hồi quy:** chạy `compute()` THẬT (đường đầy đủ, không bypass) cho A013813/scheme
+`caodong`, với file override đã sửa nhưng `canonical_chains[0].status` vẫn `"pending"`
+(đúng trạng thái thật trong file) — `canonical_chain_for()` trả `None` (đúng, vì pending
+không được coi là khớp), `compute()` rơi xuống nhánh duyệt đồ thị DILA bình thường →
+`number=13`, `candidates=[13]`. Đối chiếu trực tiếp với file GỐC (bản backup
+`.before_chain_fix`, cũng chưa active) qua cùng script/cùng DB — **cũng ra `number=13`,
+`candidates=[13]`, `canonical_chain_for()` cũng `None`** — hoàn toàn khớp, **0 thay đổi**
+hành vi `compute()` thật do sửa mục này (đúng dự kiến: sửa `nodes`/`links` của 1 chain
+đang `pending` không ảnh hưởng `parents()`/graph-walk, vì `canonical_chains` chỉ áp dụng
+khi `status="active"`).
+
+**Tài liệu đã cập nhật cùng lượt:** `docs/bugs.md` (mục BUG-055, thêm đoạn "Cập nhật
+2026-11-20"), `docs/tasktodo.md` (thêm dòng BUG-055 mới trong block
+`<!-- BUG-055:START -->...END -->`).
+
+**Trạng thái:** BUG-055 vẫn **MỞ** — mắt xích nay đúng theo DB nhưng CHƯA có sử liệu
+(sách cổ) ngoài DB cho 3 mắt xích mới, nên chain vẫn `pending`. Chưa `git add/commit`,
+chưa tích hợp, chưa đánh Done — chờ Admin cung cấp trích dẫn sử liệu + QA.
