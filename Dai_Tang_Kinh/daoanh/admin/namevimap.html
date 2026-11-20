@@ -2212,6 +2212,16 @@
         return `<span title="${tip}" style="display:inline-block;padding:2px 7px;border-radius:3px;font-size:11px;font-weight:700;background:${bg};color:${fg};white-space:nowrap">${n}%</span>`;
     }
 
+    // (BUG fix 2026-11-20) Cảnh báo chung khi backend trả 409
+    // error_type='would_break_other_lock' (namevi-map/update giờ chạy cùng
+    // guard an toàn như wvPassPerson/api_admin_work_verify_pass) — liệt kê
+    // người bị ảnh hưởng, giống alert của wvPassPerson (~dòng 3218-3224).
+    function _namevimapLockConflictAlert(d) {
+        const lines = (d.affected || []).map(a =>
+            `• ${a.id}${a.name_zh ? ' (' + a.name_zh + ')' : ''} — đang khoá "${a.name_vi_locked || ''}"`);
+        alert((d.error || 'Không thể lưu') + (lines.length ? '\n\nNgười bị ảnh hưởng:\n' + lines.join('\n') : ''));
+    }
+
     // ── ETL FLAG Pass (xác nhận phiên âm đúng, không cần edit) ──
     async function passEtlFlag(btn) {
         const tr      = btn.closest('tr');
@@ -2239,6 +2249,11 @@
                 if (document.getElementById('etl-flag-hide-done')?.checked !== false) {
                     setTimeout(() => { tr.style.transition = 'opacity .4s'; tr.style.opacity = '0'; setTimeout(() => tr.remove(), 400); }, 1500);
                 }
+            } else if (d.error_type === 'would_break_other_lock') {
+                // Chặn vì mất khoá người khác — KHÔNG xoá row, hiện cảnh báo rõ.
+                btn.textContent = '✓ Pass'; btn.classList.remove('err');
+                _namevimapLockConflictAlert(d);
+                return;
             } else { throw new Error(d.error || 'unknown'); }
         } catch(e) {
             btn.textContent = '✗'; btn.classList.add('err');
@@ -3215,7 +3230,21 @@
                 body: JSON.stringify({ name_vi: name })
             });
             const d = await r.json();
+            if (d.error_type === 'would_break_other_lock') {
+                // Pass = Lưu tên: chặn khi làm mất khoá của người khác (không ghi gì).
+                const lines = (d.affected || []).map(a =>
+                    `• ${a.id}${a.name_zh ? ' (' + a.name_zh + ')' : ''} — đang khoá "${a.name_vi_locked || ''}"`);
+                btn.disabled = false; btn.textContent = '✓ Pass';
+                alert((d.error || 'Không thể Pass') + (lines.length ? '\n\nNgười bị ảnh hưởng:\n' + lines.join('\n') : ''));
+                return;
+            }
             if (!d.ok) throw new Error(d.error || 'Không lưu được');
+            if (!d.approved) {
+                // Đã ghi nhưng guard chưa khoá được — giữ dòng, báo rõ lý do.
+                btn.disabled = false; btn.textContent = '✓ Pass';
+                alert('Đã lưu nhưng CHƯA khoá được tên này.\n' + (d.warning || ''));
+                return;
+            }
             // T503: sau khi API xác nhận thành công, ẩn NGAY dòng này khỏi
             // danh sách (remove() — không để lại khoảng trống/placeholder
             // rỗng, các dòng còn lại tự dồn lên). Không gọi lại wvLoad() —
@@ -3325,6 +3354,12 @@
                 btn.textContent = 'OK'; btn.classList.add('ok');
                 cell.dataset.original = name_vi; cell.classList.remove('dirty');
                 setTimeout(() => { btn.textContent = 'Lưu'; btn.classList.remove('ok'); }, 2500);
+            } else if (d.error_type === 'would_break_other_lock') {
+                // Chặn vì mất khoá người khác — KHÔNG xoá row, giữ ô ở trạng
+                // thái dirty để Admin thấy còn việc, hiện cảnh báo rõ.
+                btn.textContent = 'Lưu'; btn.classList.add('ready');
+                _namevimapLockConflictAlert(d);
+                return;
             } else { throw new Error(d.error || 'unknown'); }
         } catch(e) {
             btn.textContent = 'Lỗi'; btn.classList.add('err');

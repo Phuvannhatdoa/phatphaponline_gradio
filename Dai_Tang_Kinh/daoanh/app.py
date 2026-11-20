@@ -17096,6 +17096,156 @@ def admin_namevi_map_delete():
     finally:
         conn.close()
 
+def _namevi_map_update_write(conn, dila_id, name_vi, name_zh_provided, name_zh_value,
+                              existing_id, now):
+    """Thực thi câu ghi THẬT của admin_namevi_map_update(): upsert name_vi_map
+    + sync people.name_vi. KHÔNG tự commit/rollback — caller gọi lần 1 bên
+    trong SAVEPOINT mô phỏng (canonical_lock.simulate_write_lock_impact, sẽ
+    bị ROLLBACK), rồi nếu không bị chặn, gọi lại lần 2 THẬT rồi commit (cùng
+    pattern _t_person_approve_write_name_vi ở api_admin_work_verify_pass).
+
+    [BUG fix 2026-11-20] KHÔNG còn nuốt sqlite3.IntegrityError (UNIQUE
+    (name_vi, name_zh)) để fallback âm thầm — để exception nổi lên cho
+    caller trả 409 rõ ràng thay vì báo thành công giả.
+    `existing_id`: id dòng name_vi_map hiện có (None nếu phải INSERT mới).
+    KHÔNG đổi people.source_origin (khác api_admin_save_person_name_vi —
+    endpoint này giữ đúng hành vi gốc, chỉ thêm guard).
+    """
+    if existing_id is not None:
+        # Chỉ update name_zh khi caller TRUYỀN KÈM (vd saveMapping()) — đổi
+        # name_zh ngoài ý Admin dễ gây UNIQUE(name_vi, name_zh) conflict.
+        if name_zh_provided:
+            conn.execute("""
+                UPDATE name_vi_map SET
+                    name_vi = ?, name_vi_final = ?, name_zh = ?,
+                    approved_by = 'admin', approved_at = ?
+                WHERE id = ?
+            """, (name_vi, name_vi, name_zh_value, now, existing_id))
+        else:
+            conn.execute("""
+                UPDATE name_vi_map SET
+                    name_vi = ?, name_vi_final = ?,
+                    approved_by = 'admin', approved_at = ?
+                WHERE id = ?
+            """, (name_vi, name_vi, now, existing_id))
+    else:
+        conn.execute("""
+            INSERT INTO name_vi_map (name_vi, name_vi_final, name_zh, dila_id, approved_by, approved_at, confidence, created_at)
+            VALUES (?, ?, ?, ?, 'admin', ?, 1.0, ?)
+        """, (name_vi, name_vi, name_zh_value, dila_id, now, now))
+
+    # Sync people.name_vi — nhưng KHÔNG ghi '—' (sentinel reject) vào people
+    if name_vi != '—':
+        conn.execute("UPDATE people SET name_vi = ? WHERE id = ?", (name_vi, dila_id))
+    return {'ok': True}
+
+
+def _namevi_map_guarded_write(conn, dila_id, name_vi, name_zh_provided=False, name_zh_value=None):
+    """Logic ghi + guard khoá tên dùng CHUNG cho admin_namevi_map_update()
+    ('/update', nút ✓ Pass/Lưu Tab ETL) và admin_namevi_map_xcm_confirm()
+    ('/xcm-confirm', nút ✓ Cùng người Tab Xác Minh) — tách ra từ
+    admin_namevi_map_update() (BUG fix 2026-11-20) để route xcm-confirm mới
+    (BUG fix 2026-11-20 lần 2, xem admin_namevi_map_xcm_confirm) dùng lại
+    ĐÚNG guard mô phỏng-trong-SAVEPOINT, không copy-paste rời.
+    Trả về (ok: bool, payload: dict, http_status: int).
+    """
+    now = datetime.now().isoformat()
+
+    person = conn.execute(
+        "SELECT name_zh FROM people WHERE id = ?", (dila_id,)
+    ).fetchone()
+    person_name_zh = person['name_zh'] if person else None
+
+    # Tìm row canonical (confidence cao nhất) theo dila_id
+    nrow_before = conn.execute(
+        "SELECT id, name_zh FROM name_vi_map WHERE dila_id = ? "
+        "ORDER BY confidence DESC, id ASC LIMIT 1",
+        (dila_id,)
+    ).fetchone()
+    existing_id = nrow_before['id'] if nrow_before else None
+
+    # Hán danh cần theo dõi trước/sau mô phỏng: Hán gốc của người này
+    # (people.name_zh), name_zh hiện có trên dòng name_vi_map riêng (nếu
+    # có), và name_zh Admin vừa gõ đè (nếu có, vd saveMapping()).
+    candidate_zh = []
+    for v in (person_name_zh, nrow_before['name_zh'] if nrow_before else None,
+              name_zh_value):
+        v = (v or '').strip()
+        if v and v not in candidate_zh:
+            candidate_zh.append(v)
+
+    def _do_write(c):
+        return _namevi_map_update_write(
+            c, dila_id, name_vi, name_zh_provided, name_zh_value,
+            existing_id, now)
+
+    # Hán danh dùng để báo lỗi UNIQUE (dòng name_zh THỰC TẾ sẽ được ghi
+    # bởi lần UPDATE/INSERT thật — tính 1 lần, dùng chung cho cả 2 chỗ có
+    # thể bắt IntegrityError dưới đây: trong mô phỏng SAVEPOINT lẫn ở lần
+    # ghi thật — UNIQUE(name_vi, name_zh) có thể vỡ ở CẢ HAI, không chỉ
+    # lần ghi thật, vì `write_fn` chạy y hệt cả 2 lần).
+    conflict_zh = name_zh_value if name_zh_provided else (
+        (nrow_before['name_zh'] if nrow_before else None) or person_name_zh)
+
+    def _integrity_conflict_response():
+        conflict = conn.execute(
+            "SELECT dila_id FROM name_vi_map WHERE name_vi = ? AND name_zh = ? AND dila_id != ?",
+            (name_vi, conflict_zh, dila_id)
+        ).fetchone()
+        conflict_id = conflict['dila_id'] if conflict else 'một ID khác'
+        return False, {
+            'success': False,
+            'error': (f"Tên Việt '{name_vi}' với tên Hán '{conflict_zh}' đã gán cho ID "
+                      f"{conflict_id}; cần xử lý trùng trước khi lưu.")
+        }, 409
+
+    if candidate_zh:
+        try:
+            sim = _t_person_approve_simulate_impact(conn, dila_id, candidate_zh, _do_write)
+        except sqlite3.IntegrityError:
+            # UNIQUE(name_vi, name_zh) vỡ ngay trong mô phỏng (savepoint
+            # của simulate_write_lock_impact đã tự ROLLBACK/RELEASE trước
+            # khi exception nổi lên tới đây — DB chưa đổi gì).
+            conn.rollback()
+            return _integrity_conflict_response()
+        if sim['blocked']:
+            # Mô phỏng đã tự ROLLBACK savepoint — connection ở trạng thái
+            # y hệt trước khi gọi, KHÔNG ghi gì thêm, KHÔNG commit.
+            affected = []
+            for item in sim['affected']:
+                for peer in item['peers']:
+                    affected.append({
+                        'id': peer['id'],
+                        'name_vi_locked': item['locked_value'],
+                        'name_zh': item['name_zh'],
+                    })
+            return False, {
+                'success': False,
+                'error_type': 'would_break_other_lock',
+                'error': ('Không thể lưu: việc này sẽ làm MẤT khoá tên đã duyệt của '
+                          'người khác đang dùng chung chữ Hán. Chưa ghi gì.'),
+                'affected': affected,
+            }, 409
+        try:
+            _do_write(conn)
+            conn.commit()
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            return _integrity_conflict_response()
+    else:
+        # Không có Hán danh nào để theo dõi (người chưa có trong `people`,
+        # dòng name_vi_map cũ cũng chưa có name_zh) — không mô phỏng được
+        # guard, nhưng VẪN không fallback âm thầm khi UNIQUE xung đột.
+        try:
+            _do_write(conn)
+            conn.commit()
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            return _integrity_conflict_response()
+
+    return True, {'success': True, 'dila_id': dila_id, 'name_vi': name_vi, 'name_vi_final': name_vi}, 200
+
+
 @app.route('/daoanh/api/admin/namevi-map/update', methods=['POST'])
 @app.route('/api/admin/namevi-map/update', methods=['POST'])
 def admin_namevi_map_update():
@@ -17103,6 +17253,25 @@ def admin_namevi_map_update():
     # Endpoint này ghi name_vi_map.name_vi_final + approved_by='admin' + people.name_vi
     # ⇒ đây chính là nguồn tạo LOCKED authority (SOURCE_LEVELS['name_vi_map.final+approved']=1.0).
     # Không có auth ⇒ bất kỳ ai cũng "đúc" được nguồn LOCK (SPEC §20.2 #15).
+    #
+    # [BUG fix 2026-11-20, tab "Xác Minh" namevimap.html — nút ✓ Pass/Lưu]
+    # Trước đây endpoint này KHÔNG chạy guard khoá tên
+    # (canonical_lock.simulate_write_lock_impact/guard_locks_name) như luồng
+    # "Xác minh tác giả" (api_admin_work_verify_pass, ~dòng 18002) và luôn
+    # fallback ÂM THẦM khi UNIQUE(name_vi, name_zh) xung đột (chỉ ghi
+    # name_vi_final, giữ name_vi cũ, vẫn báo success=true) — có thể âm thầm
+    # làm MẤT khoá của người khác dùng chung chữ Hán, và che mất xung đột
+    # UNIQUE thật. Nay dùng ĐÚNG pattern mô phỏng-trong-SAVEPOINT của
+    # api_admin_work_verify_pass: mô phỏng ghi trước (KHÔNG ghi gì nếu làm
+    # mất khoá người khác → 409 error_type='would_break_other_lock'), rồi
+    # ghi thật; sqlite3.IntegrityError (UNIQUE) KHÔNG còn fallback im lặng —
+    # trả 409 rõ ràng. KHÔNG đổi source_origin (giữ đúng hành vi gốc). Hành
+    # vi thành công khi KHÔNG xung đột giữ nguyên 100% (response shape cũ).
+    #
+    # [BUG fix 2026-11-20 lần 2] Logic guard/ghi tách sang
+    # _namevi_map_guarded_write() để dùng chung với /xcm-confirm (route mới
+    # — xem admin_namevi_map_xcm_confirm). Hành vi/response shape của route
+    # này KHÔNG đổi.
     token = request.headers.get('X-Session-Token', '')
     if not verify_session(token):
         return jsonify({"success": False, "error": "Unauthorized"}), 403
@@ -17110,66 +17279,64 @@ def admin_namevi_map_update():
     data = request.get_json()
     dila_id = data.get('dila_id')
     name_vi = data.get('name_vi')
-    
+
     if not dila_id or not name_vi:
         return jsonify({'success': False, 'error': 'Missing dila_id or name_vi'}), 400
-    
+
+    name_zh_provided = 'name_zh' in data
+    name_zh_value = data.get('name_zh')
+
     conn = sqlite3.connect(SQLITE_DB)
+    conn.row_factory = sqlite3.Row
     try:
-        now = datetime.now().isoformat()
-        # Tìm row canonical (confidence cao nhất) theo dila_id
-        row = conn.execute(
-            "SELECT id FROM name_vi_map WHERE dila_id = ? ORDER BY confidence DESC, id ASC LIMIT 1",
-            (dila_id,)
-        ).fetchone()
-        if row:
-            # Chỉ update name_vi + name_vi_final + approved — KHÔNG đổi name_zh
-            # Đổi name_zh gây UNIQUE(name_vi, name_zh) conflict khi có nhiều row cùng dila_id
-            try:
-                if 'name_zh' in data:
-                    conn.execute("""
-                        UPDATE name_vi_map SET
-                            name_vi = ?, name_vi_final = ?, name_zh = ?,
-                            approved_by = 'admin', approved_at = ?
-                        WHERE id = ?
-                    """, (name_vi, name_vi, data['name_zh'], now, row[0]))
-                else:
-                    conn.execute("""
-                        UPDATE name_vi_map SET
-                            name_vi = ?, name_vi_final = ?,
-                            approved_by = 'admin', approved_at = ?
-                        WHERE id = ?
-                    """, (name_vi, name_vi, now, row[0]))
-            except sqlite3.IntegrityError:
-                # UNIQUE(name_vi, name_zh) conflict — tên Việt này đã có cho tên Hán khác.
-                # Fallback: chỉ ghi name_vi_final (không đổi name_vi gốc) để tránh conflict.
-                conn.execute("""
-                    UPDATE name_vi_map SET
-                        name_vi_final = ?,
-                        approved_by = 'admin', approved_at = ?
-                    WHERE id = ?
-                """, (name_vi, now, row[0]))
-        else:
-            try:
-                conn.execute("""
-                    INSERT INTO name_vi_map (name_vi, name_vi_final, name_zh, dila_id, approved_by, approved_at, confidence, created_at)
-                    VALUES (?, ?, ?, ?, 'admin', ?, 1.0, ?)
-                """, (
-                    name_vi, name_vi,
-                    data.get('name_zh'),
-                    dila_id, now, now
-                ))
-            except sqlite3.IntegrityError:
-                # UNIQUE conflict khi INSERT — thử lại với name_zh=NULL
-                conn.execute("""
-                    INSERT INTO name_vi_map (name_vi, name_vi_final, name_zh, dila_id, approved_by, approved_at, confidence, created_at)
-                    VALUES (?, ?, NULL, ?, 'admin', ?, 1.0, ?)
-                """, (name_vi, name_vi, dila_id, now, now))
-        # Sync people.name_vi — nhưng KHÔNG ghi '—' (sentinel reject) vào people
-        if name_vi != '—':
-            conn.execute("UPDATE people SET name_vi = ? WHERE id = ?", (name_vi, dila_id))
-        conn.commit()
-        return jsonify({'success': True, 'dila_id': dila_id, 'name_vi': name_vi, 'name_vi_final': name_vi})
+        ok, payload, status = _namevi_map_guarded_write(
+            conn, dila_id, name_vi, name_zh_provided, name_zh_value)
+        return jsonify(payload), status
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/namevi-map/xcm-confirm', methods=['POST'])
+@app.route('/api/admin/namevi-map/xcm-confirm', methods=['POST'])
+def admin_namevi_map_xcm_confirm():
+    """Tab "Xác Minh" (namevimap.html) — nút "✓ Cùng người" (xcmPassFlag(),
+    ~namevimap.html dòng 2250). Admin xác nhận: tên TTL (`ttl_name_vi`) và
+    người DILA (`dila_id`) là CÙNG MỘT NGƯỜI ⇒ tree dùng tên TTL — cùng hiệu
+    ứng ghi với nút "✓ Cùng người" ở view rejected (unrejectEtlFlag(), gọi
+    '/update' với name_vi=ttl_name) và với chính '/update'.
+
+    [BUG fix 2026-11-20] Route này CHƯA TỪNG TỒN TẠI trong app.py — mọi lần
+    bấm nút trên đều nhận 404 HTML mặc định của Flask (Content-Type
+    text/html, body bắt đầu bằng '<!doctype html>'), khiến
+    `const d = await r.json()` ở xcmPassFlag() ném
+    SyntaxError("Unexpected token '<', \"<!doctype \"... is not valid JSON")
+    → catch(e) hiện "Lỗi kết nối: " + e.message. KHÔNG phải do phiên đăng
+    nhập hết hạn (đã tái hiện trực tiếp bằng curl: thiếu token vẫn ra 404
+    HTML giống nhau trước khi chạm verify_session; route xcm-stats có thật
+    cùng thiếu token lại ra đúng 403 JSON) và KHÔNG phải do gateway proxy
+    (local_gateway.py đã forward đúng, app.py tự trả 404 Flask default).
+    Dùng LẠI guard khoá tên qua _namevi_map_guarded_write() (cùng hàm route
+    /update dùng) — KHÔNG tự viết lại UPDATE/INSERT rời để tránh lặp y hệt
+    lỗi "fallback âm thầm khi UNIQUE xung đột" mà /update đã từng mắc.
+    """
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'success': False, 'error': 'Unauthorized'}), 403
+
+    data = request.get_json() or {}
+    dila_id = data.get('dila_id')
+    ttl_name_vi = data.get('ttl_name_vi')
+
+    if not dila_id or not ttl_name_vi:
+        return jsonify({'success': False, 'error': 'Missing dila_id or ttl_name_vi'}), 400
+
+    conn = sqlite3.connect(SQLITE_DB)
+    conn.row_factory = sqlite3.Row
+    try:
+        ok, payload, status = _namevi_map_guarded_write(conn, dila_id, ttl_name_vi)
+        return jsonify(payload), status
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
     finally:
@@ -18014,55 +18181,87 @@ def api_admin_work_verify_pass(person_id):
         if not name_vi:
             return jsonify({'ok': False, 'error': 'name_vi không được rỗng'}), 400
 
+        # [Pass = Lưu tên, 2026-11-19, Admin duyệt] Pass dùng ĐÚNG luồng lưu như
+        # person.html: mô phỏng trong SAVEPOINT → 409 nếu làm mất khoá người khác
+        # (không ghi gì) → ghi thật + guard_locks_name. KHÔNG đổi source_origin
+        # (giữ DILA theo quyết định rủi ro 2). approved_by giữ 'work_verify_pass'
+        # để danh sách "đã Pass" (wv GET, ~dòng 17888) vẫn đọc đúng.
         conn = get_db_connection()
-        person = conn.execute("SELECT id, name_zh FROM people WHERE id = ?", (person_id,)).fetchone()
-        if not person:
-            conn.close()
-            return jsonify({'ok': False, 'error': f'Không có người {person_id} trong bảng people'}), 404
-
-        now = datetime.now().isoformat()
-        name_zh = person['name_zh'] or ''
-        existing = conn.execute(
-            "SELECT id FROM name_vi_map WHERE dila_id = ?", (person_id,)
-        ).fetchone()
         try:
-            if existing:
-                conn.execute("""
-                    UPDATE name_vi_map
-                    SET name_vi_final = ?, name_vi = ?,
-                        approved_by = 'work_verify_pass', approved_at = ?
-                    WHERE dila_id = ?
-                """, (name_vi, name_vi, now, person_id))
-            else:
-                conn.execute("""
-                    INSERT INTO name_vi_map
-                        (dila_id, name_vi, name_vi_final, name_zh,
-                         approved_by, approved_at, confidence, created_at)
-                    VALUES (?, ?, ?, ?, 'work_verify_pass', ?, 1.0, ?)
-                """, (person_id, name_vi, name_vi, name_zh, now, now))
-
-            conn.execute("UPDATE people SET name_vi = ? WHERE id = ?", (name_vi, person_id))
-            conn.commit()
-        except sqlite3.IntegrityError:
-            # T486 BUG: UNIQUE(name_vi_map.name_vi, name_vi_map.name_zh) đụng dòng
-            # đồng danh khác người (ví dụ A000061 vs A046651 cùng 'Đại Huệ'/'大惠').
-            # Rollback, KHÔNG ghi gì, trả 409 kèm ID đang giữ cặp tên đó để Admin xử lý trùng.
-            conn.rollback()
-            conflict = conn.execute(
-                "SELECT dila_id FROM name_vi_map WHERE name_vi = ? AND name_zh = ? AND dila_id != ?",
-                (name_vi, name_zh, person_id)
+            person = conn.execute(
+                "SELECT id, name_zh, source_origin FROM people WHERE id = ?", (person_id,)
             ).fetchone()
-            conn.close()
-            conflict_id = conflict['dila_id'] if conflict else 'một ID khác'
-            return jsonify({
-                'ok': False,
-                'error': (f"Tên Việt '{name_vi}' với tên Hán '{name_zh}' đã gán cho ID "
-                          f"{conflict_id}; cần xử lý trùng trước khi Pass.")
-            }), 409
+            if not person:
+                return jsonify({'ok': False, 'error': f'Không có người {person_id} trong bảng people'}), 404
 
-        conn.close()
-        _wv_invalidate_cache()
-        return jsonify({'ok': True, 'person_id': person_id, 'name_vi': name_vi})
+            name_zh = person['name_zh'] or ''
+            old_origin = person['source_origin'] or 'DILA'
+            now = datetime.now().isoformat(timespec='seconds')
+            nrow_before = conn.execute(
+                "SELECT name_zh FROM name_vi_map WHERE dila_id = ? "
+                "ORDER BY confidence DESC, id ASC LIMIT 1",
+                (person_id,)
+            ).fetchone()
+            candidate_zh = [name_zh]
+            if nrow_before and nrow_before['name_zh']:
+                candidate_zh.append(nrow_before['name_zh'])
+
+            def _do_write(c):
+                return _t_person_approve_write_name_vi(
+                    c, person_id, name_zh, name_vi, old_origin, 'work_verify_pass', now)
+
+            sim = _t_person_approve_simulate_impact(conn, person_id, candidate_zh, _do_write)
+            if sim['blocked']:
+                affected = []
+                for item in sim['affected']:
+                    for peer in item['peers']:
+                        affected.append({
+                            'id': peer['id'],
+                            'name_vi_locked': item['locked_value'],
+                            'name_zh': item['name_zh'],
+                        })
+                return jsonify({
+                    'ok': False,
+                    'error_type': 'would_break_other_lock',
+                    'error': ('Không thể Pass: việc này sẽ làm MẤT khoá tên đã duyệt của '
+                              'người khác đang dùng chung chữ Hán. Chưa ghi gì.'),
+                    'affected': affected,
+                }), 409
+
+            try:
+                write_result = _do_write(conn)
+                conn.commit()
+            except sqlite3.IntegrityError:
+                # T486: UNIQUE(name_vi, name_zh) đụng dòng đồng danh khác người.
+                conn.rollback()
+                conflict = conn.execute(
+                    "SELECT dila_id FROM name_vi_map WHERE name_vi = ? AND name_zh = ? AND dila_id != ?",
+                    (name_vi, name_zh, person_id)
+                ).fetchone()
+                conflict_id = conflict['dila_id'] if conflict else 'một ID khác'
+                return jsonify({
+                    'ok': False,
+                    'error': (f"Tên Việt '{name_vi}' với tên Hán '{name_zh}' đã gán cho ID "
+                              f"{conflict_id}; cần xử lý trùng trước khi Pass.")
+                }), 409
+
+            _wv_invalidate_cache()
+            locked = write_result['locked']
+            resp = {
+                'ok': True,
+                'person_id': person_id,
+                'name_vi': name_vi,
+                'approved': locked,
+                'approved_at': now,
+            }
+            if not locked:
+                resp['warning'] = write_result['lock_warning'] or (
+                    'Đã lưu name_vi_map nhưng chưa khoá được theo canonical_lock.')
+                if write_result['lock_conflicts']:
+                    resp['lock_conflicts'] = write_result['lock_conflicts']
+            return jsonify(resp)
+        finally:
+            conn.close()
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)}), 500
 
@@ -22935,7 +23134,16 @@ def api_person_dila_translate(person_id):
                 except Exception:
                     vi_fb = {}
                 _missing_fb = _t148_dila_missing_fields(source_data, vi_fb)
-                return jsonify({"ok": True, "from_cache": True, "vi": vi_fb,
+                # BUG-person-dila-vi-save (2026-11-20): nhánh fallback này từng thiếu
+                # "translation_id" dù đã có sẵn fallback['id'] — frontend (person.html
+                # loadDilaExtra -> tv.translation_id) đọc undefined, giữ nguyên
+                # _dilaTranslationId=null, khiến saveDilaEdit() gửi translation_id:null.
+                # Backend api_admin_save_person_dila_vi() chỉ ghi translation_cache khi
+                # translation_id truthy -> sửa trường (vd place_of_origin_vi) bị bỏ qua
+                # hoàn toàn nhưng vẫn trả ok:true "đã lưu" (false-positive). Trả đúng id
+                # có sẵn để UI lưu lại đúng bản ghi.
+                return jsonify({"ok": True, "from_cache": True, "translation_id": fallback['id'],
+                                "vi": vi_fb,
                                 "missing_fields": _missing_fb, "done": len(_missing_fb) == 0})
             # Last resort: dùng bản invalidated nếu không có bản nào khác
             stale = conn.execute(
@@ -22950,7 +23158,11 @@ def api_person_dila_translate(person_id):
                 except Exception:
                     vi_st = {}
                 _missing_st = _t148_dila_missing_fields(source_data, vi_st)
-                return jsonify({"ok": True, "from_cache": True, "stale": True, "vi": vi_st,
+                # BUG-person-dila-vi-save (2026-11-20): cùng lý do với nhánh fallback
+                # ở trên — thiếu translation_id khiến Lưu tất cả trên person.html
+                # không ghi được DB dù trả ok:true. stale['id'] đã có sẵn.
+                return jsonify({"ok": True, "from_cache": True, "stale": True,
+                                "translation_id": stale['id'], "vi": vi_st,
                                 "missing_fields": _missing_st, "done": len(_missing_st) == 0})
             # BUG-052: chưa dịch gì cả — missing_fields = TẤT CẢ trường có Hán văn
             # (không phải []; [] từng bị UI hiểu lầm là "đã đủ, không thiếu gì").
@@ -24187,6 +24399,22 @@ def api_admin_save_person_dila_vi(person_id):
 
     if not updates:
         return jsonify({"ok": False, "error": "Không có field nào để lưu"}), 400
+
+    # BUG-person-dila-vi-save (2026-11-20): trước đây thiếu translation_id khiến
+    # khối "if translation_id:" dưới đây bị bỏ qua hoàn toàn -> mọi field edit
+    # (trừ bio_concise_vi, ghi thẳng people.bio_vi) KHÔNG được ghi vào
+    # translation_cache, nhưng route vẫn trả ok:true "status: edited" (false-
+    # positive, UI hiện "Đã lưu" dù DB không đổi). Nguồn gốc translation_id rỗng
+    # đã sửa ở GET /dila_translate (2 nhánh fallback/stale giờ trả kèm id có
+    # sẵn); guard này chặn trường hợp còn lại (chưa từng dịch — không có
+    # translation_cache row nào) để báo lỗi rõ thay vì âm thầm không ghi.
+    _non_bio_updates = {k: v for k, v in updates.items() if k != 'bio_concise_vi'}
+    if not translation_id and _non_bio_updates:
+        return jsonify({
+            "ok": False,
+            "error": "Chưa có bản dịch DILA (translation_id) để lưu — hãy bấm 'AI Dịch DILA' "
+                     "hoặc tải lại trang rồi thử lại."
+        }), 409
 
     import json as _j
     conn = get_db_connection()
