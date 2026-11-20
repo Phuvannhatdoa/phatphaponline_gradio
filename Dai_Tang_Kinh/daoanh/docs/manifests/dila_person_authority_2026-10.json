@@ -1,0 +1,21 @@
+{
+  "source_name": "DILA Buddhist Studies Person Authority",
+  "version": "2026-10",
+  "file": "Buddhist_Studies_Person_Authority.xml",
+  "restore_path": "daoanh/data/dila_import/Authority-Databases/authority_person/Buddhist_Studies_Person_Authority.xml",
+  "backup_origin": "E:\\DaoAnh-Backup\\data\\dila_import\\authority_person.2026-10\\Buddhist_Studies_Person_Authority.xml",
+  "size_bytes": 51519576,
+  "sha256": "b3d3e8b07beeb5bd4b4a12826d8bb29bb3e360e721d18a901ea0a9206d956a53",
+  "person_count": 49487,
+  "person_id_range": ["A000001", "A049749"],
+  "verified_identical_copies": [
+    "E:\\DaoAnh-Backup\\data\\dila_import\\Authority-Databases\\authority_person\\Buddhist_Studies_Person_Authority.xml",
+    "E:\\DaoAnh-Backup\\data\\dila_import\\Authority-Databases-master\\Authority-Databases-master\\authority_person\\Buddhist_Studies_Person_Authority.xml"
+  ],
+  "db_import": {
+    "kind": "DILA_XML",
+    "db_distinct_ids_after_t388": 49487,
+    "t388_run": "T388-20261120_154452"
+  },
+  "note": "dila_import/ nằm trong .gitignore nên file XML không nằm trong git. Manifest này là bằng chứng toàn vẹn: kiểm bằng sha256 trước khi import lại."
+}
