@@ -48,12 +48,12 @@
       "target_name_zh": "天童如淨",
       "status": "pending",
       "generation_convention": "position_in_chain (1-based); nodes[0].person_id=A009489 (洞山良价) = đời 1, khớp đúng anchor number=1 của scheme 'caodong' trong generation_v2_scheme_revisions (đã kiểm — xem docs/sessions/2026-11-19_BUG-055-phase2-canonical-chains.md). Khi status='active', compute() trả number = len(nodes) = vị trí của target trong chuỗi, KHÔNG duyệt đồ thị DILA cho người này (đoản mạch graph-walk thông thường, bỏ qua mọi đường khác trong lineage_edge_assertions).",
-      "rationale": "Admin cung cấp chuỗi Tào Động 12 nút (2026-11-19) để đếm đúng đời của 天童如淨, thay cho đường DILA hiện có (13 nút, đi qua 真歇清了 A006941 + 宗玨 A014330 giữa 丹霞子淳 và 雪竇智鑒). 9/11 mắt xích có cạnh DILA/tổng hợp thật + trích dẫn sẵn (xem links[].citation). Mắt xích thứ 10 (天童正覺 A000278 -> 雪竇智鑒 A014688) KHÔNG có bất kỳ cạnh nào trong lineage_edge_assertions (đã kiểm: 0 dòng mọi nguồn) — Admin sẽ cung cấp trích dẫn riêng. Admin cũng cần quyết định rõ việc loại 真歇清了(A006941)/宗玨(A014330) khỏi đường đếm Tào Động cho trường hợp này (2 người này KHÔNG xuất hiện trong chuỗi 12 nút này — chuỗi đi thẳng 丹霞子淳(9) -> 天童正覺(10), bỏ qua 2 nút đó).",
+      "rationale": "SỬA 2026-11-20 (BUG-055, mắt xích theo DB): bản trước (12 nút) đi thẳng 丹霞子淳(9) -> 天童正覺(10) -> 雪竇智鑒(11) -> 天童如淨(12), nhưng mắt xích 天童正覺(A000278) -> 雪竇智鑒(A014688) KHÔNG có bất kỳ cạnh nào trong lineage_edge_assertions/lineage_edge_consensus (đã kiểm lại 2026-11-20: 0 dòng mọi nguồn) — SAI, đã bị loại. Admin duyệt phương án A (2026-11-19/20): bỏ 天童正覺 khỏi đường đếm đời của 天童如淨; đường đúng đi qua 真歇清了(A006941) -> 天童宗玨(A014330) -> 雪竇智鑒(A014688), đúng đường mà cả DILA và Marcus đều xác nhận (lineage_edge_consensus: mọi mắt xích 丹霞子淳->清了, 清了->宗玨, 宗玨->智鑒, 智鑒->如淨 đều consensus_status='confirmed_2plus', nguồn Marcus+DILA — đã kiểm lại 2026-11-20). KHÔNG loại 清了/宗玨 — không còn exclusion nào cho hai người này; cạnh 丹霞子淳->正覺 (DILA:11292, cũng confirmed_2plus) vẫn giữ nguyên trong lineage_edge_assertions/lineage_edge_consensus, không xoá/đổi cạnh DB nào — canonical_chains chỉ THAY đường đếm riêng cho 天童如淨. Chuỗi nay 13 nút (trước 1-9 giữ nguyên không đổi).",
       "blocking": {
-        "missing_citation_links": [10],
+        "missing_citation_links": [9, 10, 11],
         "pending_admin_decisions": [
-          "Trích dẫn sử liệu cho mắt xích 10 (天童正覺 A000278 -> 雪竇智鑒 A014688) — hiện không có cạnh nào trong DB.",
-          "Xác nhận loại 真歇清了(A006941) và 宗玨(A014330) khỏi đường đếm đời Tào Động của 天童如淨 (2 người này có cạnh DILA thật nối 丹霞子淳 -> 清了 -> 宗玨 -> 智鑒, id=11294/17623/22292 — đường đó vẫn giữ nguyên trong lineage_edge_assertions, canonical_chains chỉ THAY đường đếm cho riêng 天童如淨, không xoá/đổi cạnh DB nào)."
+          "Trích dẫn sử liệu (sách cổ, ngoài DB) cho 3 mắt xích mới: 9 (丹霞子淳 A000084 -> 真歇清了 A006941), 10 (真歇清了 A006941 -> 天童宗玨 A014330), 11 (天童宗玨 A014330 -> 雪竇智鑒 A014688). Hiện mỗi mắt xích chỉ có bằng chứng DB (lineage_edge_consensus consensus_status='confirmed_2plus', nguồn Marcus+DILA; lineage_edge_assertions.id=11294/17623/22292) — CHƯA có trích dẫn sử liệu đã duyệt như các mắt xích khác trong chuỗi, nên citation_status của 3 mắt xích này để 'missing' (không phải 'provided') dù đã có citation text; chain vẫn ở status='pending' cho tới khi Admin cung cấp sử liệu.",
+          "Xác nhận đường đi qua 真歇清了(A006941)/宗玨(A014330) (đã Admin duyệt 2026-11-19/20, phương án A) trước khi bật chain thành active."
         ]
       },
       "nodes": [
@@ -66,9 +66,10 @@
         {"position": 7, "person_id": "A001466", "name_zh": "投子義青"},
         {"position": 8, "person_id": "A001539", "name_zh": "芙蓉道楷"},
         {"position": 9, "person_id": "A000084", "name_zh": "丹霞子淳"},
-        {"position": 10, "person_id": "A000278", "name_zh": "天童正覺"},
-        {"position": 11, "person_id": "A014688", "name_zh": "雪竇智鑒"},
-        {"position": 12, "person_id": "A013813", "name_zh": "天童如淨"}
+        {"position": 10, "person_id": "A006941", "name_zh": "真歇清了"},
+        {"position": 11, "person_id": "A014330", "name_zh": "天童宗玨"},
+        {"position": 12, "person_id": "A014688", "name_zh": "雪竇智鑒"},
+        {"position": 13, "person_id": "A013813", "name_zh": "天童如淨"}
       ],
       "links": [
         {"from_position": 1, "to_position": 2, "from_person_id": "A009489", "to_person_id": "A010588",
@@ -90,13 +91,22 @@
          "source_edge_id": "DILA:14133", "citation": "（望月‧卷六‧附錄：048）", "citation_status": "provided"},
         {"from_position": 8, "to_position": 9, "from_person_id": "A001539", "to_person_id": "A000084",
          "source_edge_id": "DILA:11301", "citation": "（望月‧卷六‧附錄：048）", "citation_status": "provided"},
-        {"from_position": 9, "to_position": 10, "from_person_id": "A000084", "to_person_id": "A000278",
-         "source_edge_id": "DILA:11292", "citation": "（望月‧卷六‧附錄：048）", "citation_status": "provided"},
-        {"from_position": 10, "to_position": 11, "from_person_id": "A000278", "to_person_id": "A014688",
-         "source_edge_id": null, "citation": "",
+        {"from_position": 9, "to_position": 10, "from_person_id": "A000084", "to_person_id": "A006941",
+         "source_edge_id": "DILA:11294",
+         "citation": "BẰNG CHỨNG DB (không phải trích dẫn sử liệu đã duyệt): lineage_edge_consensus teacher=A000084 disciple=A006941 consensus_status='confirmed_2plus' (2/4: Marcus, DILA); lineage_edge_assertions.id=11294 (source_code=DILA, relation_type=da:isTeacherOf, raw_relation_type=dila:teacher_of, status=active, mapping_verified=1). Xác minh lại 2026-11-20 từ data/lineage.db (mode=ro). Admin CHƯA cung cấp trích dẫn sử liệu (sách cổ) riêng cho mắt xích này.",
          "citation_status": "missing",
-         "note_vi": "KHÔNG có cạnh nào (mọi nguồn) nối 天童正覺(A000278) -> 雪竇智鑒(A014688) trong lineage_edge_assertions — đã kiểm bằng SELECT trực tiếp (0 dòng), 2026-11-19. Admin cung cấp trích dẫn sử liệu riêng cho mắt xích này trước khi bật chain."},
-        {"from_position": 11, "to_position": 12, "from_person_id": "A014688", "to_person_id": "A013813",
+         "note_vi": "SỬA 2026-11-20: mắt xích MỚI, thay cho đường cũ qua 天童正覺 (đã bị loại — xem rationale). Có cạnh DB confirmed_2plus nhưng citation_status để 'missing' vì chưa có sử liệu ngoài DB."},
+        {"from_position": 10, "to_position": 11, "from_person_id": "A006941", "to_person_id": "A014330",
+         "source_edge_id": "DILA:17623",
+         "citation": "BẰNG CHỨNG DB (không phải trích dẫn sử liệu đã duyệt): lineage_edge_consensus teacher=A006941 disciple=A014330 consensus_status='confirmed_2plus' (2/4: Marcus, DILA); lineage_edge_assertions.id=17623 (source_code=DILA, relation_type=da:isTeacherOf, raw_relation_type=dila:teacher_of, status=active, mapping_verified=1). Xác minh lại 2026-11-20 từ data/lineage.db (mode=ro). Admin CHƯA cung cấp trích dẫn sử liệu (sách cổ) riêng cho mắt xích này.",
+         "citation_status": "missing",
+         "note_vi": "SỬA 2026-11-20: mắt xích MỚI, thay cho đường cũ qua 天童正覺 (đã bị loại — xem rationale). Có cạnh DB confirmed_2plus nhưng citation_status để 'missing' vì chưa có sử liệu ngoài DB."},
+        {"from_position": 11, "to_position": 12, "from_person_id": "A014330", "to_person_id": "A014688",
+         "source_edge_id": "DILA:22292",
+         "citation": "BẰNG CHỨNG DB (không phải trích dẫn sử liệu đã duyệt): lineage_edge_consensus teacher=A014330 disciple=A014688 consensus_status='confirmed_2plus' (2/4: Marcus, DILA); lineage_edge_assertions.id=22292 (source_code=DILA, relation_type=da:isTeacherOf, raw_relation_type=dila:teacher_of, status=active, mapping_verified=1). Xác minh lại 2026-11-20 từ data/lineage.db (mode=ro). Admin CHƯA cung cấp trích dẫn sử liệu (sách cổ) riêng cho mắt xích này.",
+         "citation_status": "missing",
+         "note_vi": "SỬA 2026-11-20: mắt xích MỚI, thay cho đường cũ qua 天童正覺 (đã bị loại — xem rationale). Có cạnh DB confirmed_2plus nhưng citation_status để 'missing' vì chưa có sử liệu ngoài DB."},
+        {"from_position": 12, "to_position": 13, "from_person_id": "A014688", "to_person_id": "A013813",
          "source_edge_id": "DILA:21992", "citation": "（望月‧卷六‧附錄：048）", "citation_status": "provided"}
       ]
     }

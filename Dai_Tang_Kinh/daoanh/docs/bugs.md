@@ -1142,4 +1142,24 @@ cho người đó. Người không có mục khớp (hiện tại: tất cả, v
 **CHƯA tích hợp, CHƯA Admin xác nhận DONE, CHƯA commit** (đúng ràng buộc task).
 **Nguồn:** `docs/sessions/2026-11-19_BUG-055-phase2-canonical-chains.md`.
 
+**Cập nhật 2026-11-20 — Bug verify: BUG-055 (sửa mắt xích theo DB, mục 10 session log):**
+Admin xác nhận (2026-11-19/20, phương án A) mắt xích 10 cũ `天童正覺(A000278)→雪竇智鑒
+(A014688)` là SAI (0 cạnh mọi nguồn trong `lineage_edge_assertions`/`lineage_edge_consensus`
+— đã kiểm lại). Đã sửa `canonical_chains[0]` trong
+`src_python/overrides/lineage_overrides.json` (worktree `wt/bugs`): bỏ `天童正覺` khỏi
+đường đếm; chuỗi nay đi `丹霞子淳(9)→真歇清了(10)→天童宗玨(11)→雪竇智鑒(12)→天童如淨(13)`
+— đúng đường DILA+Marcus đều xác nhận `confirmed_2plus` (`lineage_edge_consensus`:
+A000084→A006941, A006941→A014330, A014330→A014688, A014688→A013813, kèm
+`lineage_edge_assertions.id=11294/17623/22292`). KHÔNG loại `清了`/`宗玨` (đúng chỉ đạo
+Admin); cạnh `丹霞子淳→正覺` (DILA:11292) vẫn giữ nguyên trong DB, không xoá/đổi cạnh nào —
+chỉ đổi đường đếm riêng cho A013813. Chain **vẫn `status:"pending"`** — 3 mắt xích mới
+(9,10,11) chỉ có bằng chứng DB (`citation_status:"missing"`), CHƯA có trích dẫn sử liệu
+(sách cổ) ngoài DB như các mắt xích khác. Validator thật + `compute_from_canonical_chain()`
+(giả lập active trong bộ nhớ, không ghi file) xác nhận số đời = **13** — khớp kỳ vọng. Hồi
+quy: `compute()` thật cho A013813 (chain vẫn pending) = 13, không đổi so với trước khi sửa
+mắt xích. **BUG-055 vẫn MỞ** — chờ Admin cung cấp trích dẫn sử liệu cho 3 mắt xích mới rồi
+mới đổi `citation_status` thành `provided` + bật `status:"active"`. Chi tiết đầy đủ (diff,
+output validator/compute, lệnh đã chạy): `docs/sessions/2026-11-19_BUG-055-phase2-canonical-chains.md`
+mục 10.
+
 ---

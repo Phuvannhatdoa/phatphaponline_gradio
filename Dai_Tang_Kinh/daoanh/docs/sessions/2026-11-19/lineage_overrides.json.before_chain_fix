@@ -1,0 +1,104 @@
+{
+  "generated_by": "manual — BUG-055 (Admin cung cấp chuỗi Tào Động xác thực 2026-11-19); đọc bởi src_python/generation_engine_v2.py:load_lineage_overrides()",
+  "note_vi": "File chọn tay từng cạnh 代付 (truyền thay/đại phó) + chuỗi chuẩn (canonical_chains) theo từng người. KHÁC data/dharma_edges.json (T270, tự sinh lại toàn bộ mỗi lần chạy scripts/t270_label_edges.py). Không ghi đè lineage.db. File này được git theo dõi (src_python/ không bị .gitignore) — khác vị trí cũ data/dharma_edge_overrides.json (data/ bị .gitignore toàn bộ, không commit được). Mọi bản ghi trạng thái 'candidate'/'pending' — chờ Admin duyệt trước khi coi là nối pháp chính thức.",
+  "moved_from": "data/dharma_edge_overrides.json (BUG-055 phase 1, 2026-11-19) — di chuyển sang đây (phase 2, cùng ngày) để được git theo dõi. Nội dung excluded_edges/synthetic_edges giữ nguyên, không đổi.",
+  "case": "BUG-055 — 大陽警玄(A004661) nhờ 法遠(A004017) tìm người nối pháp hộ cho Tào Động; 法遠 chuyển giao cho 投子義青(A001466). 法遠 không phải thầy bổn sư/nối pháp trực tiếp của 義青 trong dòng Tào Động — ông chỉ là người trung gian đại phó.",
+  "excluded_edges": [
+    {
+      "dila_edge_id": 16554,
+      "subject_person_id": "A004661",
+      "object_person_id": "A004017",
+      "subject_name_zh": "警玄",
+      "object_name_zh": "法遠",
+      "edge_type": "proxy_entrustment",
+      "status": "candidate",
+      "rationale": "大陽警玄 cuối đời không có người nối pháp, nhờ 法遠 (vốn dòng Lâm Tế, đệ tử 葉縣歸省) TÌM người nối pháp hộ — trao y bát/phất tử, không nhận 法遠 làm đệ tử nối pháp Tào Động trực tiếp.",
+      "citation": "lineage_edge_assertions.id=3459 (nguồn MARCUS, cùng cặp A004661->A004017): 《補續高僧傳》卷7 「師以臘高無可繼法之人...於是以皮履布裰付遠，囑令求人。」; http://cbetaonline.dila.edu.tw/X77n1524_p0411c24"
+    },
+    {
+      "dila_edge_id": 14142,
+      "subject_person_id": "A004017",
+      "object_person_id": "A001466",
+      "subject_name_zh": "法遠",
+      "object_name_zh": "義青",
+      "edge_type": "proxy_transmission",
+      "status": "candidate",
+      "rationale": "法遠 truyền thay y bát/tông chỉ Tào Động của 大陽警玄 cho 義青 theo lời nhờ (đại phó), sau khi 義青 theo hầu 6 năm. 法遠 không phải thầy bổn sư Tào Động của 義青 — bổn sư của chính 法遠 là dòng Lâm Tế (葉縣歸省, DILA edge id=16555).",
+      "citation": "lineage_edge_assertions.id=3177 (nguồn MARCUS, cùng cặp A004017->A001466): 《嘉泰普燈錄》卷2 「圓鑑禪師居會聖巖...屆且師來，鑑禮延之三年。」; DILA bio A001466 tự ghi: 「參聖巖寺浮山法遠，隨侍六年，了悟洞下宗旨，法遠乃以大警玄之頂相、衣履、直裰付囑之。」"
+    }
+  ],
+  "synthetic_edges": [
+    {
+      "synthetic_id": "BUG055-caodong-canhhuyen-nghiathanh",
+      "subject_person_id": "A004661",
+      "object_person_id": "A001466",
+      "subject_name_zh": "警玄",
+      "object_name_zh": "義青",
+      "edge_type": "normal",
+      "status": "candidate",
+      "rationale": "Cạnh Tào Động chính theo đại phó: DILA tự ghi 義青 là pháp tự trực tiếp của 警玄 ('大陽玄禪師法嗣'), cạnh vật lý qua 法遠 chỉ là người chuyển giao (xem excluded_edges ở trên). Thay cho 2 cạnh bị loại (A004661->A004017->A001466) bằng 1 cạnh trực tiếp để đường đếm đời Tào Động không bị mất hẳn đường qua mốc 洞山良价.",
+      "citation": "DILA bio A001466 (people.bio, id=A001466): 「宋僧。青社李氏，大陽玄禪師（943-1027）法嗣。...參聖巖寺浮山法遠，隨侍六年，了悟洞下宗旨，法遠乃以大警玄之頂相、衣履、直裰付囑之。」 — birth/death năm của 警玄 trong câu này (943-1027) khớp đúng people.id=A004661 (943-1027); 《補續高僧傳》卷7; 《嘉泰普燈錄》卷2."
+    }
+  ],
+  "canonical_chains": [
+    {
+      "chain_id": "BUG055-CHAIN-caodong-nhu-tinh-v1",
+      "scheme_id": "caodong",
+      "target_person_id": "A013813",
+      "target_name_zh": "天童如淨",
+      "status": "pending",
+      "generation_convention": "position_in_chain (1-based); nodes[0].person_id=A009489 (洞山良价) = đời 1, khớp đúng anchor number=1 của scheme 'caodong' trong generation_v2_scheme_revisions (đã kiểm — xem docs/sessions/2026-11-19_BUG-055-phase2-canonical-chains.md). Khi status='active', compute() trả number = len(nodes) = vị trí của target trong chuỗi, KHÔNG duyệt đồ thị DILA cho người này (đoản mạch graph-walk thông thường, bỏ qua mọi đường khác trong lineage_edge_assertions).",
+      "rationale": "Admin cung cấp chuỗi Tào Động 12 nút (2026-11-19) để đếm đúng đời của 天童如淨, thay cho đường DILA hiện có (13 nút, đi qua 真歇清了 A006941 + 宗玨 A014330 giữa 丹霞子淳 và 雪竇智鑒). 9/11 mắt xích có cạnh DILA/tổng hợp thật + trích dẫn sẵn (xem links[].citation). Mắt xích thứ 10 (天童正覺 A000278 -> 雪竇智鑒 A014688) KHÔNG có bất kỳ cạnh nào trong lineage_edge_assertions (đã kiểm: 0 dòng mọi nguồn) — Admin sẽ cung cấp trích dẫn riêng. Admin cũng cần quyết định rõ việc loại 真歇清了(A006941)/宗玨(A014330) khỏi đường đếm Tào Động cho trường hợp này (2 người này KHÔNG xuất hiện trong chuỗi 12 nút này — chuỗi đi thẳng 丹霞子淳(9) -> 天童正覺(10), bỏ qua 2 nút đó).",
+      "blocking": {
+        "missing_citation_links": [10],
+        "pending_admin_decisions": [
+          "Trích dẫn sử liệu cho mắt xích 10 (天童正覺 A000278 -> 雪竇智鑒 A014688) — hiện không có cạnh nào trong DB.",
+          "Xác nhận loại 真歇清了(A006941) và 宗玨(A014330) khỏi đường đếm đời Tào Động của 天童如淨 (2 người này có cạnh DILA thật nối 丹霞子淳 -> 清了 -> 宗玨 -> 智鑒, id=11294/17623/22292 — đường đó vẫn giữ nguyên trong lineage_edge_assertions, canonical_chains chỉ THAY đường đếm cho riêng 天童如淨, không xoá/đổi cạnh DB nào)."
+        ]
+      },
+      "nodes": [
+        {"position": 1, "person_id": "A009489", "name_zh": "洞山良价"},
+        {"position": 2, "person_id": "A010588", "name_zh": "雲居道膺"},
+        {"position": 3, "person_id": "A020826", "name_zh": "同安丕"},
+        {"position": 4, "person_id": "A020827", "name_zh": "同安志"},
+        {"position": 5, "person_id": "A003665", "name_zh": "梁山緣觀"},
+        {"position": 6, "person_id": "A004661", "name_zh": "大陽警玄"},
+        {"position": 7, "person_id": "A001466", "name_zh": "投子義青"},
+        {"position": 8, "person_id": "A001539", "name_zh": "芙蓉道楷"},
+        {"position": 9, "person_id": "A000084", "name_zh": "丹霞子淳"},
+        {"position": 10, "person_id": "A000278", "name_zh": "天童正覺"},
+        {"position": 11, "person_id": "A014688", "name_zh": "雪竇智鑒"},
+        {"position": 12, "person_id": "A013813", "name_zh": "天童如淨"}
+      ],
+      "links": [
+        {"from_position": 1, "to_position": 2, "from_person_id": "A009489", "to_person_id": "A010588",
+         "source_edge_id": "DILA:19133", "citation": "（望月‧卷六‧附錄：048）", "citation_status": "provided"},
+        {"from_position": 2, "to_position": 3, "from_person_id": "A010588", "to_person_id": "A020826",
+         "source_edge_id": "DILA:20488", "citation": "（望月‧卷六‧附錄：048）", "citation_status": "provided"},
+        {"from_position": 3, "to_position": 4, "from_person_id": "A020826", "to_person_id": "A020827",
+         "source_edge_id": "DILA:27073", "citation": "（望月‧卷六‧附錄：048）", "citation_status": "provided"},
+        {"from_position": 4, "to_position": 5, "from_person_id": "A020827", "to_person_id": "A003665",
+         "source_edge_id": "DILA:15789", "citation": "（望月‧卷六‧附錄：048）", "citation_status": "provided"},
+        {"from_position": 5, "to_position": 6, "from_person_id": "A003665", "to_person_id": "A004661",
+         "source_edge_id": "DILA:15783",
+         "citation": "《景德傳燈錄》卷26：「朗州梁山緣觀禪師法嗣一人 郢州大陽山警玄禪師」", "citation_status": "provided"},
+        {"from_position": 6, "to_position": 7, "from_person_id": "A004661", "to_person_id": "A001466",
+         "source_edge_id": "SYN:BUG055-caodong-canhhuyen-nghiathanh",
+         "citation": "DILA bio A001466: 「大陽玄禪師（943-1027）法嗣...法遠乃以大警玄之頂相、衣履、直裰付囑之」; lineage_edge_assertions.id=3459/3177 (MARCUS) — 《補續高僧傳》卷7; 《嘉泰普燈錄》卷2. Xem synthetic_edges ở trên cho rationale đầy đủ (đại phó qua 法遠, không phải nối pháp trực tiếp qua ông).",
+         "citation_status": "provided"},
+        {"from_position": 7, "to_position": 8, "from_person_id": "A001466", "to_person_id": "A001539",
+         "source_edge_id": "DILA:14133", "citation": "（望月‧卷六‧附錄：048）", "citation_status": "provided"},
+        {"from_position": 8, "to_position": 9, "from_person_id": "A001539", "to_person_id": "A000084",
+         "source_edge_id": "DILA:11301", "citation": "（望月‧卷六‧附錄：048）", "citation_status": "provided"},
+        {"from_position": 9, "to_position": 10, "from_person_id": "A000084", "to_person_id": "A000278",
+         "source_edge_id": "DILA:11292", "citation": "（望月‧卷六‧附錄：048）", "citation_status": "provided"},
+        {"from_position": 10, "to_position": 11, "from_person_id": "A000278", "to_person_id": "A014688",
+         "source_edge_id": null, "citation": "",
+         "citation_status": "missing",
+         "note_vi": "KHÔNG có cạnh nào (mọi nguồn) nối 天童正覺(A000278) -> 雪竇智鑒(A014688) trong lineage_edge_assertions — đã kiểm bằng SELECT trực tiếp (0 dòng), 2026-11-19. Admin cung cấp trích dẫn sử liệu riêng cho mắt xích này trước khi bật chain."},
+        {"from_position": 11, "to_position": 12, "from_person_id": "A014688", "to_person_id": "A013813",
+         "source_edge_id": "DILA:21992", "citation": "（望月‧卷六‧附錄：048）", "citation_status": "provided"}
+      ]
+    }
+  ]
+}
