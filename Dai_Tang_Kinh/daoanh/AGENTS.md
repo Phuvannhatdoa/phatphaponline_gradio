@@ -537,3 +537,13 @@ Mọi task chạy qua Orca (điều khiển) gọi OpenCode (thực thi) phải 
    `git restore` trên mọi cây. Cần hoàn tác thì hỏi Admin.
 
 Chi tiết đầy đủ: `docs/process/ORCA_WORKFLOW.md`.
+
+
+## 22. QUY TẮC PHÂN LOẠI OPENROUTER (Admin chốt 2026-11-21)
+
+- **Dịch chính thức chỉ bằng Codex.** `FORBIDDEN_TRANSLATE_PROVIDERS = {'groq', 'gemini'}` (`scripts/t167_gateway.py`) vẫn có hiệu lực cho đường dịch lưu cache.
+- **OpenRouter chỉ dùng để PHÂN LOẠI pass/fail** trước khi gọi Codex, để tiết kiệm quota Codex. Kết quả OpenRouter **không bao giờ** được ghi vào `translation_cache` và không được dùng làm bản dịch.
+- Kết quả phân loại OpenRouter ghi vào bảng riêng (`openrouter_trial`), gồm: ID, model, pass/fail, mã lỗi định danh, thời điểm.
+- Chỉ các ID OpenRouter đã pass mới được đưa cho Codex dịch chính thức. ID fail không gọi Codex.
+- Pass của OpenRouter **không đảm bảo** Codex cũng pass. Nếu Codex vẫn bị chặn thì giữ nguyên, chờ 7075 Done rồi xử lý lại.
+- Mọi thay đổi quy tắc này phải ghi trong AGENTS.md và session log, và cần Admin xác nhận.
