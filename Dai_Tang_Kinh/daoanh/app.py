@@ -13154,6 +13154,72 @@ def api_places_vi_map_edit(place_id):
         return jsonify({'ok': False, 'error': str(e)}), 500
 
 
+@app.route('/daoanh/api/admin/namevi-map-places/lech', methods=['GET'])
+def api_namevi_places_lech():
+    """Tab 7075 (namevimap.html): các dòng namevi_map_places có chữ Hán khác với
+    places_dila cùng DILA ID. Chỉ đọc. Kèm đề xuất Codex / Gemini để Admin kiểm tay."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    page = max(1, request.args.get('page', 1, type=int))
+    per_page = min(200, max(10, request.args.get('per_page', 50, type=int)))
+    q = (request.args.get('q') or '').strip()
+    base = """FROM namevi_map_places m
+              JOIN places_dila p ON p.id = m.dila_id
+              WHERE m.name_zh IS NOT NULL AND m.name_zh <> p.name_zh"""
+    params = []
+    if q:
+        base += " AND (m.dila_id LIKE ? OR m.name_zh LIKE ? OR m.name_vi LIKE ? OR p.name_zh LIKE ?)"
+        params += [f'%{q}%'] * 4
+    conn = get_db_connection()
+    try:
+        total = conn.execute("SELECT COUNT(*) " + base, params).fetchone()[0]
+        rows = conn.execute(
+            "SELECT m.dila_id, m.name_vi, m.name_zh AS zh_cu, p.name_zh AS zh_dila, m.vn_name_status, "
+            "(SELECT c.name_vi FROM codex_place_name c WHERE c.dila_id = m.dila_id LIMIT 1) AS codex_vi, "
+            "(SELECT a.name_vi_ai FROM ai_place_name a WHERE a.dila_id = m.dila_id LIMIT 1) AS ai_vi "
+            + base + " ORDER BY m.dila_id LIMIT ? OFFSET ?",
+            params + [per_page, (page - 1) * per_page]).fetchall()
+        return jsonify({'ok': True, 'total': total, 'page': page, 'per_page': per_page,
+                        'items': [dict(r) for r in rows]})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/namevi-map-places/zh-fix', methods=['POST'])
+def api_namevi_places_zh_fix():
+    """Tab 7075: sửa chữ Hán (name_zh) của 1 dòng namevi_map_places. KHÔNG đổi
+    vn_name_status — việc Pass tách riêng (/api/places/vi-map/<id>/approve)."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    data = request.get_json(silent=True) or {}
+    long_id = ensure_long_id((data.get('dila_id') or '').strip())
+    zh = (data.get('name_zh') or '').strip()
+    if not long_id or not zh:
+        return jsonify({'ok': False, 'error': 'Thiếu dila_id hoặc name_zh'}), 400
+    if '?' in zh:
+        return jsonify({'ok': False, 'error': 'Chữ Hán còn dấu ? — nhập lại đúng ký tự'}), 400
+    conn = get_db_connection()
+    try:
+        cur = conn.execute("UPDATE namevi_map_places SET name_zh = ? WHERE dila_id = ?", (zh, long_id))
+        if cur.rowcount == 0:
+            conn.rollback()
+            return jsonify({'ok': False, 'error': f'Không có dòng namevi_map_places cho {long_id}'}), 404
+        conn.commit()
+        return jsonify({'ok': True, 'dila_id': long_id, 'name_zh': zh})
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': 'Trùng UNIQUE(name_vi, name_zh) với dòng khác'}), 409
+    except Exception as e:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
 @app.route('/daoanh/api/admin/auto_save_name', methods=['POST'])
 def auto_save_name():
     try:

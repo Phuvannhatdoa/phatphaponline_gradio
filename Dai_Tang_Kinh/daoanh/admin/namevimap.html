@@ -240,6 +240,7 @@
         <button class="da-tab"        onclick="switchTab('place', this)" id="place-tab-btn">🗺️ Place</button>
         <button class="da-tab"        onclick="switchTab('catalog', this)" id="catalog-tab-btn">📚 Catalog</button>
         <button class="da-tab"        onclick="switchTab('workverify', this)" id="workverify-tab-btn">✍️ Xác minh tác giả</button>
+        <button class="da-tab"        onclick="switchTab('lech', this)" id="lech-tab-btn">7075</button>
     </div>
 
     <div class="success-message" id="success-msg"></div>
@@ -850,6 +851,30 @@
     </div><!-- /tab-xcm -->
 
     <!-- ════════════════════════════════════════
+         TAB 7075: dòng namevi_map_places lệch chữ Hán so với DILA
+         ════════════════════════════════════════ -->
+    <div id="tab-lech" class="tab-panel">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0">
+            <input id="lech-search" type="search" placeholder="🔍 DILA ID, Hán, tên Việt…"
+                   style="padding:6px 10px;min-width:260px" oninput="lechSearchDebounce(this.value)">
+            <span id="lech-total" style="font-size:12px;color:var(--text-muted)"></span>
+        </div>
+        <p style="font-size:12px;color:var(--text-muted);margin:4px 0 10px">
+            Hán trong bảng khác Hán DILA cùng mã. Admin kiểm tay: sửa Hán và/hoặc tên Việt,
+            rồi bấm <b>Lưu</b> (chỉ ghi) hoặc <b>✓ Pass</b> (ghi + xác nhận).
+        </p>
+        <table class="etl-ba-table">
+            <thead><tr>
+                <th>DILA ID</th><th>Hán trong bảng (sửa)</th><th>Hán DILA (chuẩn)</th>
+                <th>Tên Việt (sửa)</th><th>Claude (Codex)</th><th>Gemini</th>
+                <th>Trạng thái</th><th>Hành động</th>
+            </tr></thead>
+            <tbody id="lech-body"><tr><td colspan="8">Đang tải…</td></tr></tbody>
+        </table>
+        <div id="lech-pager" style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin:12px 0"></div>
+    </div><!-- /tab-lech -->
+
+    <!-- ════════════════════════════════════════
          TAB 5: PLACE (T427 — giai đoạn 1)
          ════════════════════════════════════════ -->
     <div id="tab-place" class="tab-panel">
@@ -1213,6 +1238,9 @@
         }
         if (name === 'catalog') {
             if (!_catalogLoaded) { _catalogLoaded = true; catalogLoad(1); }
+        }
+        if (name === 'lech') {
+            if (!_lechLoaded) { _lechLoaded = true; lechLoad(1); }
         }
         if (name === 'workverify') {
             if (!_wvLoaded) { _wvLoaded = true; wvLoad(1); }
@@ -3384,5 +3412,106 @@
     // ── boot ──
     init();
     </script>
+
+<script>
+// ── TAB 7075 — kiểm tay chữ Hán + tên Việt lệch DILA, rồi Pass ──────────────
+let _lechLoaded = false, _lechPage = 1, _lechQ = '', _lechTimer = null;
+function lechEsc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function lechSearchDebounce(v) {
+    clearTimeout(_lechTimer);
+    _lechTimer = setTimeout(() => { _lechQ = (v || '').trim(); lechLoad(1); }, 400);
+}
+async function lechLoad(page) {
+    _lechPage = page;
+    const tb = document.getElementById('lech-body');
+    tb.innerHTML = '<tr><td colspan="8">Đang tải…</td></tr>';
+    const params = new URLSearchParams({page: page, per_page: 50, q: _lechQ});
+    try {
+        const r = await fetch(API + '/daoanh/api/admin/namevi-map-places/lech?' + params, {
+            headers: {'X-Session-Token': getToken()}});
+        const d = await r.json();
+        if (!d.ok) { tb.innerHTML = `<tr><td colspan="8">Lỗi: ${lechEsc(d.error)}</td></tr>`; return; }
+        document.getElementById('lech-total').textContent = `Tổng ${d.total.toLocaleString()} dòng lệch chữ Hán`;
+        tb.innerHTML = d.items.length ? d.items.map(lechRowHtml).join('')
+                                      : '<tr><td colspan="8">Không còn dòng nào</td></tr>';
+        lechPager(d.total, page);
+    } catch (e) {
+        tb.innerHTML = `<tr><td colspan="8">Lỗi kết nối: ${lechEsc(e.message)}</td></tr>`;
+    }
+}
+function lechRowHtml(it) {
+    const id = lechEsc(it.dila_id);
+    const st = it.vn_name_status === 'reviewed' ? '✓ Đã Pass' : 'Chưa Pass';
+    return `<tr data-dila-id="${id}" data-zh-dila="${lechEsc(it.zh_dila)}">
+        <td>${id}</td>
+        <td><input class="lech-zh" value="${lechEsc(it.zh_cu)}" style="width:9em"></td>
+        <td>${lechEsc(it.zh_dila)}</td>
+        <td><input class="lech-vi" value="${lechEsc(it.name_vi)}" style="width:14em"></td>
+        <td>${lechEsc(it.codex_vi || '—')}</td>
+        <td>${lechEsc(it.ai_vi || '—')}</td>
+        <td>${st}</td>
+        <td style="white-space:nowrap">
+            <button onclick="lechSave(this)">💾 Lưu</button>
+            <button onclick="lechPass(this)" style="border-color:#22c55e;color:#22c55e">✓ Pass</button>
+        </td></tr>`;
+}
+async function lechSaveRow(tr) {
+    const id = tr.dataset.dilaId;
+    const zh = tr.querySelector('.lech-zh').value.trim();
+    const vi = tr.querySelector('.lech-vi').value.trim();
+    const hdr = {'Content-Type': 'application/json', 'X-Session-Token': getToken()};
+    const r1 = await fetch(API + '/daoanh/api/admin/namevi-map-places/zh-fix', {
+        method: 'POST', headers: hdr, body: JSON.stringify({dila_id: id, name_zh: zh})});
+    const d1 = await r1.json();
+    if (!d1.ok) throw new Error(d1.error || 'Lưu Hán thất bại');
+    if (vi) {
+        const r2 = await fetch(API + '/daoanh/api/places/vi-map/' + encodeURIComponent(id) + '/edit', {
+            method: 'POST', headers: hdr, body: JSON.stringify({name_vi: vi})});
+        const d2 = await r2.json();
+        if (!d2.ok) throw new Error(d2.error || 'Lưu tên Việt thất bại');
+    }
+    return {id, zh, vi};
+}
+async function lechSave(btn) {
+    const tr = btn.closest('tr');
+    btn.disabled = true;
+    try {
+        await lechSaveRow(tr);
+        tr.querySelector('td:nth-child(7)').textContent = 'Đã lưu, chưa Pass';
+    } catch (e) { alert('Lỗi: ' + e.message); }
+    finally { btn.disabled = false; }
+}
+async function lechPass(btn) {
+    const tr = btn.closest('tr');
+    btn.disabled = true;
+    try {
+        const {id} = await lechSaveRow(tr);
+        const r = await fetch(API + '/daoanh/api/places/vi-map/' + encodeURIComponent(id) + '/approve', {
+            method: 'POST', headers: {'Content-Type': 'application/json', 'X-Session-Token': getToken()}, body: '{}'});
+        const d = await r.json();
+        if (!d.ok) throw new Error(d.error || 'Pass thất bại');
+        tr.style.transition = 'opacity .4s'; tr.style.opacity = '0';
+        setTimeout(() => tr.remove(), 400);
+    } catch (e) { alert('Lỗi: ' + e.message); btn.disabled = false; }
+}
+function lechPager(total, page) {
+    const pages = Math.max(1, Math.ceil(total / 50));
+    const el = document.getElementById('lech-pager');
+    el.innerHTML = '';
+    const mk = (label, p, active) => {
+        const b = document.createElement('button');
+        b.textContent = label;
+        if (active) b.style.cssText = 'background:#d97706;color:#020617';
+        b.onclick = () => lechLoad(p);
+        el.appendChild(b);
+    };
+    if (page > 1) mk('‹ Trước', page - 1, false);
+    const s = Math.max(1, page - 2), e = Math.min(pages, page + 2);
+    for (let i = s; i <= e; i++) mk(String(i), i, i === page);
+    if (page < pages) mk('Sau ›', page + 1, false);
+}
+</script>
 </body>
 </html>
