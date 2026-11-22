@@ -27,9 +27,9 @@
 
         /* ── TABBAR ── */
         .da-tabbar {
-            display: flex; gap: 0; border-bottom: 2px solid var(--border);
+            display: flex; flex-wrap: wrap; gap: 0; border-bottom: 2px solid var(--border);
             margin: 14px 0 0; background: var(--bg-sidebar);
-            border-radius: 8px 8px 0 0; overflow: hidden;
+            border-radius: 8px 8px 0 0;
         }
         .da-tab {
             font-size: 13px; font-weight: 600; padding: 10px 22px;
@@ -2417,6 +2417,7 @@
     // ════════════════════════════════════
     let _xcmLoaded = false, _xcmPage = 1, _xcmQ = '', _xcmSearchTimer = null;
     let _xcmFilter = '';   // '' = tất cả chưa pass | 'rejected' = chỉ đã từ chối
+    let _xcmReqSeq = 0;    // guard race: bỏ render phản hồi cũ khi đã có request mới hơn
 
     function xcmSearchDebounce() {
         clearTimeout(_xcmSearchTimer);
@@ -2482,6 +2483,7 @@
 
     async function xcmLoad(page) {
         _xcmPage = page;
+        const reqId = ++_xcmReqSeq;   // đánh dấu request này; phản hồi cũ hơn sẽ bị bỏ qua khi về
         const tbody  = document.getElementById('xcm-body');
         const pagEl  = document.getElementById('xcm-pagination');
         const totEl  = document.getElementById('xcm-total-label');
@@ -2506,6 +2508,7 @@
                 headers: {'X-Session-Token': getToken()}
             });
             const d = await r.json();
+            if (reqId !== _xcmReqSeq) return;   // đã có request mới hơn (đổi trang nhanh) — bỏ phản hồi cũ, không render
             if (!d.ok) throw new Error(d.error || 'API lỗi');
 
             if (totEl) totEl.textContent = `${d.total.toLocaleString()} mục`;
@@ -2605,6 +2608,7 @@
             }
 
         } catch(e) {
+            if (reqId !== _xcmReqSeq) return;   // request cũ lỗi sau khi đã có request mới hơn — không ghi đè
             if (tbody) tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--danger);padding:16px">Lỗi: ${e.message}</td></tr>`;
         }
     }
