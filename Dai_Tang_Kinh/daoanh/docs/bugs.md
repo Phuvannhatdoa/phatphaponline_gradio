@@ -2213,3 +2213,121 @@ dry-run, **CHƯA ghi DB** (bị nền tảng chặn `--apply`, không phải t�
 Chưa commit, chưa tích hợp, chưa Admin xác nhận DONE.
 
 ---
+
+## BUG-058 / BUG-059 — Tái diễn ngày 2026-11-22: kiểm chứng lại trên cổng 8083/API 5012 (frontend+API worktree `wt/bugs`, đọc DB thật cây chính), SAU commit `2d000173` — KHÔNG reproduce như Admin mô tả, 1 điểm cần Admin quyết
+
+**Bối cảnh:** Admin báo lỗi còn tái diễn sau khi đã commit BUG-057/058/059/060
+(`2d000173`). Kiểm lại đúng 2 case Admin nêu, trên server đã khởi động lại với code mới
+nhất (cổng 8083 frontend, API 5012, `app.py` chạy từ worktree `wt/bugs`, đọc DB thật).
+Dùng Browser pane thật (click/điều hướng, không JS inject để tạo bằng chứng — chỉ dùng
+`javascript_tool` để ĐỌC DOM/innerText phục vụ điều tra, không dùng thay cho ảnh/thao tác
+thật), network log, console log. Không sửa code (không có gì cần sửa — xem kết luận),
+không ghi DB, không commit.
+
+### Triệu chứng 1 (BUG-058) — "results is not defined" — KHÔNG còn tái hiện
+
+- **Case Admin nêu:** `http://127.0.0.1:8083/daoanh/places.html?mode=lineage&focus=A000294&lm=tree`
+  (玄奘/Huyền Trang). Xác nhận qua API `GET /daoanh/api/admin/ttl_v2/generation/calculate/A000294`
+  (cổng 5012): đúng điều kiện kích hoạt bug cũ — **toàn bộ** hệ truyền thừa trả
+  `"number":null` (Tào Động, Thiền Tông Ca Diếp 1, Thiền Tông Thích Ca 1 …) — case này lẽ
+  ra phải trúng lỗi nếu code cũ (trước BUG-058) còn tồn tại.
+- **Mở trình duyệt thật, điều hướng đúng URL, đợi tải xong:** panel trái "Pháp hệ ·
+  Huyền Trang" hiển thị đúng quicklist pháp mạch (Di Lặc Bồ Tát → … → Huyền Trang), **không
+  có** dòng "results is not defined" ở bất kỳ đâu trong `#lineage-sidebar`.
+  `innerText` đọc trực tiếp từ DOM (`#lineage-sidebar`) xác nhận không có chuỗi lỗi.
+- `read_console_messages(onlyErrors)` → không có lỗi JS nào.
+- Kiểm `#lineage-gen-v2-inline`/`#lineage-gen-v2-body` (panel phụ "Truyền Thừa · Đời thứ
+  N" — đúng chỗ BUG-058 từng lỗi): `wrap.style.display=""` (vẫn hiện khung), `body.innerHTML=""`
+  (trống, không có lỗi) — đúng hành vi fix BUG-058 đã mô tả trong code (giữ wrap, chỉ để
+  trống khi lọc xong còn 0 kết quả).
+- Đối chứng thêm 2 case gốc của BUG-058 (A009590 Pháp Thận, cùng điều kiện all-null) và
+  A020304 — browser thật, không lỗi, console sạch.
+- **Xem lại source** `admin/places-generation-v2.js` (dòng 27-44, `renderInto()`): patch
+  BUG-058 (biến `rawResults` giữ mảng gốc, `if(!rawResults||!rawResults.length)`) **vẫn
+  còn nguyên trong working tree**, không bị ai sửa/revert lại dòng cũ `if(!results.length)`.
+  `curl -I` file này qua cổng 8083: `Cache-Control: no-cache`, `ETag` đổi theo
+  `Last-Modified` thật — loại khả năng browser cache file JS cũ ở phía SERVER (nếu Admin
+  vẫn thấy lỗi trên máy thật, nhiều khả năng là cache phía TRÌNH DUYỆT của Admin — đề nghị
+  Ctrl+F5/hard refresh hoặc mở cửa sổ ẩn danh rồi thử lại, không phải lỗi code).
+- Chỉ có **1 bản duy nhất** của `places-generation-v2.js` trong repo (không có bản backup/
+  minified nào khác bị serve nhầm).
+
+**Kết luận triệu chứng 1:** Patch BUG-058 (commit `2d000173`) đang hoạt động đúng trên
+server hiện tại. Không tìm thấy nguyên nhân gây tái diễn ở tầng code/API. Nếu Admin vẫn
+thấy lỗi trên trình duyệt của mình, đây nhiều khả năng là cache trình duyệt phía client
+(không phải cache server — đã loại ở trên) — cần Admin xác nhận lại SAU khi hard refresh.
+
+### Triệu chứng 2 (BUG-059) — tên 4 chữ đời 33/34/35 của A020017 — ĐÃ ĐÚNG như kỳ vọng; phát hiện 1 điểm khác (đời 36) cần Admin quyết, không phải lỗi mới
+
+- **Case:** `http://127.0.0.1:8083/daoanh/places.html?mode=lineage&focus=A020017&lm=tree`
+  (汾州石樓, tab mặc định đang chọn: **Cây DILA**).
+- **API thật** `GET /daoanh/api/monk/A020017/ancestor-path?root=A001719&trees=dila`
+  (cổng 5012) — bảng `display_name` từng đời trong `path[]`:
+
+  | # | id | name_vi (DB gốc) | display_name.primary | is_formal_name | name_source |
+  |---|---|---|---|---|---|
+  | 0 (đời 33) | A001719 | Huệ Năng | **Đại Giám Huệ Năng** | true | DILA_ALTNAME |
+  | 1 (đời 34) | A003666 | Hành Tư | **Thanh Nguyên Hành Tư** | true | DILA_ALTNAME |
+  | 2 (đời 35) | A010291 | Hi Thiên | **Thạch Đầu Hy Thiên** | true | DILA |
+  | 3 (đời 36, tâm) | A020017 | Phần Châu Thạch Lâu (field `name_vi` cấp node, xem bên dưới) | **Thạch Lầu** | true | DILA (`verification_status=dila_raw`) |
+
+- **Trình duyệt thật (browser pane), điều hướng đúng URL, đọc `#lineage-sidebar.innerText`:**
+  ```
+  Pháp hệ · Thạch Lầu A020017
+  Truyền Thừa Thiền Tông · Đời thứ 36
+  🔱 Đại Giám Huệ Năng ↓ · Thanh Nguyên Hành Tư ↓ 🔱 Thạch Đầu Hy Thiên ↓ ◈ Thạch Lầu
+  ```
+  → quicklist hiện ĐÚNG tên 4 chữ cho đời 33/34/35 như Admin kỳ vọng ("Đại Giám Huệ
+  Năng", "Thanh Nguyên Hành Tư", "Thạch Đầu Hy Thiên") — **không còn** tên 2 chữ như mô tả
+  trong báo cáo lỗi của Admin. `read_console_messages` sạch.
+  (Ghi chú UI: quicklist hiện tại KHÔNG còn in tiền tố "Đời thứ N -" trước mỗi tên như
+  định dạng Admin mô tả trong case gốc — đây là định dạng hiện tại của
+  `#lineage-quicklist`/`_t86NodeLabel`, không liên quan đến nguồn tên; số đời tổng hiện ở
+  dòng tiêu đề "Truyền Thừa … · Đời thứ N" riêng.)
+
+**Vì sao đời 33/34/35 đã đúng (root cause của việc ĐÃ FIX):** `api_monk_ancestor_path()`
+(app.py, nhánh `view_name=='dila'`, ~dòng 8178-8187) áp `_t530_dila_altname_upgrade()`
+cho **TẤT CẢ** node trong chuỗi (kể cả node tâm, không riêng tổ tiên) — hàm này nâng tên
+2 chữ DILA gốc lên 4 chữ bằng cách tìm trong `alt_names` (Tên khác DILA) một biến thể
+4 chữ [núi/đạo tràng hoặc thuỵ hiệu] + [pháp hiệu 2 chữ hiện có], theo đúng quy tắc Admin
+đã chốt ở BUG-057 (phân biệt địa danh/núi hợp lệ vs đơn vị hành chính N/A). Đây chính là
+patch BUG-059 Phiên 5 đã đưa vào `2d000173` — đang hoạt động đúng.
+
+**Phát hiện thêm (không phải lỗi mới, là hệ quả của guard đã có sẵn) — đời 36 (chính
+A020017) chỉ còn "Thạch Lầu" (2 chữ), không ra "Phần Châu Thạch Lâu" như Admin từng thấy:**
+
+- `people.name_zh` của A020017 = `石樓` (2 chữ), `people.name_vi` = `Thạch Lầu` (xác nhận
+  qua `GET /daoanh/api/person/A020017/profile`) — đây là dữ liệu DILA gốc thật, không phải
+  lỗi đọc nhầm.
+- `_t530_dila_altname_4char()` (app.py ~dòng 7983-8076) tìm trong `alt_names` của
+  A020017 ứng viên 4 chữ kết thúc bằng `石樓` → có `汾州石樓` (Phần Châu + Thạch Lâu), khớp
+  CHÍNH XÁC (`exact_matches`). Nhưng ứng viên này bị **guard `_T530_ADMIN_SUFFIX`** (app.py
+  dòng 7929, tập `州郡府縣道路省`) loại ngay ở bước lọc `candidates` (dòng 8022): 2 ký tự
+  đầu `汾州` kết thúc bằng `州` (châu — đơn vị hành chính), đúng tinh thần guard Admin đã
+  chốt ở BUG-057 (ví dụ tiền lệ ghi rõ trong code: "眉州黃龍" của A020304 bị loại cùng lý
+  do). Vì vậy không có ứng viên hợp lệ → giữ nguyên 2 chữ gốc `Thạch Lầu`.
+- "Phần Châu Thạch Lâu" mà Admin từng thấy ở đời 36 **không đến từ nguồn DILA** — đó là
+  `node.name_vi` cấp trên do `_t86_person_info()` gắn (app.py ~dòng 6441-6490), ưu tiên
+  `marcus_reference.label_vi` TRƯỚC `people.name_vi` khi 2 giá trị khác nhau. Đây CHÍNH LÀ
+  loại rò rỉ mà BUG-057/BUG-059 được tạo ra để chặn cho tab Cây DILA (xem comment app.py
+  dòng 7025-7029: "node.name_vi cấp trên có thể bị marcus_reference đè… tab Cây DILA
+  không được lấy tên từ nguồn ngoài DILA"). Tức là: giá trị "Phần Châu Thạch Lâu" Admin
+  từng thấy là tên **chưa qua xác minh DILA** (nguồn Marcus), còn "Thạch Lầu" hiện tại là
+  tên DILA gốc trung thực — đúng tinh thần "không suy đoán, không lấy ngoài nguồn DILA cho
+  tab này" đã chốt, nhưng NGẮN HƠN tên Admin quen thấy.
+
+**Việc cần Admin quyết (không tự sửa):** `汾州` (Phần Châu) có nên được xem là một biến
+thể "địa danh hợp lệ" để ghép (như các trường hợp "Thạch Đầu", "Thanh Nguyên" đã chấp
+nhận) thay vì bị loại cùng nhóm với "đơn vị hành chính" — hay giữ nguyên guard hiện tại
+(chỉ chấp nhận núi/đạo tràng/thuỵ hiệu, loại châu/quận/phủ/huyện/đạo/lộ/tỉnh) và chấp nhận
+A020017 hiển thị 2 chữ "Thạch Lầu" ở tab Cây DILA (tab TTL/Chồng cây vẫn có thể ra tên dài
+hơn qua nguồn khác nếu Admin muốn). Đây là quyết định quy tắc học thuật/biên tập, không
+phải bug kỹ thuật — agent không tự đổi guard `_T530_ADMIN_SUFFIX`.
+
+**Trạng thái:** Đã kiểm chứng lại đầy đủ bằng trình duyệt thật + API thật trên cổng
+8083/5012, SAU commit `2d000173`. Không sửa code (không có lỗi kỹ thuật cần sửa cho cả 2
+triệu chứng Admin nêu) — chỉ phát hiện 1 điểm cần Admin quyết (đời 36 A020017). Không
+commit, không ghi DB, không tích hợp, chưa đóng BUG-058/BUG-059 (chờ Admin xác nhận trên
+giao diện thật của Admin, đặc biệt sau khi hard refresh cho triệu chứng 1).
+
+---
