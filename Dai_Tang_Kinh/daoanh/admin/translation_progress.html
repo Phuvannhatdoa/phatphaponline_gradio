@@ -816,12 +816,17 @@ function switchPage(id, btn) {
 }
 
 /* Deep-link: mở sẵn 1 tab qua #<id> hoặc ?tab=<id> (dùng bởi redirect từ t50-progress.html cũ).
-   Chỉ áp dụng cho id hợp lệ trong TAB_REGISTRY, khác 'progress' (đã active sẵn). */
+   Chỉ áp dụng cho id hợp lệ trong TAB_REGISTRY, khác 'progress' (đã active sẵn).
+   Admin yêu cầu (2026-11-22): khi mở trang KHÔNG kèm hash/?tab nào (URL trần),
+   mặc định mở tab "Dịch ID Person" thay vì "Tiến Độ Dịch". Mọi deep-link có
+   hash/?tab (kể cả #t50 trỏ vào mục T50 — Dịch Kinh, #nexus, ?tab=place, …)
+   giữ nguyên hành vi cũ, không đổi — ít phá luồng hiện tại nhất. */
 (function openTabFromLocation() {
   let id = (location.hash || '').replace(/^#/, '').trim().toLowerCase();
   if (!id) {
     try { id = (new URLSearchParams(location.search)).get('tab') || ''; } catch (e) { id = ''; }
   }
+  if (!id) id = 'person';
   if (id && TAB_REGISTRY[id] && id !== 'progress') {
     const btn = document.getElementById('pagetab-' + id);
     if (btn) switchPage(id, btn);
