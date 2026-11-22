@@ -13164,10 +13164,18 @@ def api_namevi_places_lech():
     page = max(1, request.args.get('page', 1, type=int))
     per_page = min(200, max(10, request.args.get('per_page', 50, type=int)))
     q = (request.args.get('q') or '').strip()
+    # Admin 2026-11-22: cột "Trạng thái" — ID đã ✓ Đã Pass (vn_name_status='reviewed')
+    # mặc định ẩn để tiết kiệm không gian, cùng pattern hide_pass đã dùng ở tab Catalog
+    # (T520, dòng ~17505-17508 / ~18164). Checkbox FE gửi hide_pass=1/0 (không phải
+    # 'true'/'false') — giữ đúng convention đó. Lọc ở SQL (không phải client) để
+    # total/pagination đúng.
+    hide_pass = (request.args.get('hide_pass', '1') or '1') != '0'
     base = """FROM namevi_map_places m
               JOIN places_dila p ON p.id = m.dila_id
               WHERE m.name_zh IS NOT NULL AND m.name_zh <> p.name_zh"""
     params = []
+    if hide_pass:
+        base += " AND m.vn_name_status IS NOT 'reviewed'"
     if q:
         base += " AND (m.dila_id LIKE ? OR m.name_zh LIKE ? OR m.name_vi LIKE ? OR p.name_zh LIKE ?)"
         params += [f'%{q}%'] * 4

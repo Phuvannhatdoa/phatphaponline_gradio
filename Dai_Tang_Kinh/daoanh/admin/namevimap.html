@@ -857,6 +857,10 @@
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0">
             <input id="lech-search" type="search" placeholder="🔍 DILA ID, Hán, tên Việt…"
                    style="padding:6px 10px;min-width:260px" oninput="lechSearchDebounce(this.value)">
+            <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text-muted);cursor:pointer">
+                <input type="checkbox" id="lech-hide-pass" checked onchange="lechLoad(1)" style="accent-color:var(--primary)">
+                Ẩn đã Pass
+            </label>
             <span id="lech-total" style="font-size:12px;color:var(--text-muted)"></span>
         </div>
         <p style="font-size:12px;color:var(--text-muted);margin:4px 0 10px">
@@ -3427,7 +3431,8 @@ async function lechLoad(page) {
     _lechPage = page;
     const tb = document.getElementById('lech-body');
     tb.innerHTML = '<tr><td colspan="8">Đang tải…</td></tr>';
-    const params = new URLSearchParams({page: page, per_page: 50, q: _lechQ});
+    const hidePass = document.getElementById('lech-hide-pass')?.checked !== false;
+    const params = new URLSearchParams({page: page, per_page: 50, q: _lechQ, hide_pass: hidePass ? '1' : '0'});
     try {
         const r = await fetch(API + '/daoanh/api/admin/namevi-map-places/lech?' + params, {
             headers: {'X-Session-Token': getToken()}});
