@@ -718,21 +718,32 @@ def _check_canonical_invention(output: str, lock: list[CanonicalLockEntry],
     for t in ('đạisư', 'hòathượng', 'thiềnsư', 'trưởnglão', 'ngài', 'thích'):
         all_allowed.add(t)
 
-    # Severity: chỉ HARD khi lock có ít nhất 1 entry LOCKED (authority thật).
-    # Nếu lock chỉ có CANDIDATE/UNKNOWN → WARN: theo SPEC §3.1
-    # "name_vi_auto / auto_transliterate / local_translate (conf 0.5–0.7)
-    #  → CANDIDATE (không LOCK, **không HARD_FAIL khi LLM khác** — vào hàng
-    #  đợi admin_namevi_queue để human duyệt)" và §6.3 hàng 4
-    # "flag CANONICAL_INVENTION **cảnh báo** → draft only".
-    has_locked = any(e.status == 'LOCKED' for e in (lock or []))
-    severity = 'HARD' if has_locked else 'WARN'
-
+    # [Admin chốt 2026-11-22, T166 cổng danh tính] Severity PHẢI theo TỪNG tên
+    # bịa, KHÔNG theo "lock (toàn bộ source_text) có LOCKED nào không" như bản
+    # cũ dưới đây (bug đã xác minh bằng DB thật — xem
+    # tests/test_t166_invention_severity.py ca A000108): `lock` được build từ
+    # CẢ bio dài (build_canonical_lock(conn, _res_src) — app.py:23110), nên
+    # chỉ cần CHÍNH người đang dịch có tên (`people.name_zh`) đã LOCKED (rất
+    # thường gặp — ví dụ A000108 '仁勇'→'Nhân Dũng' LOCKED) thì MỌI tên bịa
+    # KHÁC trong bio (nhân vật được bio nhắc tới, không có authority — ví dụ
+    # 'Phương Hội'/'Bạch Vân'/'Bảo Ninh' tách từ 方會/白雲/保寧 trong bio
+    # A000108, cả 3 đều chỉ UNKNOWN_REVIEW, không hề liên quan tới entry
+    # LOCKED của chính A000108) đều bị gắn severity='HARD' — chặn lưu (422
+    # identity_failed) sai, không phải lỗi thật.
+    #
+    # Fix: HARD CHỈ khi tên bịa THẬT SỰ "đụng" 1 entry LOCKED — có chung ít
+    # nhất 1 từ nội dung (bỏ từ chức vị _TITLE_TOKENS) với canonical_value của
+    # entry đó (rủi ro LLM đổi/viết sai 1 tên ĐÃ khoá, ví dụ tên khoá "Pháp
+    # Vân" bị LLM bịa thành "Pháp Mây" — share từ "Pháp" → vẫn HARD). Không
+    # đụng entry LOCKED nào → WARN (vào hàng đợi review, KHÔNG 422) — đúng ý
+    # SPEC §6.3 "cảnh báo" cho tên hoàn toàn không liên quan tới authority.
     for name in rendered:
         if _phrase_matches_any_allowed(name, all_allowed):
             continue
         norm = normalize_vi(name)
         if not norm:
             continue
+        severity = 'HARD' if _invention_collides_with_locked(name, lock) else 'WARN'
         issues.append({
             'code': 'CANONICAL_INVENTION',
             'severity': severity,
@@ -740,6 +751,29 @@ def _check_canonical_invention(output: str, lock: list[CanonicalLockEntry],
             'message': f'Tên người tự sáng tạo không có trong authority: {name}',
         })
     return issues
+
+
+def _invention_collides_with_locked(name: str, lock: list[CanonicalLockEntry]) -> bool:
+    """True nếu tên bịa `name` (đã chắc KHÔNG khớp allowed_vi_set — nếu khớp
+    thì `_phrase_matches_any_allowed` đã lọc trước khi hàm này được gọi) có
+    chung ÍT NHẤT 1 từ nội dung (bỏ từ chức vị `_TITLE_TOKENS`) với
+    `canonical_value` của MỘT entry đang `status == 'LOCKED'` trong `lock`.
+    Đây là tiêu chí "tên đụng mục LOCKED" theo quyết định Admin 2026-11-22 —
+    không dùng so khớp đầy đủ như `_phrase_matches_any_allowed` (tên đã chắc
+    không khớp đầy đủ rồi) mà chỉ cần trùng 1 từ nội dung là đủ nghi vấn giữ
+    HARD (tên bịa gần giống/đổi 1 chữ của tên đã khoá); không trùng từ nào
+    thì không có gì để "đụng" → WARN."""
+    name_words = {w.lower() for w in name.split() if w.lower() not in _TITLE_TOKENS}
+    if not name_words:
+        return False
+    for e in (lock or []):
+        if e.status != 'LOCKED' or not e.canonical_value:
+            continue
+        locked_words = {w.lower() for w in e.canonical_value.split()
+                         if w.lower() not in _TITLE_TOKENS}
+        if name_words & locked_words:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
