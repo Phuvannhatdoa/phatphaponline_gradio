@@ -482,6 +482,14 @@
     <table>
       <thead>
         <tr>
+          <!-- Cột "Ưu tiên" (2026-11-22, yêu cầu admin): chỉ tính lại từ field ĐÃ CÓ
+               trong /daoanh/api/dila/persons (has_bio_zh/dila_card_done/dila_card_cached/
+               draft_status) — không thêm route mới. ▲ = đúng điều kiện đang hiện nút
+               "Dịch ngay" (psIsReady, khớp psClientMatch('pending')). Bấm tiêu đề để
+               đảo chiều sắp xếp (▲ trước / ▼ trước / về thứ tự API) — CHỈ áp dụng cho
+               trang đang xem (phân trang phía server, PS_LIMIT=50 dòng/trang), không
+               gọi thêm API và không sắp xếp toàn bộ danh sách. -->
+          <th id="ps-th-priority" style="width:76px;cursor:pointer;user-select:none" onclick="psToggleSortPriority()" title="Bấm để sắp xếp theo mức ưu tiên dịch. ▲ Sẵn sàng = có Hán văn, chưa Đủ trường, chưa có bản cache, không có nháp cũ (đúng điều kiện hiện nút &quot;Dịch ngay&quot;). ▼ Chưa sẵn sàng = các trường hợp còn lại. CHỈ sắp xếp trong trang hiện tại (không sắp xếp toàn bộ danh sách đã phân trang). ▲ KHÔNG đảm bảo dịch thành công — cổng danh tính T166 (422 identity_failed) chỉ kiểm được SAU khi dịch xong.">Ưu tiên</th>
           <th style="width:90px">DILA ID</th>
           <th>Tên Hán</th>
           <th style="width:160px">Tên Việt</th>
@@ -491,7 +499,7 @@
           <th style="width:100px">Hành động</th>
         </tr>
       </thead>
-      <tbody id="ps-body"><tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px">Đang tải…</td></tr></tbody>
+      <tbody id="ps-body"><tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px">Đang tải…</td></tr></tbody>
     </table>
   </div>
   <div class="pager" id="ps-pager"></div>
@@ -1503,6 +1511,39 @@ function psClientMatch(it) {
   return true;
 }
 
+// Cột "Ưu tiên" (2026-11-22, yêu cầu admin): ▲ Sẵn sàng = ĐÚNG điều kiện psRenderRows
+// đang dùng để hiện nút "Dịch ngay" (has_bio_zh && !dila_card_done && !dila_card_cached
+// && !draft_status) — khớp luôn với psClientMatch('pending') ở trên, không bịa tiêu
+// chí mới. Chỉ dùng field đã có trong /daoanh/api/dila/persons, không thêm route.
+// LƯU Ý (ghi cả vào tooltip cột): cổng danh tính T166 (422 identity_failed) chỉ kiểm
+// được SAU khi dịch xong — ▲ không đảm bảo dịch thành công.
+function psIsReady(it) {
+  return !!it.has_bio_zh && !it.dila_card_done && !it.dila_card_cached && !it.draft_status;
+}
+
+// _psSortDir: 0 = giữ thứ tự API trả về; 1 = ▲ Sẵn sàng lên trước; -1 = ▼ Chưa sẵn
+// sàng lên trước. _psCurrentItems/_psCurrentHiddenCount = trang hiện tại (sau khi đã
+// lọc client + ẩn "Đủ Trường") để sắp xếp lại KHÔNG cần gọi lại API — xem ghi chú
+// isClientFilter/PS_LIMIT ở psLoadList: đây vẫn chỉ là sắp xếp trong phạm vi 1 trang.
+let _psSortDir = 0;
+let _psCurrentItems = [];
+let _psCurrentHiddenCount = 0;
+
+function psSortedItems(items) {
+  if (!_psSortDir) return items;
+  const ready = items.filter(psIsReady);
+  const notReady = items.filter(it => !psIsReady(it));
+  return _psSortDir === 1 ? ready.concat(notReady) : notReady.concat(ready);
+}
+
+function psToggleSortPriority() {
+  // Bấm tiêu đề cột "Ưu tiên": chu trình 0 (thứ tự API) → 1 (▲ trước) → -1 (▼ trước) → 0.
+  _psSortDir = _psSortDir === 0 ? 1 : (_psSortDir === 1 ? -1 : 0);
+  const th = document.getElementById('ps-th-priority');
+  if (th) th.textContent = _psSortDir === 1 ? 'Ưu tiên ▲' : (_psSortDir === -1 ? 'Ưu tiên ▼' : 'Ưu tiên');
+  psRenderRows(psSortedItems(_psCurrentItems), _psCurrentHiddenCount);
+}
+
 let _psJobRunning = false;
 let _psJobPaused = false;
 let _psJobQueue = [];           // danh sách person_id chờ dịch
@@ -1565,7 +1606,7 @@ async function psLoadStats() {
 
 async function psLoadList(resetPage = true, dir = 1) {
   if (resetPage) _psPage = 1;
-  document.getElementById('ps-body').innerHTML = '<tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px">Đang tải…</td></tr>';
+  document.getElementById('ps-body').innerHTML = '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px">Đang tải…</td></tr>';
   try {
     // BUG đã ghi nhận: API /daoanh/api/dila/persons chỉ nhận status ∈
     // {translated, draft, none} (xem app.py api_dila_persons_search). 2 nút
@@ -1596,7 +1637,7 @@ async function psLoadList(resetPage = true, dir = 1) {
       if (!isClientFilter || items.length || !d.items.length) break;
       if (scanned >= PS_MAX_SCAN || _psPage + dir < 1 || _psPage + dir > _psPages) break;
       _psPage += dir;
-      document.getElementById('ps-body').innerHTML = '<tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px">Đang quét trang ' + _psPage + ' / ' + _psPages + '…</td></tr>';
+      document.getElementById('ps-body').innerHTML = '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px">Đang quét trang ' + _psPage + ' / ' + _psPages + '…</td></tr>';
     }
     // BUG T50 — triệu chứng 2 (2026-11-12): ẨN (chỉ ở UI, không đổi DB/API)
     // các ID đã "Đủ Trường" (dila_card_done=true thật từ backend, cùng field
@@ -1614,10 +1655,14 @@ async function psLoadList(resetPage = true, dir = 1) {
     document.getElementById('ps-count').textContent = (isClientFilter
       ? (fmt(items.length) + ' / ' + fmt(d.items.length) + ' dòng khớp trên trang này (API chưa hỗ trợ lọc "' + esc(_psFilter) + '" — lọc phía client; tổng ' + fmt(d.total) + ' person, dùng nút phân trang để xem trang khác)')
       : (fmt(d.total) + ' dòng')) + hiddenNote;
-    psRenderRows(items, hiddenDoneCount);
+    // Lưu lại trang hiện tại (sau filter/hideDone) để psToggleSortPriority() sắp
+    // xếp lại tại chỗ khi admin bấm tiêu đề cột "Ưu tiên", không cần gọi lại API.
+    _psCurrentItems = items;
+    _psCurrentHiddenCount = hiddenDoneCount;
+    psRenderRows(psSortedItems(items), hiddenDoneCount);
     psRenderPager();
   } catch (e) {
-    document.getElementById('ps-body').innerHTML = '<tr><td colspan="7" style="color:var(--bad);text-align:center;padding:18px">Lỗi: ' + esc(e.message) + '</td></tr>';
+    document.getElementById('ps-body').innerHTML = '<tr><td colspan="8" style="color:var(--bad);text-align:center;padding:18px">Lỗi: ' + esc(e.message) + '</td></tr>';
     document.getElementById('ps-pager').innerHTML = '';
   }
 }
@@ -1628,8 +1673,8 @@ function psRenderRows(items, hiddenDoneCount) {
     // BUG T50 — khi TOÀN BỘ dòng của trang này đã bị ẩn vì Đủ Trường, nói rõ
     // lý do (không phải "không có dữ liệu") + gợi ý bỏ tick checkbox.
     body.innerHTML = hiddenDoneCount
-      ? '<tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px">Toàn bộ ' + fmt(hiddenDoneCount) + ' dòng trên trang này đã Đủ Trường và đang bị ẩn — bỏ tick "Ẩn ID đã Đủ Trường" ở trên để xem.</td></tr>'
-      : '<tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px">Không có dữ liệu</td></tr>';
+      ? '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px">Toàn bộ ' + fmt(hiddenDoneCount) + ' dòng trên trang này đã Đủ Trường và đang bị ẩn — bỏ tick "Ẩn ID đã Đủ Trường" ở trên để xem.</td></tr>'
+      : '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px">Không có dữ liệu</td></tr>';
     return;
   }
   body.innerHTML = items.map(it => {
@@ -1672,7 +1717,14 @@ function psRenderRows(items, hiddenDoneCount) {
       : it.dynasty_matched
         ? '<span style="color:var(--muted)">' + esc(it.dynasty_vi) + '</span>'
         : '<span style="color:var(--muted)" title="Chưa có trong bảng dịch triều đại (dila_catalog_works) — hiển thị Hán gốc">⚠ ' + esc(it.dynasty) + '</span>';
+    // Ô "Ưu tiên" dùng lại đúng điều kiện psIsReady() (xem khai báo ở trên) — không
+    // tính lại logic riêng ở đây để tránh lệch với cột "Hành động"/"Trạng thái".
+    const ready = psIsReady(it);
+    const prioHtml = ready
+      ? '<span style="color:var(--ok);font-weight:700;cursor:help" title="▲ Sẵn sàng: có Hán văn, chưa Đủ trường, chưa có bản cache, không có nháp cũ — đúng điều kiện đang hiện nút &quot;Dịch ngay&quot;. KHÔNG đảm bảo dịch thành công: cổng danh tính T166 (422 identity_failed) chỉ kiểm được SAU khi dịch xong.">▲</span>'
+      : '<span style="color:var(--muted);font-weight:700;cursor:help" title="▼ Chưa sẵn sàng: không có Hán văn, đã Đủ trường, đang &quot;Dịch lại&quot; (thiếu trường), hoặc chỉ có nháp bio cũ (chưa dịch đầy đủ).">▼</span>';
     return '<tr>' +
+      '<td style="text-align:center">' + prioHtml + '</td>' +
       '<td class="mono"><a href="/daoanh/admin/person.html?id=' + esc(it.id) + '" target="_blank" style="color:var(--gold)">' + esc(it.id) + '</a></td>' +
       '<td class="han">' + esc(it.name_zh || '') + '</td>' +
       '<td>' + nameVi + '</td>' +
