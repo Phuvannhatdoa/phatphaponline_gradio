@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chờ chuẩn hóa tên</title>
+<style>
+  :root { --bg:#020617; --card:#0f172a; --line:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --gold:#d97706; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.5 Inter,system-ui,sans-serif; padding:16px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:12px; margin-bottom:14px; line-height:1.5; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin-bottom:14px; }
+  .tile { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .tile b { display:block; font-size:20px; color:var(--gold); font-variant-numeric:tabular-nums; }
+  .tile span { font-size:11px; color:var(--muted); }
+  .toolbar { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
+  .btn { background:transparent; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 12px; font-size:12px; cursor:pointer; }
+  .btn:hover { border-color:var(--gold); color:var(--gold); }
+  .btn.primary { background:var(--gold); color:#1c1917; border-color:var(--gold); font-weight:700; }
+  .btn[disabled] { opacity:.5; cursor:default; }
+  .tbl-wrap { overflow-x:auto; border:1px solid var(--line); border-radius:8px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.04em; background:var(--card); }
+  .han { font-family:"Noto Serif TC",serif; font-size:16px; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+  .ids { font-family:ui-monospace,Consolas,monospace; font-size:12px; color:var(--muted); word-break:break-word; }
+  .msg { margin:10px 0; font-size:13px; }
+  pre { background:#020617; border:1px solid var(--line); border-radius:8px; padding:10px; font:11px/1.45 ui-monospace,Consolas,monospace; color:var(--muted); overflow:auto; max-height:320px; white-space:pre-wrap; }
+  .empty { color:var(--muted); padding:20px; text-align:center; }
+</style>
+</head>
+<body>
+<h1>Chờ chuẩn hóa tên</h1>
+<div class="sub">
+  Các cụm Hán tên người/địa danh đang chờ xác nhận. Khi Admin đã xác nhận tên ở tab
+  <b>dila_person_index</b> hoặc <b>dila_index</b>, bấm <b>Xem thử nạp lại</b> để xem trước.
+  Chỉ bấm <b>Nạp lại thật</b> khi kết quả xem thử đã đúng. Nạp lại KHÔNG gọi LLM.
+</div>
+
+<div id="authMsg" class="msg bad" hidden>Chưa có phiên admin. Hãy đăng nhập admin rồi tải lại trang.</div>
+
+<div class="tiles">
+  <div class="tile"><b id="tGroups">–</b><span>cụm Hán đang treo</span></div>
+  <div class="tile"><b id="tSlots">–</b><span>chỗ trống (slot) đang chờ</span></div>
+  <div class="tile"><b id="tReady">–</b><span>cụm đã có tên được duyệt</span></div>
+</div>
+
+<div class="toolbar">
+  <button class="btn" id="btnReload">Tải lại</button>
+  <button class="btn" id="btnDry">Xem thử nạp lại</button>
+  <button class="btn primary" id="btnApply" disabled>Nạp lại thật</button>
+</div>
+
+<div class="tbl-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>Cụm Hán</th>
+        <th>Slot</th>
+        <th>Người bị ảnh hưởng</th>
+        <th>Tên đã duyệt</th>
+        <th>Nguồn</th>
+        <th>Cũ nhất</th>
+      </tr>
+    </thead>
+    <tbody id="rows"><tr><td colspan="6" class="empty">Đang tải…</td></tr></tbody>
+  </table>
+</div>
+
+<h3 style="font-size:14px;margin:16px 0 6px">Kết quả gần nhất</h3>
+<pre id="out">Chưa có kết quả.</pre>
+
+<script>
+const API = '/daoanh/api/admin/pending-names';
+let lastDryOk = false;
+
+function token() {
+  try { return localStorage.getItem('admin_session') || ''; } catch (e) { return ''; }
+}
+
+function setText(id, v) { document.getElementById(id).textContent = v; }
+
+function cell(text, cls) {
+  const td = document.createElement('td');
+  td.textContent = text == null || text === '' ? '—' : String(text);
+  if (cls) td.className = cls;
+  return td;
+}
+
+async function call(url, opts) {
+  const o = Object.assign({ headers: {} }, opts || {});
+  o.headers = Object.assign({ 'X-Session-Token': token() }, o.headers);
+  const r = await fetch(url, o);
+  const j = await r.json().catch(() => ({ ok: false, error: 'Phản hồi không hợp lệ' }));
+  if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+
+async function load() {
+  document.getElementById('authMsg').hidden = !!token();
+  try {
+    const j = await call(API);
+    setText('tGroups', j.total_groups);
+    setText('tSlots', j.total_slots);
+    setText('tReady', j.groups.filter(g => g.approved_vi).length);
+    const tb = document.getElementById('rows');
+    tb.textContent = '';
+    if (!j.groups.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 6; td.className = 'empty'; td.textContent = 'Không có cụm nào đang chờ.';
+      tr.appendChild(td); tb.appendChild(tr);
+      return;
+    }
+    for (const g of j.groups) {
+      const tr = document.createElement('tr');
+      tr.appendChild(cell(g.source_hanzi, 'han'));
+      tr.appendChild(cell(g.slot_count));
+      tr.appendChild(cell((g.person_ids || []).length + ' người', 'ids'));
+      tr.appendChild(cell(g.approved_vi || 'chưa duyệt', g.approved_vi ? 'ok' : 'warn'));
+      tr.appendChild(cell(g.approved_ref || ''));
+      tr.appendChild(cell(g.oldest || ''));
+      tb.appendChild(tr);
+    }
+  } catch (e) {
+    const tb = document.getElementById('rows');
+    tb.textContent = '';
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 6; td.className = 'bad'; td.textContent = 'Lỗi tải danh sách: ' + e.message;
+    tr.appendChild(td); tb.appendChild(tr);
+  }
+}
+
+async function run(dry) {
+  const out = document.getElementById('out');
+  out.textContent = dry ? 'Đang xem thử…' : 'Đang nạp lại…';
+  try {
+    const j = await call(API + '/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dry_run: dry }),
+    });
+    out.textContent = JSON.stringify(j.report, null, 2);
+    if (dry) {
+      lastDryOk = (j.report.promoted || []).length > 0;
+      document.getElementById('btnApply').disabled = !lastDryOk;
+    } else {
+      lastDryOk = false;
+      document.getElementById('btnApply').disabled = true;
+      await load();
+    }
+  } catch (e) {
+    out.textContent = 'Lỗi: ' + e.message;
+  }
+}
+
+document.getElementById('btnReload').onclick = load;
+document.getElementById('btnDry').onclick = () => run(true);
+document.getElementById('btnApply').onclick = () => {
+  if (!lastDryOk) return;
+  if (!confirm('Nạp tên đã duyệt vào các bản nháp đã kiểm? Thao tác ghi vào DB.')) return;
+  run(false);
+};
+
+load();
+</script>
+</body>
+</html>

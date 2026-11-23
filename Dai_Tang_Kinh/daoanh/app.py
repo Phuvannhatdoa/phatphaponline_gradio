@@ -90,6 +90,8 @@ from style_constitution import (  # noqa: E402
     is_draft_translation as _t166_is_draft,
     identity_lock_policy as _t166_identity_lock_policy,
 )
+from pending_name_placeholder import collect_placeholders as _pn_collect, pending_gate as _pn_gate  # noqa: E402
+from pending_name_resolver import open_slots as _pn_open_slots, resolve_pending_names as _pn_resolve, list_pending_groups as _pn_list_groups  # noqa: E402
 from canonical_lock import (  # noqa: E402
     post_check_translation as _t166_post_check_translation,
     # T165-P8.3: entity alignment pilot gate — reuse P8.1 contract
@@ -22466,7 +22468,7 @@ def _ok_hanviet_name(name_vi):
     return not words.intersection(_NON_HANVIET_NAME_WORDS)
 
 
-def _build_dila_card_prompt(data, lock=None, person_name_lock=None):
+def _build_dila_card_prompt(data, lock=None, person_name_lock=None, place_lock=None):
     """Prompt dịch toàn bộ DILA card sang tiếng Việt Phật học hàn lâm.
     lock: dict từ _t73_style_lock(conn) — inject Glossary Lock + active DB rules vào prompt.
     person_name_lock: {zh_name: {name_vi, person_id}} — tên nhân vật đã xác nhận trong DB."""
@@ -22499,6 +22501,15 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None):
             + lines + "\n\n"
         )
 
+    # Địa danh ĐÃ DUYỆT (dila_index) xuất hiện trong nguồn — chỉ được dùng đúng tên này
+    place_lock_block = ""
+    if place_lock:
+        lines = "\n".join(f"  {zh} → {vi}" for zh, vi in sorted(place_lock.items()))
+        place_lock_block = (
+            "=== ĐỊA DANH ĐÃ XÁC NHẬN (BẮT BUỘC — KHÔNG được phiên âm khác) ===\n"
+            + lines + "\n\n"
+        )
+
     # Active rules từ DB (terminology + style)
     db_rules_block = ""
     if lock and lock.get('rules'):
@@ -22514,15 +22525,16 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None):
         "Nhiệm vụ: dịch các trường thông tin nhân vật Phật giáo sau sang tiếng Việt.\n\n"
         + glossary_block
         + name_lock_block
+        + place_lock_block
         + db_rules_block
         + "QUY TẮC BẮT BUỘC (DILA card):\n"
-        "1. [PHIÊN ÂM] Tên người và địa danh: phiên âm Hán-Việt tiêu chuẩn Phật học (Thích Pháp Hải, Thiếu Lâm Tự...), KHÔNG dùng bính âm.\n"
+        "1. [PHIÊN ÂM] Tên người và địa danh: CHỈ dùng tên Việt đã xác nhận trong bảng TÊN NHÂN VẬT hoặc ĐỊA DANH ĐÃ XÁC NHẬN (nếu có). TUYỆT ĐỐI KHÔNG tự phiên âm Hán-Việt, KHÔNG tự đặt tên. Tên người hoặc địa danh không có trong bảng → thay bằng đúng cú pháp [[N:<cụm Hán>]], ví dụ [[N:今辨]].\n"
         "2. [GIỮ TÊN HÁN] Tên tác phẩm / kinh điển / dịch phẩm: giữ tên Hán gốc trong ngoặc đơn ngay sau tên Việt. Ví dụ: Diệu Pháp Liên Hoa Kinh (妙法蓮華經).\n"
         "3. [MÃ CBETA] Giữ nguyên mọi mã CBETA (T09n0262, A000005...) không xóa.\n"
         "4. [TRIỀU ĐẠI] Dùng tên chuẩn: 北宋→Bắc Tống, 南宋→Nam Tống, 唐→Đường, 元→Nguyên, 明→Minh, 清→Thanh, 宋→Tống, 隋→Tùy, 魏→Ngụy, 晉→Tấn, 漢→Hán, 五代→Ngũ Đại.\n"
         "5. [STYLE] Văn phong trang nghiêm, học thuật, dành cho độc giả Phật tử Việt Nam có học thức.\n"
         "6. Trường nào rỗng (\"\" hoặc []) → giữ nguyên trong output.\n"
-        "7. relations: dùng ĐÚNG tên từ bảng TÊN NHÂN VẬT ĐÃ XÁC NHẬN ở trên cho \"name_vi\" nếu có; nếu không có trong bảng mới tự phiên âm.\n"
+        "7. relations: dùng ĐÚNG tên từ bảng TÊN NHÂN VẬT ĐÃ XÁC NHẬN cho \"name_vi\" nếu có; nếu không có trong bảng, đặt \"name_vi\" = [[N:<tên Hán>]] (KHÔNG phiên âm).\n"
         "8. listbibl: mỗi phần tử có dạng \"( CBETA ref ) tiêu đề Hán\". Giữ nguyên phần \"( CBETA ref )\" "
         "và chỉ dịch tiêu đề Hán sau đó, giữ tên Hán trong ngoặc đơn bên cạnh tên Việt. "
         "Ví dụ: \"( CBETA T09n0262_p0001a01 ) Diệu Pháp Liên Hoa Kinh (妙法蓮華經) quyển 1\".\n"
@@ -22539,9 +22551,9 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None):
         "description (1 dòng ngắn), rule_text (quy tắc cụ thể). "
         "Chỉ đề xuất khi thực sự cần thiết — không đề xuất những gì đã có trong Glossary Lock.\n"
         # 2026-11-17: giảm lỗi CANONICAL_INVENTION — LLM hay tự phiên âm cụm Hán lạ thành tên người
-        "12. [KHÔNG TỰ ĐẶT TÊN] Chỉ viết tên người bằng tiếng Việt khi tên đó có trong TÊN NHÂN VẬT ĐÃ XÁC NHẬN hoặc Glossary Lock. "
-        "Với mọi cụm Hán KHÔNG có trong các danh sách đó (kể cả tên sách, tên tác phẩm, thuật ngữ như 語錄, 錄, 集, 傳): "
-        "GIỮ NGUYÊN chữ Hán, KHÔNG phiên âm, KHÔNG dịch nghĩa thành tên người. Tuyệt đối không đặt tên Việt mới.\n"
+        "12. [KHÔNG TỰ ĐẶT TÊN] Chỉ viết tên người hoặc địa danh bằng tiếng Việt khi tên đó có trong TÊN NHÂN VẬT hoặc ĐỊA DANH ĐÃ XÁC NHẬN hoặc Glossary Lock. "
+        "Với mọi cụm Hán tên người/địa danh KHÔNG có trong các danh sách đó: thay bằng [[N:<cụm Hán>]], KHÔNG phiên âm, KHÔNG dịch nghĩa thành tên. "
+        "Tên sách/tác phẩm/thuật ngữ (như 語錄, 錄, 集, 傳) giữ Hán theo quy tắc 2, KHÔNG gán thành tên người.\n"
         + (
             "KHÔNG đề xuất lại các thuật ngữ đã có trong hàng chờ phê chuẩn (chữ Hán đã biết): "
             + ", ".join(p['zh'] for p in (lock.get('known_pending') or [])[:40])
@@ -23046,6 +23058,167 @@ def api_dila_translate_errors():
         conn.close()
 
 
+# ============================================================
+# P0.5 (2026-11-23) — helper dùng chung cho đường dịch Person:
+# endpoint api_person_dila_translate và worker _t50_auto_translate_dila_card.
+# Chỉ tách các bước trùng nguyên văn; luồng điều khiển và response của từng bên giữ nguyên.
+# ============================================================
+def _dila_person_name_vi_map(conn, extra):
+    """name_vi của các relation đã có trong DB (người đã có tên Việt)."""
+    rel_ids = [r['person_id'] for r in (extra.get('relations') or []) if r.get('person_id')]
+    if not rel_ids:
+        return {}
+    rows = conn.execute(
+        "SELECT id, name_vi FROM people WHERE id IN ({})".format(','.join('?' * len(rel_ids))),
+        rel_ids
+    ).fetchall()
+    return {row['id']: row['name_vi'] for row in rows if row['name_vi']}
+
+
+def _dila_person_name_lock(extra, name_vi_map):
+    """{zh_name: {name_vi, person_id}} — chỉ tên đã qua _ok_hanviet_name()."""
+    person_name_lock = {}
+    for r in (extra.get('relations') or []):
+        pid = r.get('person_id', '')
+        zh = (r.get('name') or '').strip()
+        nv = name_vi_map.get(pid, '')
+        if pid and zh and nv and _ok_hanviet_name(nv):
+            person_name_lock[zh] = {'name_vi': nv, 'person_id': pid}
+    return person_name_lock
+
+
+def _dila_person_source(extra, name_zh, bio_zh, person_name_lock):
+    """Trả (source_data, src_hash, _res_src, _name_lock_lines) như luồng cũ của cả hai bên."""
+    import json as _j
+    source_data = _t148_dila_source_fields(name_zh, bio_zh, extra)
+    source_data['relations'] = [{'person_id': r['person_id'], 'name': r.get('name', '')}
+                                 for r in (extra.get('relations') or [])]
+    src_hash = _t73_source_hash(_j.dumps(source_data, ensure_ascii=False, sort_keys=True))
+    _res_src = ' '.join(filter(None, [
+        source_data.get('bio_concise', ''), source_data.get('bio_extensive', ''),
+        source_data.get('place_of_origin', ''), source_data.get('active_at', ''),
+        source_data.get('dynasty_xml', ''), source_data.get('occupation', ''),
+        source_data.get('name_zh', ''),
+        source_data.get('death_note', ''), source_data.get('birth_death_quote', ''),
+    ]))
+    _name_lock_lines = sorted(
+        f"{zh}={v['name_vi']}({v['person_id']})" for zh, v in person_name_lock.items())
+    return source_data, src_hash, _res_src, _name_lock_lines
+
+
+def _dila_person_postprocess(source_data, person_name_lock, vi_text):
+    """Parse JSON LLM + hậu xử lý (hanzi leak, override tên relation, missing, tách suggested_rules).
+    Trả None nếu không parse được JSON; ngược lại dict {vi_dict, vi_json, suggested_raw, missing}."""
+    import json as _j
+    vi_dict = _parse_dila_vi_json(vi_text)
+    if not vi_dict:
+        return None
+    _post_edit_hanzi_leakage(vi_dict)
+    if person_name_lock and vi_dict.get('relations_vi'):
+        pid_to_nv = {v['person_id']: v['name_vi'] for v in person_name_lock.values()}
+        for rel in vi_dict['relations_vi']:
+            pid = rel.get('person_id', '')
+            if pid and pid_to_nv.get(pid):
+                rel['name_vi'] = pid_to_nv[pid]
+    missing = _t148_dila_missing_fields(source_data, vi_dict)
+    suggested_raw = vi_dict.pop('suggested_rules', None) or []
+    vi_json = _j.dumps(vi_dict, ensure_ascii=False)
+    from pending_name_placeholder import validate_vi_dict
+    ph = validate_vi_dict(vi_dict, _j.dumps(source_data, ensure_ascii=False))
+    return {'vi_dict': vi_dict, 'vi_json': vi_json, 'suggested_raw': suggested_raw, 'missing': missing,
+            'placeholders': ph['placeholders'], 'placeholder_errors': ph['errors']}
+
+
+def _dila_person_store(conn, src_hash, person_id, source_data, lock, model_id, t166, vi_json):
+    """Ghi translation_cache (dila_card) theo khóa dual-key + commit. Trả translation id."""
+    import json as _j
+    rv = lock['rules_version']
+    tid, _replaced = _t165_write_cache(
+        conn, src_hash, 'dila_card', person_id,
+        _j.dumps(source_data, ensure_ascii=False)[:5000], vi_json, model_id, rv,
+        status='auto',
+        constitution_hash=lock.get('constitution_hash'),
+        selected_rule_codes=lock.get('codes'),
+        glossary_hash=lock.get('glossary_hash'),
+        identity_status=t166['identity_status'],
+        identity_issues=t166['identity_issues'],
+        identity_lock_hash=t166['identity_lock_hash'])
+    conn.commit()
+    return tid
+
+
+
+def _dila_place_reviewed_map(conn):
+    """{name_zh: name_vi} cho địa danh ĐÃ DUYỆT (namevi_map_places.vn_name_status='reviewed').
+    Tên Hán có nhiều cách dịch Việt đã duyệt khác nhau bị BỎ, không chọn bừa."""
+    rows = conn.execute(
+        "SELECT name_zh, name_vi FROM namevi_map_places "
+        "WHERE vn_name_status='reviewed' AND name_zh IS NOT NULL AND name_zh != '' "
+        "AND name_vi IS NOT NULL AND name_vi != ''").fetchall()
+    seen = {}
+    for r in rows:
+        seen.setdefault(r['name_zh'], set()).add(r['name_vi'])
+    return {zh: next(iter(vis)) for zh, vis in seen.items() if len(vis) == 1}
+
+
+def _dila_place_lock(conn, source_text):
+    """Địa danh đã duyệt XUẤT HIỆN trong nguồn (≥2 ký tự Hán để tránh khớp ký tự đơn).
+    Trả (place_lock {zh: vi}, lines đưa vào extra_hash để khóa cache đổi khi tên đổi)."""
+    reviewed = _dila_place_reviewed_map(conn)
+    place_lock = {zh: vi for zh, vi in reviewed.items()
+                  if len(zh) >= 2 and zh in (source_text or '')}
+    lines = sorted(f"P:{zh}={vi}" for zh, vi in place_lock.items())
+    return place_lock, lines
+
+
+
+def _pn_recheck(conn, person_id, vi_json):
+    """P4 — kiểm lại bản đã render bằng CÙNG cổng T166 với endpoint, nguồn lấy từ DB hiện tại."""
+    extra = _t148_get_extra(person_id) or {}
+    p = conn.execute("SELECT id, name_zh, bio FROM people WHERE id = ?", (person_id,)).fetchone()
+    name_zh = (p['name_zh'] or '') if p else ''
+    bio_zh = (p['bio'] or '') if p else ''
+    name_vi_map = _dila_person_name_vi_map(conn, extra)
+    person_name_lock = _dila_person_name_lock(extra, name_vi_map)
+    _sd, _sh, _res_src, _nl = _dila_person_source(extra, name_zh, bio_zh, person_name_lock)
+    return _t166_post_check_translation(conn, _res_src, vi_json, policy=_t166_identity_lock_policy(conn))
+
+
+def _pn_run(conn, dry_run=True):
+    """P4 — nạp tên đã duyệt vào bản nháp còn treo. Mặc định dry_run=True (không ghi)."""
+    return _pn_resolve(conn, lambda pid, vj: _pn_recheck(conn, pid, vj), dry_run=dry_run)
+
+
+@app.route('/daoanh/api/admin/pending-names', methods=['GET'])
+def api_admin_pending_names():
+    """P5 — danh sách cụm Hán đang treo (sổ pending_name_slots), có tên đã duyệt nếu đã có. Cần admin session."""
+    if not verify_session(request.headers.get('X-Session-Token', '')):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    conn = get_db_connection()
+    try:
+        groups = _pn_list_groups(conn)
+        return jsonify({"ok": True, "groups": groups, "total_groups": len(groups),
+                        "total_slots": sum(g['slot_count'] for g in groups)})
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/pending-names/run', methods=['POST'])
+def api_admin_pending_names_run():
+    """P5 — nạp tên đã duyệt vào bản nháp. MẶC ĐỊNH dry-run; chỉ ghi khi body có dry_run === false.
+    Cần admin session."""
+    if not verify_session(request.headers.get('X-Session-Token', '')):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    body = request.get_json(silent=True) or {}
+    dry_run = body.get('dry_run', True) is not False
+    conn = get_db_connection()
+    try:
+        report = _pn_run(conn, dry_run=dry_run)
+        return jsonify({"ok": True, "report": report})
+    finally:
+        conn.close()
+
+
 @app.route('/daoanh/api/person/<person_id>/dila_translate', methods=['GET', 'POST'])
 def api_person_dila_translate(person_id):
     """GET = kiểm tra cache. POST = dịch DILA card sang tiếng Việt Phật học hàn lâm.
@@ -23075,24 +23248,8 @@ def api_person_dila_translate(person_id):
             return jsonify({"ok": False, "error": "Không có dữ liệu DILA XML"}), 404
 
         # Tra name_vi từ DB cho tất cả relations — dùng làm NAME LOCK trong prompt
-        rel_list = extra.get('relations') or []
-        rel_ids = [r['person_id'] for r in rel_list if r.get('person_id')]
-        name_vi_map = {}
-        if rel_ids:
-            rows = conn.execute(
-                "SELECT id, name_vi FROM people WHERE id IN ({})".format(','.join('?' * len(rel_ids))),
-                rel_ids
-            ).fetchall()
-            name_vi_map = {row['id']: row['name_vi'] for row in rows if row['name_vi']}
-        # person_name_lock: zh_name → {name_vi, person_id}
-        # Chỉ inject tên đã pass _ok_hanviet_name() — loại bỏ machine transliteration xấu
-        person_name_lock = {}
-        for r in rel_list:
-            pid = r.get('person_id', '')
-            zh = (r.get('name') or '').strip()
-            nv = name_vi_map.get(pid, '')
-            if pid and zh and nv and _ok_hanviet_name(nv):
-                person_name_lock[zh] = {'name_vi': nv, 'person_id': pid}
+        name_vi_map = _dila_person_name_vi_map(conn, extra)
+        person_name_lock = _dila_person_name_lock(extra, name_vi_map)
 
         # BUG-052 fix: trước đây dict này tự khai báo tại chỗ và THIẾU 2 khóa
         # 'death_note'/'birth_death_quote' dù _build_dila_card_prompt (rule 9/10)
@@ -23101,26 +23258,12 @@ def api_person_dila_translate(person_id):
         # cache dila_card cũ: death_note_vi/birth_death_quote_vi = '' ở mọi dòng).
         # Nay dùng _t148_dila_source_fields() (1 nguồn chung với /dila/persons)
         # đã có đủ 2 khóa này.
-        source_data = _t148_dila_source_fields(name_zh, bio_zh, extra)
-        source_data['relations'] = [{'person_id': r['person_id'], 'name': r.get('name', '')}
-                                     for r in rel_list]
-        src_hash = _t73_source_hash(_j.dumps(source_data, ensure_ascii=False, sort_keys=True))
-
+        source_data, src_hash, _res_src, _name_lock_lines = _dila_person_source(
+            extra, name_zh, bio_zh, person_name_lock)
         # T165: lock BEFORE lookup → source_text lọc rules/glossary + resolver merge + hash post-merge (#5a)
-        _res_src = ' '.join(filter(None, [
-            source_data.get('bio_concise', ''), source_data.get('bio_extensive', ''),
-            source_data.get('place_of_origin', ''), source_data.get('active_at', ''),
-            source_data.get('dynasty_xml', ''), source_data.get('occupation', ''),
-            source_data.get('name_zh', ''),
-            # BUG-052: nạp vào resolver source để Glossary Lock cũng áp dụng cho
-            # 2 trường mới thêm (trước đây không có trong _res_src vì chưa tồn tại
-            # trong source_data).
-            source_data.get('death_note', ''), source_data.get('birth_death_quote', ''),
-        ]))
-        _name_lock_lines = sorted(
-            f"{zh}={v['name_vi']}({v['person_id']})" for zh, v in person_name_lock.items())
+        place_lock, _place_lines = _dila_place_lock(conn, _res_src)
         lock = _t73_style_lock(conn, source_text=_res_src, prompt_label='dila_card',
-                               extra_hash=_name_lock_lines)
+                               extra_hash=_name_lock_lines + _place_lines)
 
         force_retranslate = (request.method == 'POST' and
                              (request.args.get('force') == '1'
@@ -23156,7 +23299,8 @@ def api_person_dila_translate(person_id):
                 # BUG-052 — nguồn sự thật DONE: chỉ True khi mọi trường có Hán văn
                 # đã có bản dịch tương ứng (schema thật, không phải "ok":true).
                 "missing_fields": _missing,
-                "done": len(_missing) == 0,
+                "done": len(_missing) == 0 and not _pn_collect(vi),
+                "pending_names": _pn_collect(vi),
             })
 
         if existing and force_retranslate:
@@ -23192,7 +23336,8 @@ def api_person_dila_translate(person_id):
                 # có sẵn để UI lưu lại đúng bản ghi.
                 return jsonify({"ok": True, "from_cache": True, "translation_id": fallback['id'],
                                 "vi": vi_fb,
-                                "missing_fields": _missing_fb, "done": len(_missing_fb) == 0})
+                                "missing_fields": _missing_fb, "done": len(_missing_fb) == 0 and not _pn_collect(vi_fb),
+                                "pending_names": _pn_collect(vi_fb)})
             # Last resort: dùng bản invalidated nếu không có bản nào khác
             stale = conn.execute(
                 "SELECT id, translated_text FROM translation_cache "
@@ -23211,7 +23356,8 @@ def api_person_dila_translate(person_id):
                 # không ghi được DB dù trả ok:true. stale['id'] đã có sẵn.
                 return jsonify({"ok": True, "from_cache": True, "stale": True,
                                 "translation_id": stale['id'], "vi": vi_st,
-                                "missing_fields": _missing_st, "done": len(_missing_st) == 0})
+                                "missing_fields": _missing_st, "done": len(_missing_st) == 0 and not _pn_collect(vi_st),
+                                "pending_names": _pn_collect(vi_st)})
             # BUG-052: chưa dịch gì cả — missing_fields = TẤT CẢ trường có Hán văn
             # (không phải []; [] từng bị UI hiểu lầm là "đã đủ, không thiếu gì").
             _missing_none = _t148_dila_missing_fields(source_data, {})
@@ -23229,7 +23375,7 @@ def api_person_dila_translate(person_id):
         if not _t50_manual_try_begin():
             return jsonify({"ok": False, "error_type": 'auto_running',
                             "error": "Đang có Dịch tự động chạy — dừng worker trước khi dịch tay"}), 409
-        prompt = _build_dila_card_prompt(source_data, lock, person_name_lock)
+        prompt = _build_dila_card_prompt(source_data, lock, person_name_lock, place_lock)
         try:
             res = _t167.translate_prompt('person', prompt, f'dila:{person_id}', 'codex', timeout=300)
         finally:
@@ -23266,33 +23412,24 @@ def api_person_dila_translate(person_id):
         vi_text = res['text_vi']
         model_id = res['provenance']['model_id']
 
-        vi_dict = _parse_dila_vi_json(vi_text)
-        if not vi_dict:
+        _pp = _dila_person_postprocess(source_data, person_name_lock, vi_text)
+        if _pp is None:
             _dila_run_log(conn, person_id, model_id, 'error',
                           error_type='invalid_json', error='AI không trả về JSON hợp lệ')
             conn.commit()
             return jsonify({"ok": False, "error": "AI không trả về JSON hợp lệ",
                             "raw": vi_text[:500]}), 500
-
-        # Post-edit: fix Hanzi leaked into Vietnamese fields (e.g. Pháp嗣 → Pháp tự)
-        _post_edit_hanzi_leakage(vi_dict)
-
-        # Post-process: override relations_vi[].name_vi bằng DB values (không cho AI phịa tên)
-        if person_name_lock and vi_dict.get('relations_vi'):
-            pid_to_nv = {v['person_id']: v['name_vi'] for v in person_name_lock.values()}
-            for rel in vi_dict['relations_vi']:
-                pid = rel.get('person_id', '')
-                if pid and pid_to_nv.get(pid):
-                    rel['name_vi'] = pid_to_nv[pid]
-
-        # BUG-052 — tính missing_fields NGAY SAU khi có vi_dict thật từ AI (trước
-        # khi gắn identity_status/identity_issues vào vi_dict ở dưới, tránh lẫn
-        # khóa không thuộc _DILA_FIELD_LABELS).
-        _missing_new = _t148_dila_missing_fields(source_data, vi_dict)
-
-        # Tách suggested_rules ra khỏi dữ liệu dịch trước khi lưu cache
-        suggested_raw = vi_dict.pop('suggested_rules', None) or []
-        vi_json = _j.dumps(vi_dict, ensure_ascii=False)
+        vi_dict, vi_json = _pp['vi_dict'], _pp['vi_json']
+        suggested_raw = _pp['suggested_raw']
+        _missing_new = _pp['missing']
+        if _pp['placeholder_errors']:
+            _dila_run_log(conn, person_id, model_id, 'fail',
+                          error_type='placeholder_invalid',
+                          error='; '.join(_pp['placeholder_errors']))
+            conn.commit()
+            return jsonify({"ok": False, "error_type": 'placeholder_invalid',
+                            "error": "Placeholder sai cú pháp, chưa lưu",
+                            "placeholder_errors": _pp['placeholder_errors']}), 422
 
         # T166 §6.3 — post_check trên CẢ card (sau override relations bằng DB truth,
         # nên names đã được DB sửa sẽ KHÔNG bị false-block; chỉ flag neu LLM đổi
@@ -23320,25 +23457,22 @@ def api_person_dila_translate(person_id):
                             "error": "Định danh không đạt, chưa lưu: " + (', '.join(codes) or 'không rõ'),
                             "identity_issues": t166['identity_issues']}), 422
 
+        # P3: còn tên treo hợp lệ → lưu nháp review_required + PENDING_NAME (failed vẫn đã 422 ở trên)
+        _, t166 = _pn_gate(t166, _pp['placeholders'])
         rv = lock['rules_version']
         _dila_run_log(conn, person_id, model_id,
-                      'done' if not _missing_new else 'fail',
-                      error_type=None if not _missing_new else 'missing_fields',
-                      error=None if not _missing_new else ', '.join(str(x) for x in _missing_new),
+                      'done' if not (_missing_new or _pp['placeholders']) else 'fail',
+                      error_type=None if not (_missing_new or _pp['placeholders'])
+                          else ('missing_fields' if _missing_new else 'pending_name'),
+                      error=None if not (_missing_new or _pp['placeholders'])
+                          else ', '.join([str(x) for x in _missing_new] + list(_pp['placeholders'])),
                       rules_version=rv)
         now = datetime.now().isoformat()
-        # T165: write với constitution_hash + selected_rule_codes + glossary_hash (edited guard)
-        tid, _replaced = _t165_write_cache(
-            conn, src_hash, 'dila_card', person_id,
-            _j.dumps(source_data, ensure_ascii=False)[:5000], vi_json, model_id, rv,
-            status='auto',
-            constitution_hash=lock.get('constitution_hash'),
-            selected_rule_codes=lock.get('codes'),
-            glossary_hash=lock.get('glossary_hash'),
-            identity_status=t166['identity_status'],
-            identity_issues=t166['identity_issues'],
-            identity_lock_hash=t166['identity_lock_hash'])
-        conn.commit()
+        tid = _dila_person_store(conn, src_hash, person_id, source_data, lock,
+                                 model_id, t166, vi_json)
+        if _pp['placeholders']:
+            _pn_open_slots(conn, person_id, _pp['placeholders'])
+            conn.commit()
 
         # Trả card: gắn identity để UI hiện badge "chưa duyệt" nếu WARN (SPEC §8.3)
         vi_dict['identity_status'] = t166['identity_status']
@@ -23354,7 +23488,8 @@ def api_person_dila_translate(person_id):
             "vi": vi_dict, "status": "auto", "model_id": model_id,
             # BUG-052 — xem docstring route: UI phải dùng "done", không phải "ok".
             "missing_fields": _missing_new,
-            "done": len(_missing_new) == 0,
+            "done": len(_missing_new) == 0 and not _pp['placeholders'],
+            "pending_names": _pp['placeholders'],
             "suggested_rules": new_rules,  # [] nếu không có đề xuất mới
         })
     finally:
@@ -23563,45 +23698,19 @@ def _t50_auto_translate_dila_card(conn, person_id):
         return {'status': 'no_source', 'reason': 'no_source',
                 'detail': 'Không có dữ liệu DILA XML/bio để dịch', 'missing_fields': []}
 
-    rel_list = extra.get('relations') or []
-    rel_ids = [r['person_id'] for r in rel_list if r.get('person_id')]
-    name_vi_map = {}
-    if rel_ids:
-        rows = conn.execute(
-            "SELECT id, name_vi FROM people WHERE id IN ({})".format(','.join('?' * len(rel_ids))),
-            rel_ids
-        ).fetchall()
-        name_vi_map = {row['id']: row['name_vi'] for row in rows if row['name_vi']}
-    person_name_lock = {}
-    for r in rel_list:
-        pid = r.get('person_id', '')
-        zh = (r.get('name') or '').strip()
-        nv = name_vi_map.get(pid, '')
-        if pid and zh and nv and _ok_hanviet_name(nv):
-            person_name_lock[zh] = {'name_vi': nv, 'person_id': pid}
-
-    source_data = _t148_dila_source_fields(name_zh, bio_zh, extra)
-    source_data['relations'] = [{'person_id': r['person_id'], 'name': r.get('name', '')}
-                                 for r in rel_list]
-    src_hash = _t73_source_hash(_j.dumps(source_data, ensure_ascii=False, sort_keys=True))
-
-    _res_src = ' '.join(filter(None, [
-        source_data.get('bio_concise', ''), source_data.get('bio_extensive', ''),
-        source_data.get('place_of_origin', ''), source_data.get('active_at', ''),
-        source_data.get('dynasty_xml', ''), source_data.get('occupation', ''),
-        source_data.get('name_zh', ''),
-        source_data.get('death_note', ''), source_data.get('birth_death_quote', ''),
-    ]))
-    _name_lock_lines = sorted(
-        f"{zh}={v['name_vi']}({v['person_id']})" for zh, v in person_name_lock.items())
+    name_vi_map = _dila_person_name_vi_map(conn, extra)
+    person_name_lock = _dila_person_name_lock(extra, name_vi_map)
+    source_data, src_hash, _res_src, _name_lock_lines = _dila_person_source(
+        extra, name_zh, bio_zh, person_name_lock)
+    place_lock, _place_lines = _dila_place_lock(conn, _res_src)
     lock = _t73_style_lock(conn, source_text=_res_src, prompt_label='dila_card',
-                           extra_hash=_name_lock_lines)
+                           extra_hash=_name_lock_lines + _place_lines)
 
     if not _T167_APP_OK:
         return {'status': 'fail', 'reason': 'gateway_unavailable',
                 'detail': 'Cổng dịch T167 không khả dụng', 'missing_fields': []}
 
-    prompt = _build_dila_card_prompt(source_data, lock, person_name_lock)
+    prompt = _build_dila_card_prompt(source_data, lock, person_name_lock, place_lock)
     res = _t167.translate_prompt('person', prompt, f'dila:{person_id}', 'codex', timeout=300)
     # Đếm lượt gọi Codex thật (PASS/FAIL/quota đều tính) — KHÔNG tính 2 nhánh
     # early-return phía trên (no_source / gateway_unavailable) vì chưa có lệnh gọi
@@ -23622,27 +23731,22 @@ def _t50_auto_translate_dila_card(conn, person_id):
 
     vi_text = res['text_vi']
     model_id = res['provenance']['model_id']
-    vi_dict = _parse_dila_vi_json(vi_text)
-    if not vi_dict:
+    _pp = _dila_person_postprocess(source_data, person_name_lock, vi_text)
+    if _pp is None:
         return {'status': 'fail', 'reason': 'bad_json',
                 'detail': 'AI không trả về JSON hợp lệ', 'missing_fields': []}
-
-    _post_edit_hanzi_leakage(vi_dict)
-
-    if person_name_lock and vi_dict.get('relations_vi'):
-        pid_to_nv = {v['person_id']: v['name_vi'] for v in person_name_lock.values()}
-        for rel in vi_dict['relations_vi']:
-            pid = rel.get('person_id', '')
-            if pid and pid_to_nv.get(pid):
-                rel['name_vi'] = pid_to_nv[pid]
-
-    missing = _t148_dila_missing_fields(source_data, vi_dict)
+    vi_dict, vi_json, missing = _pp['vi_dict'], _pp['vi_json'], _pp['missing']
     if missing:
         return {'status': 'fail', 'reason': 'missing_fields',
                 'detail': 'Thiếu trường: ' + ', '.join(missing), 'missing_fields': missing}
-
-    suggested_raw = vi_dict.pop('suggested_rules', None) or []
-    vi_json = _j.dumps(vi_dict, ensure_ascii=False)
+    suggested_raw = _pp['suggested_raw']
+    if _pp['placeholder_errors'] or _pp['placeholders']:
+        _ph_bad = bool(_pp['placeholder_errors'])
+        return {'status': 'fail',
+                'reason': 'placeholder_invalid' if _ph_bad else 'pending_name_deferred',
+                'detail': ('Placeholder sai cú pháp' if _ph_bad else
+                           'Có tên riêng chưa xác nhận: ' + ', '.join(_pp['placeholders'])),
+                'missing_fields': []}
 
     t166 = _t166_post_check_translation(conn, _res_src, vi_json,
                                         policy=_t166_identity_lock_policy(conn))
@@ -23655,18 +23759,8 @@ def _t50_auto_translate_dila_card(conn, person_id):
                 'detail': 'Định danh không đạt, chưa lưu: ' + (codes or 'không rõ'),
                 'missing_fields': []}
 
-    rv = lock['rules_version']
-    tid, _replaced = _t165_write_cache(
-        conn, src_hash, 'dila_card', person_id,
-        _j.dumps(source_data, ensure_ascii=False)[:5000], vi_json, model_id, rv,
-        status='auto',
-        constitution_hash=lock.get('constitution_hash'),
-        selected_rule_codes=lock.get('codes'),
-        glossary_hash=lock.get('glossary_hash'),
-        identity_status=t166['identity_status'],
-        identity_issues=t166['identity_issues'],
-        identity_lock_hash=t166['identity_lock_hash'])
-    conn.commit()
+    tid = _dila_person_store(conn, src_hash, person_id, source_data, lock,
+                             model_id, t166, vi_json)
 
     try:
         _save_suggested_rules(conn, suggested_raw, person_id, model_id, resolver=lock.get('resolver'))
