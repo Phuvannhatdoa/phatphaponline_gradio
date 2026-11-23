@@ -87,7 +87,7 @@ CREATE INDEX IF NOT EXISTS idx_pns_hanzi_status ON pending_name_slots(source_han
 
 - Một bản dịch có nhiều placeholder → nhiều dòng.
 - Bảng này không thay thế `vn_person_authority`, chỉ là sổ theo dõi chỗ đang chờ.
-- `translation_runs` hiện không có cột `person_id` (P0 đã thử truy vấn trước đó, lỗi `no such column`). Cột `run_id` là khóa nối; cần đọc schema thật trước P1.
+- `translation_runs` không có cột `person_id`; khóa thực tế là `entity_id`. Có sẵn cột `run_id` (chưa rõ nghĩa, xem §9). Dùng `translation_runs.id` làm khóa cho `pending_name_slots.run_id`.
 
 ### 3.4 Nạp lại khi tên được xác nhận
 
@@ -125,7 +125,7 @@ Nếu bản dịch gốc đã bị xóa hoặc đã dịch lại → slot chuy�
 
 **Các nơi gọi `post_check_translation` (blast radius):** `app.py` 8093 (relation), 22398, 23300 (dila_translate), 23647 (worker), 24277, 24353, 24492 (retranslate/batch), 25346 (place). Chỉ bật nhánh `PENDING_NAME` cho `source_type='dila_card'` (23300, 23647). Các nơi khác giữ hành vi cũ.
 
-**Đường cache đọc (chưa kiểm xong):** cách endpoint GET phục vụ `review_required` (nhãn "nháp") chưa đọc. Phải kiểm trước P3.
+**Các đường đọc cache phải render placeholder (kết quả §9):** endpoint `/dila_translate` có 3 nhánh trả bản đã lưu: hit (`app.py:23132-23160`), fallback (`:23171-23195`), stale (`:23197-23214`). Cả ba trả thẳng `translated_text` ra UI. Nếu chưa render placeholder thì UI sẽ thấy `[[N:…]]` thô.
 
 ---
 
@@ -133,7 +133,7 @@ Nếu bản dịch gốc đã bị xóa hoặc đã dịch lại → slot chuy�
 
 | Bước | Nội dung | Kiểm chứng | Trạng thái |
 |---|---|---|---|
-| **P0** | Đọc đường ghi cache, worker, handler 422, prompt, gate | Báo cáo + số dòng | **Phần lớn xong.** Còn: validator T167, GET cache `review_required`, hàm prompt nào runtime dùng (xem §9) |
+| **P0** | Đọc đường ghi cache, worker, handler 422, prompt, gate | Báo cáo + số dòng | **Xong** (kể cả §9) |
 | **P0.5** | Tách pipeline dịch Person (endpoint 23049 và worker 23550 đang trùng logic) thành một hàm dùng chung. Không đổi hành vi | Test hồi quy: output cache giống hệt trước/sau trên cùng input | Mới |
 | **P1** | Tạo bảng `pending_name_slots` (additive, idempotent); đọc schema `translation_runs` trước | Migration chạy 2 lần không lỗi; `PRAGMA table_info` đúng | Chưa làm |
 | **P2** | Đổi prompt quy tắc 1, 7 + parser placeholder | Dịch thử bộ mẫu (≥5 ID, có tên treo và không tên treo); so văn phong trước/sau; test parser: đúng, thiếu `]]`, sai Hán, nhiều placeholder | Chưa làm |
@@ -173,6 +173,9 @@ Mỗi bước là một commit trong worktree. Không `git add .`. Không tự m
 | Nới gate làm yếu chống bịa tên | Chỉ cho tên **không** trùng LOCKED; trùng LOCKED vẫn HARD (Q1) |
 | Ảnh hưởng relation/place/retranslate | Phạm vi `dila_card` (§3.6) |
 | Sửa một nơi, quên nơi kia (endpoint và worker) | P0.5 gộp thành một hàm trước khi sửa |
+| `done: true` giả khi bản còn placeholder (`done` hiện chỉ dựa trên `missing_fields`) | P3 đổi `done` thành: không missing VÀ không còn slot `open` |
+| Placeholder thô lộ ra UI qua 3 nhánh đọc cache | Render placeholder trong mọi nhánh trả về (§3.6) |
+| Gateway không kiểm placeholder (validator mặc định chỉ kiểm JSON) | Kiểm placeholder ở app (P2), không dựa vào gateway |
 
 ---
 
@@ -195,13 +198,18 @@ Mỗi bước là một commit trong worktree. Không `git add .`. Không tự m
 
 ---
 
-## 9. Chưa làm / chưa kiểm
+## 9. Kết quả kiểm bổ sung (sau P0)
 
-- **Validator của gateway T167** (`scripts/t167_gateway.py:413`, tham số `validator`): có thể reject JSON chứa ký tự Hán. Chưa đọc.
-- **Đường GET cache** phục vụ `review_required`: có hiện nhãn nháp đúng không. Chưa đọc.
-- **Hai hàm prompt trùng:** `app.py:22469` và `core.py:12185`. Chưa xác định hàm nào runtime dùng. Phải biết trước P2.
-- **Schema `translation_runs`:** không có `person_id`. Chưa đọc cột thật.
-- **Dữ liệu A000111:** chưa kiểm. Cần Admin cho phép truy vấn DB, hoặc copy `identity_issues` từ response 422.
+- **Validator T167:** `translate_prompt` (`scripts/t167_gateway.py:413`) mặc định dùng `validate_json_card` (`:~395-410`), chỉ kiểm "JSON object không rỗng". Đường dila không truyền validator. Gateway **không** kiểm placeholder; phải kiểm ở app (P2).
+- **Hàm prompt runtime:** `app.py:22469` (`_build_dila_card_prompt`), được gọi tại `app.py:23232` và `:23604`. `core.py` không được `app.py` import. Chú thích `app.py:24018` cho biết code được chép từ core.py sang app.py ngày 2026-11-01. `core.py:12185` là bản sao không chạy cho đường này. **Chỉ sửa prompt ở `app.py`.**
+- **Đường đọc cache và cờ `done`:** endpoint `/dila_translate` (`app.py:23050`):
+  - Nhánh hit (`:23132-23160`) trả `identity_status`, `identity_issues`, `done`.
+  - Nhánh fallback (`:23171-23195`) và stale (`:23197-23214`) không đọc identity.
+  - `done` = `len(missing_fields) == 0`, nên bản còn placeholder vẫn ra `done: true` nếu các trường đã có chữ. P3 phải đổi `done` thành: không missing VÀ không còn slot `open`.
+  - Giao diện tab tiến độ (`admin/translation_progress.html`) dùng `identity_status` 15 lần, nên đã có chỗ hiện badge nháp. Cần xác nhận khi làm P5.
+  - `TRUSTED_IDENTITY = (None, '', 'pass')` (`style_constitution.py:900`). `DRAFT_IDENTITY = ('failed', 'conflict', 'review_required')` (`:904`).
+- **Schema `translation_runs` (đọc read-only từ DB chính):** `id, entity_id, source_type, model_id, prompt_version, rules_version, result, error_type, error, run_id, created_at`. Không có `person_id`; khóa thực tế là `entity_id`. Cột `run_id` có sẵn, nghĩa chưa rõ, cần đọc code ghi cột này trước khi dùng. `translation_cache` có sẵn `identity_status` và `identity_issues`.
+- **Dữ liệu A000111:** vẫn chưa kiểm. Có thể đọc `translation_cache` của A000111 bằng đường dẫn tuyệt đối tới DB chính (read-only), nếu bạn cho phép.
 - Chưa cấp ID task; chưa kiểm trùng ID (AGENTS.md §16).
 
 ---
