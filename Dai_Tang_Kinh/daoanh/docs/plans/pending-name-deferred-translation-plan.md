@@ -229,5 +229,5 @@ Mỗi bước là một commit trong worktree. Không `git add .`. Không tự m
   - File backup trạng thái cũ: `E:\Backup 2025\QuaiTieuTu\db_backup_2026-11-23\failed_dila_before_invalidate.json` (58 dòng, đều `auto`/`failed`).
   - Xem trước sau khi áp dụng: 0 dòng còn lại.
   - Hoàn tác: đặt lại `status='auto'` theo `id` trong file backup.
-- **Chưa xác nhận:** bản sao DB đầy đủ (`db_backup_2026-11-23\lineage.db`). Cần kiểm tra file tồn tại và cùng dung lượng với DB gốc.
+- **Bản sao DB đầy đủ** `E:\Backup 2025\QuaiTieuTu\db_backup_2026-11-23\lineage.db`: đã kiểm, tồn tại, cùng dung lượng với DB gốc (1834.0 MB).
 
