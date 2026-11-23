@@ -2331,3 +2331,70 @@ commit, không ghi DB, không tích hợp, chưa đóng BUG-058/BUG-059 (chờ A
 giao diện thật của Admin, đặc biệt sau khi hard refresh cho triệu chứng 1).
 
 ---
+
+## Bug verify: BUG-061: Tab Truyền Thừa, Pháp hệ · 元省 (Nguyên Tỉnh) A000117 — lỗi "results is not defined" + tên hiển thị Hán trước thay vì bản dịch Codex
+
+**Route/URL:** `http://127.0.0.1:8080/daoanh/places.html?mode=lineage&focus=A000117&lm=tree`
+(cây chính `truyen-dang-the-pho-clean`, HEAD `65d9caae`)
+**Worktree audit:** `wt/bug061-a000117-lineage-name` (branch từ `wt/bugs`@`3af5c3d7`, tạo
+tại `E:/ClaudeWorktrees/` vì `C:\Users\Nam Thien\.claude\worktrees\` hết dung lượng — xem
+mục Limitation báo cáo đầy đủ)
+**Admin báo (2 triệu chứng):**
+1. Lỗi JS "results is not defined" hiện trong panel trái "Pháp hệ" — tương tự BUG-058.
+2. Cây vẫn hiện tên Hán "元省" thay vì bản dịch Codex đã có trong DB ("Nguyên Tỉnh").
+
+### Kết luận root cause (xác nhận bằng code + API + browser thật, DB thật)
+
+**Cả 2 triệu chứng đều là bug ĐÃ ĐƯỢC SỬA SẴN trong worktree `wt/bugs`** (commit
+`2d000173` = fix BUG-057/058/059/060, `3af5c3d7` = docs), nhưng **chưa được tích hợp vào
+`truyen-dang-the-pho-clean`** (nhánh đang chạy ở cổng 8080). `merge-base` của 2 branch =
+`7be3a918` (BUG-056) — cây chính thiếu đúng 2 commit nói trên.
+
+1. **Triệu chứng 1 = BUG-058 y hệt.** `admin/places-generation-v2.js::renderInto()` cây
+   chính dòng 36 vẫn còn `if(!results.length)` (biến `results` không tồn tại trong scope
+   — biến đúng là `visible`) — lỗi `ReferenceError` xảy ra khi TOÀN BỘ hệ truyền thừa trả
+   `number:null` (đúng trường hợp A000117, xác nhận qua
+   `GET /daoanh/api/admin/ttl_v2/generation/calculate/A000117`). Bản vá (`rawResults`)
+   đã có sẵn, PASS test tại BUG-058 (2026-11-20), chỉ chưa merge.
+2. **Triệu chứng 2 = cùng lớp lỗi BUG-057/059.** `app.py::api_monk_lineage_tree()` nhánh
+   `view_name=='dila'` trên cây chính gọi thẳng `_t506_dila_only_display_name()` (luôn
+   trả `is_formal_name=False`), khiến `places.html::_t86NodeLabel()` bỏ qua
+   `display_name.primary` và rơi về `_fmtPersonName(name_zh, name_vi)` = `"元省 (Nguyên
+   Tỉnh)"` (Hán trước) — dù `people.name_vi="Nguyên Tỉnh"` **đã đúng là bản dịch Codex**
+   (khớp 100% `codex_person_name.name_vi`, model `claude-xml-import@0d2ea40`). Hàm
+   `_t530_dila_altname_upgrade()` (app.py, `wt/bugs` ~dòng 7031) đã sửa đúng vấn đề này
+   (ép `is_formal_name=True`) nhưng chưa có trên cây chính.
+
+### Bằng chứng (browser thật, không JS inject; DB thật qua 2 server đã dựng sẵn từ các phiên BUG-055/057/058 trước — không đụng cổng 8080/5000 Admin đang dùng)
+
+- Cổng **8081** (app.py CÂY CHÍNH + DB thật, đại diện đúng hành vi cổng 8080): tái hiện
+  cả 2 triệu chứng — panel hiện nguyên văn "results is not defined"; tiêu đề
+  `#lineage-sidebar-title` = `元省 (Nguyên Tỉnh)`.
+- Cổng **8083** (app.py worktree `wt/bugs` đã patch + DB thật): KHÔNG còn "results is not
+  defined"; tiêu đề = `Nguyên Tỉnh` (thuần Việt, đúng bản dịch Codex). `curl` trực tiếp
+  `GET /daoanh/api/monk/A000117/lineage-tree?trees=dila` xác nhận
+  `display_name.is_formal_name` đổi `false`→`true`, `primary="Nguyên Tỉnh"`.
+- Hồi quy: tab "Cây Marcus" trên cổng 8083 vẫn giữ `元省 (Nguyên Tỉnh)` (đúng thiết kế,
+  patch chỉ áp cho tab DILA/Chồng cây, không đổi tab Marcus) — không có lỗi console mới.
+- `read_console_messages(onlyErrors)` và `read_network_requests` trên cả 2 cổng: không
+  lỗi JS mới, không request 4xx/5xx.
+- Phát hiện thêm (ngoài phạm vi 2 triệu chứng chính, chưa audit sâu): tab "Chồng cây/Phả
+  hệ mở rộng" trên cổng 8083 (đã patch) vẫn hiện tiêu đề panel "元省 (Nguyên Tỉnh)" dù
+  node trên canvas đã đúng "Nguyên Tỉnh" — cần Admin quyết có mở bug riêng hay gộp vào
+  đợt tích hợp này.
+
+**Không có file code nào bị sửa trong phiên audit này** — bản vá đã tồn tại sẵn tại
+`wt/bugs` (`2d000173`, `3af5c3d7`), chỉ chưa tích hợp. Không ghi DB. Không đụng 5 file WIP
+đang dở của session khác (`admin/namevimap.html`, `admin/placevn.html`, `app.py`,
+`package.json`, `scripts/e2e-test.js`).
+
+**Đề xuất:** tích hợp `2d000173` + `3af5c3d7` vào `truyen-dang-the-pho-clean` qua
+`scripts/wt_integrate.py` sau khi Admin duyệt — đây là việc tích hợp đang treo chung cho
+cả BUG-057/058/059/060/061, không phải code mới cần viết riêng cho BUG-061.
+
+Chi tiết đầy đủ (bảng trước/sau, test case, log): `docs/BUG-061_LINEAGE_RESULTS_ERROR_AND_HAN_NAME_REPORT.md`.
+
+**Trạng thái:** 🔍 ĐÃ AUDIT XONG, root cause xác nhận = tích hợp còn thiếu (không phải bug
+mới) — **CHƯA tích hợp, CHƯA commit, CHƯA Admin xác nhận DONE, KHÔNG ghi DB.**
+
+---
