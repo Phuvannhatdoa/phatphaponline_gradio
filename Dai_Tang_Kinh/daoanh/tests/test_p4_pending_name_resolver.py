@@ -10,7 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from pending_name_resolver import (  # noqa: E402
-    approved_names, open_slots, render_vi, resolve_pending_names)
+    approved_names, list_pending_groups, open_slots, render_vi, resolve_pending_names)
 
 PASS = {'identity_status': 'pass', 'identity_issues': [], 'identity_lock_hash': 'h'}
 FAIL = {'identity_status': 'failed', 'identity_issues': [{'code': 'X'}], 'identity_lock_hash': 'h'}
@@ -145,6 +145,29 @@ class TestResolve(unittest.TestCase):
         rep = resolve_pending_names(c, lambda pid, vj: PASS, dry_run=False)
         self.assertEqual(rep['promoted'], [])
         self.assertEqual(c.execute("SELECT status FROM pending_name_slots").fetchone()[0], 'open')
+
+
+class TestListGroups(unittest.TestCase):
+
+    def test_groups_by_hanzi_with_approved_hint(self):
+        c = _db()
+        c.execute("INSERT INTO people VALUES ('A000111','今辨','Kim Biện')")
+        open_slots(c, 'A000111', ['今辨', '方會'], now='t1')
+        open_slots(c, 'A000222', ['今辨'], now='t2')
+        groups = list_pending_groups(c)
+        self.assertEqual(groups[0]['source_hanzi'], '今辨')
+        self.assertEqual(groups[0]['slot_count'], 2)
+        self.assertEqual(groups[0]['person_ids'], ['A000111', 'A000222'])
+        self.assertEqual(groups[0]['approved_vi'], 'Kim Biện')
+        self.assertEqual(groups[0]['oldest'], 't1')
+        other = [g for g in groups if g['source_hanzi'] == '方會'][0]
+        self.assertIsNone(other['approved_vi'])
+
+    def test_resolved_slots_not_listed(self):
+        c = _db()
+        open_slots(c, 'A1', ['今辨'], now='t')
+        c.execute("UPDATE pending_name_slots SET status='resolved'")
+        self.assertEqual(list_pending_groups(c), [])
 
 
 if __name__ == '__main__':

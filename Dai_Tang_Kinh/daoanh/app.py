@@ -91,7 +91,7 @@ from style_constitution import (  # noqa: E402
     identity_lock_policy as _t166_identity_lock_policy,
 )
 from pending_name_placeholder import collect_placeholders as _pn_collect, pending_gate as _pn_gate  # noqa: E402
-from pending_name_resolver import open_slots as _pn_open_slots, resolve_pending_names as _pn_resolve  # noqa: E402
+from pending_name_resolver import open_slots as _pn_open_slots, resolve_pending_names as _pn_resolve, list_pending_groups as _pn_list_groups  # noqa: E402
 from canonical_lock import (  # noqa: E402
     post_check_translation as _t166_post_check_translation,
     # T165-P8.3: entity alignment pilot gate — reuse P8.1 contract
@@ -23187,6 +23187,36 @@ def _pn_recheck(conn, person_id, vi_json):
 def _pn_run(conn, dry_run=True):
     """P4 — nạp tên đã duyệt vào bản nháp còn treo. Mặc định dry_run=True (không ghi)."""
     return _pn_resolve(conn, lambda pid, vj: _pn_recheck(conn, pid, vj), dry_run=dry_run)
+
+
+@app.route('/daoanh/api/admin/pending-names', methods=['GET'])
+def api_admin_pending_names():
+    """P5 — danh sách cụm Hán đang treo (sổ pending_name_slots), có tên đã duyệt nếu đã có. Cần admin session."""
+    if not verify_session(request.headers.get('X-Session-Token', '')):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    conn = get_db_connection()
+    try:
+        groups = _pn_list_groups(conn)
+        return jsonify({"ok": True, "groups": groups, "total_groups": len(groups),
+                        "total_slots": sum(g['slot_count'] for g in groups)})
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/pending-names/run', methods=['POST'])
+def api_admin_pending_names_run():
+    """P5 — nạp tên đã duyệt vào bản nháp. MẶC ĐỊNH dry-run; chỉ ghi khi body có dry_run === false.
+    Cần admin session."""
+    if not verify_session(request.headers.get('X-Session-Token', '')):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    body = request.get_json(silent=True) or {}
+    dry_run = body.get('dry_run', True) is not False
+    conn = get_db_connection()
+    try:
+        report = _pn_run(conn, dry_run=dry_run)
+        return jsonify({"ok": True, "report": report})
+    finally:
+        conn.close()
 
 
 @app.route('/daoanh/api/person/<person_id>/dila_translate', methods=['GET', 'POST'])

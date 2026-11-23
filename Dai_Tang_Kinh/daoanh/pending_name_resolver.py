@@ -162,3 +162,28 @@ def _mark_resolved(conn, pid, hanzi_list, approved, refs, now):
             "UPDATE pending_name_slots SET status='resolved', resolved_vi=?, resolved_ref=?, resolved_at=?"
             " WHERE person_id=? AND source_hanzi=? AND status='open'",
             (approved[han], refs[han], now, pid, han))
+
+
+def list_pending_groups(conn):
+    """P5 — gom slot 'open' theo cụm Hán để hiển thị cho Admin, kèm tên đã duyệt nếu đã có.
+    Trả list dict, nhiều slot nhất lên đầu."""
+    ensure_pending_name_table(conn)
+    rows = conn.execute(
+        "SELECT source_hanzi, person_id, created_at FROM pending_name_slots"
+        " WHERE status='open' ORDER BY source_hanzi, created_at").fetchall()
+    groups = {}
+    for r in rows:
+        g = groups.setdefault(r['source_hanzi'], {
+            'source_hanzi': r['source_hanzi'], 'slot_count': 0,
+            'person_ids': [], 'oldest': r['created_at']})
+        g['slot_count'] += 1
+        if r['person_id'] not in g['person_ids']:
+            g['person_ids'].append(r['person_id'])
+    approved, refs = approved_names(conn, list(groups))
+    out = []
+    for han, g in groups.items():
+        g['approved_vi'] = approved.get(han)
+        g['approved_ref'] = refs.get(han)
+        out.append(g)
+    out.sort(key=lambda g: (-g['slot_count'], g['source_hanzi']))
+    return out
