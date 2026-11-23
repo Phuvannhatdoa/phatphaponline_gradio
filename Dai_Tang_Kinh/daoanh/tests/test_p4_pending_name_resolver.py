@@ -10,7 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from pending_name_resolver import (  # noqa: E402
-    approved_names, list_pending_groups, open_slots, render_vi, resolve_pending_names)
+    approved_names, backfill_slots, list_pending_groups, open_slots, render_vi, resolve_pending_names)
 
 PASS = {'identity_status': 'pass', 'identity_issues': [], 'identity_lock_hash': 'h'}
 FAIL = {'identity_status': 'failed', 'identity_issues': [{'code': 'X'}], 'identity_lock_hash': 'h'}
@@ -168,6 +168,38 @@ class TestListGroups(unittest.TestCase):
         open_slots(c, 'A1', ['今辨'], now='t')
         c.execute("UPDATE pending_name_slots SET status='resolved'")
         self.assertEqual(list_pending_groups(c), [])
+
+
+class TestBackfill(unittest.TestCase):
+
+    def _cache(self, c, pid, text, identity='review_required', status='auto'):
+        c.execute("INSERT INTO translation_cache (entity_id, source_type, status, translated_text,"
+                  " identity_status, identity_issues) VALUES (?,?,?,?,?,?)",
+                  (pid, 'dila_card', status, text, identity, '[]'))
+
+    def test_finds_drafts_with_placeholders_only(self):
+        c = _db()
+        self._cache(c, 'A1', json.dumps({'x': 'Sư [[N:今辨]]'}, ensure_ascii=False))
+        self._cache(c, 'A2', json.dumps({'x': 'không có tên treo'}, ensure_ascii=False))
+        self._cache(c, 'A3', json.dumps({'x': '[[N:方會]]'}, ensure_ascii=False), identity='pass')
+        self._cache(c, 'A4', 'không phải json [[N:白雲]]')
+        rep = backfill_slots(c, dry_run=True, now='t')
+        self.assertEqual(rep['drafts_found'], 1)
+        self.assertEqual(rep['plan'][0]['person_id'], 'A1')
+        # dry-run không được tạo bảng (có thể đang mở ở chế độ chỉ đọc)
+        self.assertIsNone(c.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='pending_name_slots'").fetchone())
+
+    def test_apply_creates_slots_and_is_idempotent(self):
+        c = _db()
+        self._cache(c, 'A1', json.dumps({'x': '[[N:今辨]] và [[N:方會]]'}, ensure_ascii=False))
+        first = backfill_slots(c, dry_run=False, now='t')
+        self.assertEqual(first['slots_added'], 2)
+        second = backfill_slots(c, dry_run=False, now='t')
+        self.assertEqual(second['slots_added'], 0)
+        rows = c.execute("SELECT source_hanzi FROM pending_name_slots WHERE status='open'"
+                         " ORDER BY source_hanzi").fetchall()
+        self.assertEqual([r[0] for r in rows], ['今辨', '方會'])
 
 
 if __name__ == '__main__':

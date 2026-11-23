@@ -17,6 +17,7 @@ import json
 import re
 from datetime import datetime
 
+from pending_name_placeholder import collect_placeholders
 from pending_name_schema import ensure_pending_name_table
 
 _PH_CHUNK = 500
@@ -187,3 +188,33 @@ def list_pending_groups(conn):
         out.append(g)
     out.sort(key=lambda g: (-g['slot_count'], g['source_hanzi']))
     return out
+
+
+def backfill_slots(conn, dry_run=True, now=None):
+    """Ghi sổ cho các bản nháp dila_card CŨ đang review_required mà còn placeholder trong bản dịch.
+    Quét đúng nội dung đã lưu (translated_text), không đoán từ nguồn. Dry-run mặc định.
+    Chạy lại nhiều lần an toàn: open_slots không tạo slot trùng."""
+    # Dry-run không được ghi: chỉ tạo bảng khi thật sự ghi sổ.
+    if not dry_run:
+        ensure_pending_name_table(conn)
+    rows = conn.execute(
+        "SELECT id, entity_id, translated_text FROM translation_cache"
+        " WHERE source_type='dila_card' AND status='auto' AND identity_status='review_required'"
+        " ORDER BY id").fetchall()
+    plan = []
+    for r in rows:
+        try:
+            vi = json.loads(r['translated_text'] or '')
+        except Exception:
+            continue
+        hanzi = list(dict.fromkeys(collect_placeholders(vi)))
+        if hanzi:
+            plan.append({'cache_id': r['id'], 'person_id': r['entity_id'], 'hanzi': hanzi})
+    added = 0
+    if not dry_run:
+        now = now or _now()
+        for item in plan:
+            added += open_slots(conn, item['person_id'], item['hanzi'], now=now)
+        conn.commit()
+    return {'drafts_found': len(plan), 'slots_added': added, 'dry_run': dry_run,
+            'plan': plan[:200]}
