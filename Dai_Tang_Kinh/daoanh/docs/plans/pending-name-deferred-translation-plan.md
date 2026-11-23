@@ -1,9 +1,9 @@
 # Kế hoạch: Dịch treo tên riêng, chờ chuẩn hóa ID Person/Place rồi nạp lại
 
-> Trạng thái: **ĐỀ XUẤT — chờ Admin duyệt.** Chưa sửa code, chưa sửa DB, chưa commit.
-> Chưa cấp ID task. Admin cấp ID theo AGENTS.md §16 (kiểm trùng 2 tầng) khi duyệt.
-> Ngày lập: 2026-11-23.
-> Vị trí đích khi được duyệt: `docs/plans/pending-name-deferred-translation-plan.md` (trong worktree của task).
+> Trạng thái: **Admin đã duyệt kế hoạch gốc (2026-11-23). Bản này cập nhật theo kết quả P0.** Chưa sửa code, chưa sửa DB.
+> Chưa cấp ID task. Admin cấp ID theo AGENTS.md §16 (kiểm trùng 2 tầng) trước khi làm P1.
+> Ngày lập: 2026-11-23. Cập nhật sau P0: 2026-11-23.
+> Worktree: `wt/pending-name-deferred-translation` (HEAD gốc `bc8252c5`). Số dòng trong file này đo trên HEAD đó.
 
 ---
 
@@ -14,7 +14,7 @@ Tab **Dịch ID Person** hiện dịch tốt về văn phong Phật giáo và ng
 Cổng T166 hiện **chặn cả bản dịch**:
 
 - `app.py:23307-23321`: `identity_status == 'failed'` → HTTP 422, không ghi `translation_cache`.
-- Cái bị chặn là toàn bộ bản dịch, dù phần lớn nội dung đúng. Phải dịch lại toàn bộ chỉ để sửa một cái tên.
+- Cái bị chặn là toàn bộ bản dịch, dù phần lớn nội dung đúng.
 
 **Mục tiêu:** giữ bản dịch đúng văn phong và ngữ nghĩa. Chỉ các tên riêng chưa xác nhận bị **treo** (giữ ở dạng Hán), chờ ID Person / ID Place được Admin xử lý. Khi tên đã được xác nhận trong DB, hệ thống **nạp lại** tên đó vào đúng vị trí, không gọi lại LLM.
 
@@ -23,37 +23,49 @@ Cổng T166 hiện **chặn cả bản dịch**:
 ## 2. Nguyên tắc
 
 1. **Không bịa tên.** Tên chưa có authority không bao giờ được phiên âm thành tên Việt trong bản dịch lưu.
-2. **Không chặn toàn bản dịch vì một tên.** Bản dịch có tên treo được lưu ở trạng thái nháp riêng.
-3. **Không gọi lại LLM để sửa tên.** Tên được thay từ placeholder lúc render/nạp lại, không find-replace trên văn bản đã dịch (đổi tên có thể làm sai tiểu từ và cách ngắt câu quanh tên).
+2. **Không chặn toàn bản dịch vì một tên.** Bản dịch có tên treo được lưu nháp.
+3. **Không gọi lại LLM để sửa tên.** Tên thay từ placeholder lúc render/nạp lại, không find-replace trên văn bản đã dịch.
 4. **Giữ nguyên HARD** khi tên bịa trùng mục LOCKED (xem Q1).
 5. **Additive trước.** Schema thay đổi bằng bảng/cột mới, có thể DROP để revert (AGENTS.md §14).
+6. **Phạm vi hẹp.** Thay đổi chỉ áp cho `source_type='dila_card'` (Person). Relation, place, retranslate không đổi hành vi (xem §3.6).
 
 ---
 
 ## 3. Thiết kế
 
-### 3.1 Placeholder tên treo
+### 3.1 Placeholder tên treo và đổi prompt
 
-LLM được hướng dẫn: gặp tên riêng cần authority mà chưa có tên Việt đã duyệt thì **không phiên âm**, thay bằng:
+**Gốc rễ (P0 phát hiện):** prompt hiện tại bắt LLM phiên âm.
+- `app.py:22519` (quy tắc 1): "Tên người và địa danh: phiên âm Hán-Việt tiêu chuẩn Phật học".
+- `app.py:22525` (quy tắc 7): "nếu không có trong bảng mới tự phiên âm".
+
+Nếu không đổi hai quy tắc này, LLM sẽ không bao giờ dùng placeholder. Đây là **thay đổi nội dung prompt**, nên sau P2 phải dịch thử một bộ mẫu và so văn phong trước/sau.
+
+Quy tắc mới (thay quy tắc 1 và 7 cho tên người / địa danh chưa có trong bảng TÊN ĐÃ XÁC NHẬN):
 
 ```
 [[N:今辨]]
 ```
 
 - Cú pháp cố định: `[[N:` + cụm Hán + `]]`.
+- Chỉ dùng cho tên người và địa danh. Tên tác phẩm vẫn giữ theo quy tắc 2 (Hán trong ngoặc đơn).
 - Parser kiểm sau dịch: đếm placeholder, kiểm cú pháp, kiểm cụm Hán có trong `source_text`.
 - Placeholder hỏng (thiếu `]]`, đổi ký tự, mất placeholder) → lỗi định dạng, không lưu, dịch lại tối đa 1 lần; vẫn lỗi thì `fail` như hiện tại.
-- Người đọc không bao giờ thấy placeholder thô: render thay bằng tên đã duyệt, hoặc nếu chưa duyệt thì hiện cụm Hán kèm nhãn "chờ tên".
+- Người đọc không thấy placeholder thô: render thay bằng tên đã duyệt, hoặc nếu chưa duyệt thì hiện cụm Hán kèm nhãn "chờ tên".
 
-### 3.2 Trạng thái mới
+### 3.2 Trạng thái (cập nhật sau P0)
+
+**Không thêm trạng thái mới.** Dùng lại `review_required`, vì:
+- Gate đã trả `review_required` cho UNKNOWN_REVIEW và ghi cache dưới dạng nháp (`canonical_lock.py:1290`).
+- Spec T166 (`docs/Mimo-Flash/X-T166-canonical-identity-guard-SPEC.md:296-297`): trusted read = `identity_status IS NULL OR = 'pass'`. Mọi `review_required` đã không được tin cậy sẵn.
 
 | Trạng thái | Ý nghĩa | Ghi `translation_cache` như bản tin cậy? |
 |---|---|---|
-| `done` | Không còn placeholder, không có HARD | Có (như hiện tại) |
-| `pending_name` (mới) | Còn placeholder chưa duyệt, không có HARD | **Không**, chỉ lưu nháp |
-| `fail` / `identity_failed` | Lỗi định dạng hoặc HARD | Không (như hiện tại) |
+| `pass` | Không placeholder, không issue | Có (như hiện tại) |
+| `review_required` | Có placeholder chưa duyệt (`identity_issues` chứa mã `PENDING_NAME`), không HARD | **Không**, chỉ nháp (đã đúng sẵn theo spec) |
+| `failed` | HARD (MISMATCH/INVENTION trùng LOCKED), hoặc lỗi định dạng placeholder | Không (như hiện tại) |
 
-`pending_name` khác `review_required` hiện có: `review_required` là cả bản dịch đáng nghi; `pending_name` là bản đã kiểm, chỉ thiếu tên.
+Điểm cần làm khi P3: nhánh `PENDING_NAME` phải nằm trong `identity_issues` để phân biệt với UNKNOWN_REVIEW. Tab admin lọc theo mã này.
 
 ### 3.3 Bảng mới `pending_name_slots`
 
@@ -62,11 +74,11 @@ CREATE TABLE IF NOT EXISTS pending_name_slots (
   slot_id        INTEGER PRIMARY KEY,
   person_id      TEXT NOT NULL,          -- ID đang dịch (A000111)
   source_hanzi   TEXT NOT NULL,          -- cụm Hán (今辨)
-  entity_type    TEXT,                   -- PERSON | PLACE | ... (nếu biết)
+  entity_type    TEXT,                   -- PERSON | PLACE
   run_id         INTEGER,                -- translation_runs.id nơi phát sinh
   status         TEXT NOT NULL DEFAULT 'open',  -- open | resolved | stale
   resolved_vi    TEXT,                   -- tên đã duyệt khi resolved
-  resolved_ref   TEXT,                   -- nguồn xác nhận (id bản ghi authority)
+  resolved_ref   TEXT,                   -- id bản ghi authority đã duyệt
   created_at     TEXT NOT NULL,
   resolved_at    TEXT
 );
@@ -75,6 +87,7 @@ CREATE INDEX IF NOT EXISTS idx_pns_hanzi_status ON pending_name_slots(source_han
 
 - Một bản dịch có nhiều placeholder → nhiều dòng.
 - Bảng này không thay thế `vn_person_authority`, chỉ là sổ theo dõi chỗ đang chờ.
+- `translation_runs` hiện không có cột `person_id` (P0 đã thử truy vấn trước đó, lỗi `no such column`). Cột `run_id` là khóa nối; cần đọc schema thật trước P1.
 
 ### 3.4 Nạp lại khi tên được xác nhận
 
@@ -82,8 +95,8 @@ Job `resolve_pending_names` (chạy khi Admin lưu tên, hoặc chạy tay):
 
 1. Lấy slot `open` có `source_hanzi` vừa có bản ghi authority đã duyệt.
 2. Đánh dấu `resolved`, ghi `resolved_vi`, `resolved_ref`.
-3. Với mỗi `person_id` bị ảnh hưởng: nếu không còn slot `open` → render lại từ placeholder bằng tên đã duyệt → chuyển `pending_name` thành `done` → ghi `translation_cache` qua cùng hàm `_t165_write_cache`.
-4. **Không gọi LLM.** Còn slot `open` ở chỗ khác → giữ `pending_name`.
+3. Với mỗi `person_id` bị ảnh hưởng: nếu không còn slot `open` → render lại từ placeholder bằng tên đã duyệt → chuyển `review_required` thành `pass` → ghi cache qua `write_cache` (`style_constitution.py:719`).
+4. **Không gọi LLM.** Còn slot `open` ở chỗ khác → giữ `review_required`.
 
 Nếu bản dịch gốc đã bị xóa hoặc đã dịch lại → slot chuyển `stale`, không nạp.
 
@@ -93,50 +106,56 @@ Nếu bản dịch gốc đã bị xóa hoặc đã dịch lại → slot chuy�
 - Cột: cụm Hán, loại (PERSON/PLACE), số bản dịch đang treo, danh sách `person_id`, lần xuất hiện gần nhất, tuổi slot.
 - Nút mở ID Person / ID Place liên quan để Admin cập nhật tên.
 - Nút "Chạy nạp lại" (job §3.4).
-- Chỉ Admin thấy tab (theo cơ chế quyền sẵn có của trang admin).
+- Chỉ Admin thấy tab.
 
-### 3.6 Nơi cần sửa khi triển khai
+### 3.6 Nơi cần sửa (cập nhật theo P0)
 
-| Vị trí | Thay đổi |
-|---|---|
-| `canonical_lock.py:693-753` (`_check_canonical_invention`) | Tên bịa không trùng LOCKED (WARN) → tạo slot, không đưa vào issue chặn |
-| `canonical_lock.py:1270-1300` (`post_assert`) | Thêm nhánh `pending_name`; giữ HARD cho `CANONICAL_IDENTITY_MISMATCH` và `CANONICAL_INVENTION` trùng LOCKED |
-| `app.py:23307-23321` | Nhánh `pending_name` lưu nháp (không 422); nhánh HARD giữ nguyên |
-| `app.py` worker `_t50_auto_translate_dila_card` | Cùng quy tắc: `pending_name` không ghi cache tin cậy |
-| Prompt dịch | Thêm hướng dẫn dùng `[[N:…]]` |
-| Hàm render bản dịch | Thay placeholder bằng tên đã duyệt |
-| Mới: `pending_name_resolver.py` (hoặc tương đương) | Job §3.4 |
-| Mới: route + trang admin | Tab §3.5 |
+| Vị trí (HEAD `bc8252c5`) | Thay đổi | Ghi chú |
+|---|---|---|
+| `app.py:22519`, `:22525` | Đổi quy tắc 1 và 7 của prompt | Gốc rễ, xem §3.1 |
+| `canonical_lock.py:693-753` (`_check_canonical_invention`) | Tên bịa không trùng LOCKED (WARN) → sinh mã `PENDING_NAME` và slot | Hiện là WARN, giữ nguyên mức |
+| `canonical_lock.py:1270-1300` (`post_assert`) | Không đổi mức HARD. Thêm mã `PENDING_NAME` khi cần | Giữ `failed` cho HARD |
+| `canonical_lock.py:1848` (`post_check_translation`) | Chỉ thêm tham số `source_type`/`allow_pending`; mặc định giữ hành vi cũ | Gọi ở 8 nơi, xem dưới |
+| `app.py:23307-23321` (endpoint `/dila_translate`) | Nhánh `review_required` có `PENDING_NAME` → lưu nháp, trả 200 kèm cờ; nhánh `failed` giữ 422 | Chỉ khi `source_type='dila_card'` |
+| `app.py:23652-23656` (worker `_t50_auto_translate_dila_card`) | Cùng quy tắc | Tách hàm chung trước (P0.5) |
+| `app.py:22469` (`_build_dila_card_prompt`) | Đổi quy tắc 1, 7 | Trùng với `core.py:12185` — xem §9 |
+| Hàm render | Thay placeholder bằng tên đã duyệt | Mới |
+| Mới: `pending_name_resolver.py` | Job §3.4 | Mới |
+| Mới: route + trang admin | Tab §3.5 | Mới |
 
-Trước khi sửa phải đọc lại đường ghi cache (`_t165_write_cache`) và worker tự động để biết chính xác nơi ghi `translation_cache`.
+**Các nơi gọi `post_check_translation` (blast radius):** `app.py` 8093 (relation), 22398, 23300 (dila_translate), 23647 (worker), 24277, 24353, 24492 (retranslate/batch), 25346 (place). Chỉ bật nhánh `PENDING_NAME` cho `source_type='dila_card'` (23300, 23647). Các nơi khác giữ hành vi cũ.
+
+**Đường cache đọc (chưa kiểm xong):** cách endpoint GET phục vụ `review_required` (nhãn "nháp") chưa đọc. Phải kiểm trước P3.
 
 ---
 
 ## 4. Các bước triển khai
 
-| Bước | Nội dung | Kiểm chứng |
-|---|---|---|
-| **P0** | Đọc đường ghi cache, worker, handler 422, prompt dịch; báo cáo điểm sửa kèm số dòng | Báo cáo ngắn |
-| **P1** | Tạo bảng `pending_name_slots` (additive, idempotent) | Chạy migration 2 lần không lỗi; `PRAGMA table_info` đúng |
-| **P2** | Parser placeholder + kiểm cú pháp | Test: đúng, thiếu `]]`, sai Hán, nhiều placeholder |
-| **P3** | Nhánh `pending_name` trong `post_assert` + lưu nháp | Tên bịa không LOCKED → `pending_name`, không 422; trùng LOCKED → vẫn 422 |
-| **P4** | Job `resolve_pending_names` | Nạp đúng, không gọi LLM, không ghi cache khi còn slot open |
-| **P5** | Tab admin + nút nạp lại | Kiểm tay trên `127.0.0.1:8080` |
-| **P6** | QA bằng `daoanh-qa` (chỉ đọc) + `npm run pipeline` | Output thật |
+| Bước | Nội dung | Kiểm chứng | Trạng thái |
+|---|---|---|---|
+| **P0** | Đọc đường ghi cache, worker, handler 422, prompt, gate | Báo cáo + số dòng | **Phần lớn xong.** Còn: validator T167, GET cache `review_required`, hàm prompt nào runtime dùng (xem §9) |
+| **P0.5** | Tách pipeline dịch Person (endpoint 23049 và worker 23550 đang trùng logic) thành một hàm dùng chung. Không đổi hành vi | Test hồi quy: output cache giống hệt trước/sau trên cùng input | Mới |
+| **P1** | Tạo bảng `pending_name_slots` (additive, idempotent); đọc schema `translation_runs` trước | Migration chạy 2 lần không lỗi; `PRAGMA table_info` đúng | Chưa làm |
+| **P2** | Đổi prompt quy tắc 1, 7 + parser placeholder | Dịch thử bộ mẫu (≥5 ID, có tên treo và không tên treo); so văn phong trước/sau; test parser: đúng, thiếu `]]`, sai Hán, nhiều placeholder | Chưa làm |
+| **P3** | Nhánh `PENDING_NAME` trong gate + lưu nháp (chỉ `dila_card`) | Tên bịa không LOCKED → `review_required` + `PENDING_NAME`, không 422; trùng LOCKED → vẫn 422; cache không có dòng `pass` mới | Chưa làm |
+| **P4** | Job `resolve_pending_names` | Nạp đúng, không gọi LLM, không ghi cache khi còn slot open | Chưa làm |
+| **P5** | Tab admin + nút nạp lại | Kiểm tay trên `127.0.0.1:8080` | Chưa làm |
+| **P6** | QA bằng `daoanh-qa` (chỉ đọc) + `npm run pipeline` | Output thật | Chưa làm |
 
-Mỗi bước là một commit trong worktree của task (ORCA_WORKFLOW). Không `git add .`. Không tự merge.
+Mỗi bước là một commit trong worktree. Không `git add .`. Không tự merge. Chỉ Claude điều phối merge qua `wt_integrate.py` sau khi QA đạt.
 
 ---
 
 ## 5. Test
 
-- **Đơn vị:** parser placeholder; `post_assert` với tên bịa không LOCKED và có LOCKED.
-- **Tích hợp:** dịch ID có tên treo → `pending_name`, không có dòng cache tin cậy; xác nhận tên → nạp lại → `done`.
-- **Hồi quy:** `tests/test_t166_matrix.py`, `tests/test_t166_invention_severity.py`, `tests/test_t166_title_allowlist.py` phải xanh. Đặc biệt ca E (UNKNOWN_REVIEW không phải failed) và ca #12 ("Tôi thích uống trà" → 0 issue).
+- **Đơn vị:** parser placeholder; `post_assert` với tên bịa không LOCKED và có LOCKED; `_check_canonical_invention` sinh `PENDING_NAME`.
+- **Hồi quy P0.5:** cache output của endpoint và worker giống trước/sau trên cùng input.
+- **Tích hợp:** dịch ID có tên treo → `review_required` + `PENDING_NAME`, không có dòng cache `pass`; xác nhận tên → nạp lại → `pass`.
+- **Hồi quy gate:** `tests/test_t166_matrix.py`, `tests/test_t166_invention_severity.py`, `tests/test_t166_title_allowlist.py` phải xanh. Đặc biệt ca E (UNKNOWN_REVIEW không phải failed) và ca #12 ("Tôi thích uống trà" → 0 issue).
 - **Biên:**
   - Một Hán có hai ID khác nhau.
   - Tên duyệt sau khi bản dịch đã dịch lại → slot `stale`.
-  - Nhiều slot cùng `person_id`, chỉ một slot được duyệt → vẫn `pending_name`.
+  - Nhiều slot cùng `person_id`, chỉ một slot được duyệt → vẫn `review_required`.
   - LLM bỏ mất placeholder → fail, không nháp sai.
 - **Kiểm DB:** so `translation_cache` trước/sau.
 
@@ -146,33 +165,48 @@ Mỗi bước là một commit trong worktree của task (ORCA_WORKFLOW). Không
 
 | Rủi ro | Giảm thiểu |
 |---|---|
+| Đổi prompt làm giảm chất lượng văn phong | P2 có bộ mẫu so trước/sau, Admin duyệt trước P3 |
 | Bản nháp có Hán bị đọc như bản đã duyệt | Giao diện gắn nhãn "chờ tên"; không vào cache tin cậy |
 | LLM làm hỏng placeholder | Kiểm cú pháp; dịch lại tối đa 1 lần; sau đó fail |
 | Tên duyệt nhưng sai | Chỉ nạp khi có `resolved_ref` từ bản ghi authority đã duyệt |
 | Slot tồn đọng | Tab admin hiện tuổi slot; Admin có thể đánh `stale` |
-| Nới cổng làm yếu chống bịa tên | Chỉ nới cho tên **không** trùng LOCKED; trùng LOCKED vẫn HARD (Q1) |
+| Nới gate làm yếu chống bịa tên | Chỉ cho tên **không** trùng LOCKED; trùng LOCKED vẫn HARD (Q1) |
+| Ảnh hưởng relation/place/retranslate | Phạm vi `dila_card` (§3.6) |
+| Sửa một nơi, quên nơi kia (endpoint và worker) | P0.5 gộp thành một hàm trước khi sửa |
 
 ---
 
 ## 7. Rollback
 
-- Code: `git revert <sha>` từng commit P1–P5.
-- DB: `DROP TABLE pending_name_slots` (chỉ là sổ theo dõi, không mất dữ liệu gốc).
-- Cache: nhánh mới không ghi dòng tin cậy trước P4, nên revert không cần khôi phục cache. Vẫn sao lưu `data/lineage.db` trước P1.
+- Code: `git revert <sha>` từng commit P0.5–P5.
+- DB: `DROP TABLE pending_name_slots` (sổ theo dõi, không mất dữ liệu gốc).
+- Cache: nhánh mới không ghi dòng `pass` trước P4, nên revert không cần khôi phục cache. Sao lưu `data/lineage.db` trước P1.
+- Prompt: revert commit P2 khôi phục quy tắc phiên âm cũ.
 
 ---
 
 ## 8. Câu hỏi cần Admin quyết
 
-1. **Q1 — Tên bịa trùng từ với mục LOCKED:** giữ HARD hay treo? Đề xuất: **giữ HARD** (sửa tên đã khóa, không phải thiếu authority).
+1. **Q1 — Tên bịa trùng từ với mục LOCKED:** giữ HARD hay treo? Đề xuất: **giữ HARD**.
 2. **Q2 — Ai được duyệt tên:** chỉ Admin, hay cho người dùng đề xuất? Đề xuất: **chỉ Admin duyệt**.
-3. **Q3 — Ngưỡng hoàn tất:** bản dịch chỉ `done` khi **mọi** slot đã resolved? Đề xuất: **có**.
-4. **Q4 — Thứ tự:** làm P0–P4 trước, kiểm bằng A000111, rồi mới P5 (tab)? Đề xuất: **có**.
+3. **Q3 — Ngưỡng hoàn tất:** bản dịch chỉ `pass` khi **mọi** slot đã resolved? Đề xuất: **có**.
+4. **Q4 — Thứ tự:** làm P0.5–P4 trước, kiểm bằng A000111, rồi mới P5? Đề xuất: **có**.
+5. **Q5 — Đổi prompt (mới, từ P0):** Admin có duyệt đổi quy tắc 1 và 7 của prompt không? Đây là thay đổi hành vi dịch cho toàn bộ Person, nên cần duyệt riêng trước P2.
 
 ---
 
-## 9. Chưa làm
+## 9. Chưa làm / chưa kiểm
 
-- Chưa đọc đường ghi cache và worker (P0).
-- Chưa kiểm dữ liệu thật A000111 (cần Admin cho phép truy vấn DB, hoặc copy `identity_issues` từ response 422).
+- **Validator của gateway T167** (`scripts/t167_gateway.py:413`, tham số `validator`): có thể reject JSON chứa ký tự Hán. Chưa đọc.
+- **Đường GET cache** phục vụ `review_required`: có hiện nhãn nháp đúng không. Chưa đọc.
+- **Hai hàm prompt trùng:** `app.py:22469` và `core.py:12185`. Chưa xác định hàm nào runtime dùng. Phải biết trước P2.
+- **Schema `translation_runs`:** không có `person_id`. Chưa đọc cột thật.
+- **Dữ liệu A000111:** chưa kiểm. Cần Admin cho phép truy vấn DB, hoặc copy `identity_issues` từ response 422.
 - Chưa cấp ID task; chưa kiểm trùng ID (AGENTS.md §16).
+
+---
+
+## 10. Nhật ký P0
+
+- Đọc: `style_constitution.py:719` (write_cache), `app.py:23049-23321` (endpoint), `app.py:23550-23677` (worker), `app.py:22469-22540` (prompt), `app.py:22663` (hanzi leakage), `app.py:22793` (missing fields), `canonical_lock.py:1213` (pre_assert), `:1270` (post_assert), `:1848` (post_check_translation), `:1862-1899` (gate wrapper).
+- Phát hiện: (a) `review_required` đã có sẵn; (b) prompt quy tắc 1 và 7 là gốc rễ; (c) logic endpoint và worker trùng; (d) gate có 8 nơi gọi; (e) placeholder an toàn với parser JSON và `_post_edit_hanzi_leakage`.
