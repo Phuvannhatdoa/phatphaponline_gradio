@@ -177,6 +177,23 @@ class TestPlaceLock(unittest.TestCase):
         without = self.h['_build_dila_card_prompt']({}, None, {}, None)
         self.assertNotIn('=== ĐỊA DANH ĐÃ XÁC NHẬN', without)
 
+    def test_prompt_lists_unconfirmed_relation_names_as_placeholders(self):
+        data = {'relations': [
+            {'person_id': 'A001706', 'name': '慧行'},
+            {'person_id': 'A000263', 'name': '正因'},
+            {'person_id': 'A000001', 'name': '少林'},
+        ]}
+        lock = {'少林': {'name_vi': 'Thiếu Lâm', 'person_id': 'A000001'}}
+        p = self.h['_build_dila_card_prompt'](data, None, lock, None)
+        self.assertIn('=== TÊN CHƯA XÁC NHẬN', p)
+        self.assertIn('  慧行 → [[N:慧行]]', p)
+        self.assertIn('  正因 → [[N:正因]]', p)
+        # tên đã xác nhận KHÔNG được liệt kê là chưa xác nhận
+        self.assertNotIn('  少林 → [[N:少林]]', p)
+        # không có relation chưa xác nhận → không có khối
+        none_block = self.h['_build_dila_card_prompt']({'relations': []}, None, {}, None)
+        self.assertNotIn('=== TÊN CHƯA XÁC NHẬN', none_block)
+
 
 if __name__ == '__main__':
     unittest.main()
