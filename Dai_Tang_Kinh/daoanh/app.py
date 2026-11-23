@@ -91,6 +91,7 @@ from style_constitution import (  # noqa: E402
     identity_lock_policy as _t166_identity_lock_policy,
 )
 from pending_name_placeholder import collect_placeholders as _pn_collect, pending_gate as _pn_gate  # noqa: E402
+from pending_name_resolver import open_slots as _pn_open_slots, resolve_pending_names as _pn_resolve  # noqa: E402
 from canonical_lock import (  # noqa: E402
     post_check_translation as _t166_post_check_translation,
     # T165-P8.3: entity alignment pilot gate — reuse P8.1 contract
@@ -23171,6 +23172,23 @@ def _dila_place_lock(conn, source_text):
 
 
 
+def _pn_recheck(conn, person_id, vi_json):
+    """P4 — kiểm lại bản đã render bằng CÙNG cổng T166 với endpoint, nguồn lấy từ DB hiện tại."""
+    extra = _t148_get_extra(person_id) or {}
+    p = conn.execute("SELECT id, name_zh, bio FROM people WHERE id = ?", (person_id,)).fetchone()
+    name_zh = (p['name_zh'] or '') if p else ''
+    bio_zh = (p['bio'] or '') if p else ''
+    name_vi_map = _dila_person_name_vi_map(conn, extra)
+    person_name_lock = _dila_person_name_lock(extra, name_vi_map)
+    _sd, _sh, _res_src, _nl = _dila_person_source(extra, name_zh, bio_zh, person_name_lock)
+    return _t166_post_check_translation(conn, _res_src, vi_json, policy=_t166_identity_lock_policy(conn))
+
+
+def _pn_run(conn, dry_run=True):
+    """P4 — nạp tên đã duyệt vào bản nháp còn treo. Mặc định dry_run=True (không ghi)."""
+    return _pn_resolve(conn, lambda pid, vj: _pn_recheck(conn, pid, vj), dry_run=dry_run)
+
+
 @app.route('/daoanh/api/person/<person_id>/dila_translate', methods=['GET', 'POST'])
 def api_person_dila_translate(person_id):
     """GET = kiểm tra cache. POST = dịch DILA card sang tiếng Việt Phật học hàn lâm.
@@ -23422,6 +23440,9 @@ def api_person_dila_translate(person_id):
         now = datetime.now().isoformat()
         tid = _dila_person_store(conn, src_hash, person_id, source_data, lock,
                                  model_id, t166, vi_json)
+        if _pp['placeholders']:
+            _pn_open_slots(conn, person_id, _pp['placeholders'])
+            conn.commit()
 
         # Trả card: gắn identity để UI hiện badge "chưa duyệt" nếu WARN (SPEC §8.3)
         vi_dict['identity_status'] = t166['identity_status']
