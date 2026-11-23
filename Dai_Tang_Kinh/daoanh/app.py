@@ -22466,7 +22466,7 @@ def _ok_hanviet_name(name_vi):
     return not words.intersection(_NON_HANVIET_NAME_WORDS)
 
 
-def _build_dila_card_prompt(data, lock=None, person_name_lock=None):
+def _build_dila_card_prompt(data, lock=None, person_name_lock=None, place_lock=None):
     """Prompt dịch toàn bộ DILA card sang tiếng Việt Phật học hàn lâm.
     lock: dict từ _t73_style_lock(conn) — inject Glossary Lock + active DB rules vào prompt.
     person_name_lock: {zh_name: {name_vi, person_id}} — tên nhân vật đã xác nhận trong DB."""
@@ -22499,6 +22499,15 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None):
             + lines + "\n\n"
         )
 
+    # Địa danh ĐÃ DUYỆT (dila_index) xuất hiện trong nguồn — chỉ được dùng đúng tên này
+    place_lock_block = ""
+    if place_lock:
+        lines = "\n".join(f"  {zh} → {vi}" for zh, vi in sorted(place_lock.items()))
+        place_lock_block = (
+            "=== ĐỊA DANH ĐÃ XÁC NHẬN (BẮT BUỘC — KHÔNG được phiên âm khác) ===\n"
+            + lines + "\n\n"
+        )
+
     # Active rules từ DB (terminology + style)
     db_rules_block = ""
     if lock and lock.get('rules'):
@@ -22514,9 +22523,10 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None):
         "Nhiệm vụ: dịch các trường thông tin nhân vật Phật giáo sau sang tiếng Việt.\n\n"
         + glossary_block
         + name_lock_block
+        + place_lock_block
         + db_rules_block
         + "QUY TẮC BẮT BUỘC (DILA card):\n"
-        "1. [PHIÊN ÂM] Tên người và địa danh: CHỈ dùng tên Việt đã xác nhận trong bảng TÊN NHÂN VẬT ĐÃ XÁC NHẬN (nếu có). TUYỆT ĐỐI KHÔNG tự phiên âm Hán-Việt, KHÔNG tự đặt tên. Tên người hoặc địa danh không có trong bảng → thay bằng đúng cú pháp [[N:<cụm Hán>]], ví dụ [[N:今辨]].\n"
+        "1. [PHIÊN ÂM] Tên người và địa danh: CHỈ dùng tên Việt đã xác nhận trong bảng TÊN NHÂN VẬT hoặc ĐỊA DANH ĐÃ XÁC NHẬN (nếu có). TUYỆT ĐỐI KHÔNG tự phiên âm Hán-Việt, KHÔNG tự đặt tên. Tên người hoặc địa danh không có trong bảng → thay bằng đúng cú pháp [[N:<cụm Hán>]], ví dụ [[N:今辨]].\n"
         "2. [GIỮ TÊN HÁN] Tên tác phẩm / kinh điển / dịch phẩm: giữ tên Hán gốc trong ngoặc đơn ngay sau tên Việt. Ví dụ: Diệu Pháp Liên Hoa Kinh (妙法蓮華經).\n"
         "3. [MÃ CBETA] Giữ nguyên mọi mã CBETA (T09n0262, A000005...) không xóa.\n"
         "4. [TRIỀU ĐẠI] Dùng tên chuẩn: 北宋→Bắc Tống, 南宋→Nam Tống, 唐→Đường, 元→Nguyên, 明→Minh, 清→Thanh, 宋→Tống, 隋→Tùy, 魏→Ngụy, 晉→Tấn, 漢→Hán, 五代→Ngũ Đại.\n"
@@ -22539,9 +22549,9 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None):
         "description (1 dòng ngắn), rule_text (quy tắc cụ thể). "
         "Chỉ đề xuất khi thực sự cần thiết — không đề xuất những gì đã có trong Glossary Lock.\n"
         # 2026-11-17: giảm lỗi CANONICAL_INVENTION — LLM hay tự phiên âm cụm Hán lạ thành tên người
-        "12. [KHÔNG TỰ ĐẶT TÊN] Chỉ viết tên người bằng tiếng Việt khi tên đó có trong TÊN NHÂN VẬT ĐÃ XÁC NHẬN hoặc Glossary Lock. "
-        "Với mọi cụm Hán KHÔNG có trong các danh sách đó (kể cả tên sách, tên tác phẩm, thuật ngữ như 語錄, 錄, 集, 傳): "
-        "GIỮ NGUYÊN chữ Hán, KHÔNG phiên âm, KHÔNG dịch nghĩa thành tên người. Tuyệt đối không đặt tên Việt mới.\n"
+        "12. [KHÔNG TỰ ĐẶT TÊN] Chỉ viết tên người hoặc địa danh bằng tiếng Việt khi tên đó có trong TÊN NHÂN VẬT hoặc ĐỊA DANH ĐÃ XÁC NHẬN hoặc Glossary Lock. "
+        "Với mọi cụm Hán tên người/địa danh KHÔNG có trong các danh sách đó: thay bằng [[N:<cụm Hán>]], KHÔNG phiên âm, KHÔNG dịch nghĩa thành tên. "
+        "Tên sách/tác phẩm/thuật ngữ (như 語錄, 錄, 集, 傳) giữ Hán theo quy tắc 2, KHÔNG gán thành tên người.\n"
         + (
             "KHÔNG đề xuất lại các thuật ngữ đã có trong hàng chờ phê chuẩn (chữ Hán đã biết): "
             + ", ".join(p['zh'] for p in (lock.get('known_pending') or [])[:40])
@@ -23136,6 +23146,30 @@ def _dila_person_store(conn, src_hash, person_id, source_data, lock, model_id, t
 
 
 
+def _dila_place_reviewed_map(conn):
+    """{name_zh: name_vi} cho địa danh ĐÃ DUYỆT (namevi_map_places.vn_name_status='reviewed').
+    Tên Hán có nhiều cách dịch Việt đã duyệt khác nhau bị BỎ, không chọn bừa."""
+    rows = conn.execute(
+        "SELECT name_zh, name_vi FROM namevi_map_places "
+        "WHERE vn_name_status='reviewed' AND name_zh IS NOT NULL AND name_zh != '' "
+        "AND name_vi IS NOT NULL AND name_vi != ''").fetchall()
+    seen = {}
+    for r in rows:
+        seen.setdefault(r['name_zh'], set()).add(r['name_vi'])
+    return {zh: next(iter(vis)) for zh, vis in seen.items() if len(vis) == 1}
+
+
+def _dila_place_lock(conn, source_text):
+    """Địa danh đã duyệt XUẤT HIỆN trong nguồn (≥2 ký tự Hán để tránh khớp ký tự đơn).
+    Trả (place_lock {zh: vi}, lines đưa vào extra_hash để khóa cache đổi khi tên đổi)."""
+    reviewed = _dila_place_reviewed_map(conn)
+    place_lock = {zh: vi for zh, vi in reviewed.items()
+                  if len(zh) >= 2 and zh in (source_text or '')}
+    lines = sorted(f"P:{zh}={vi}" for zh, vi in place_lock.items())
+    return place_lock, lines
+
+
+
 @app.route('/daoanh/api/person/<person_id>/dila_translate', methods=['GET', 'POST'])
 def api_person_dila_translate(person_id):
     """GET = kiểm tra cache. POST = dịch DILA card sang tiếng Việt Phật học hàn lâm.
@@ -23178,8 +23212,9 @@ def api_person_dila_translate(person_id):
         source_data, src_hash, _res_src, _name_lock_lines = _dila_person_source(
             extra, name_zh, bio_zh, person_name_lock)
         # T165: lock BEFORE lookup → source_text lọc rules/glossary + resolver merge + hash post-merge (#5a)
+        place_lock, _place_lines = _dila_place_lock(conn, _res_src)
         lock = _t73_style_lock(conn, source_text=_res_src, prompt_label='dila_card',
-                               extra_hash=_name_lock_lines)
+                               extra_hash=_name_lock_lines + _place_lines)
 
         force_retranslate = (request.method == 'POST' and
                              (request.args.get('force') == '1'
@@ -23288,7 +23323,7 @@ def api_person_dila_translate(person_id):
         if not _t50_manual_try_begin():
             return jsonify({"ok": False, "error_type": 'auto_running',
                             "error": "Đang có Dịch tự động chạy — dừng worker trước khi dịch tay"}), 409
-        prompt = _build_dila_card_prompt(source_data, lock, person_name_lock)
+        prompt = _build_dila_card_prompt(source_data, lock, person_name_lock, place_lock)
         try:
             res = _t167.translate_prompt('person', prompt, f'dila:{person_id}', 'codex', timeout=300)
         finally:
@@ -23611,14 +23646,15 @@ def _t50_auto_translate_dila_card(conn, person_id):
     person_name_lock = _dila_person_name_lock(extra, name_vi_map)
     source_data, src_hash, _res_src, _name_lock_lines = _dila_person_source(
         extra, name_zh, bio_zh, person_name_lock)
+    place_lock, _place_lines = _dila_place_lock(conn, _res_src)
     lock = _t73_style_lock(conn, source_text=_res_src, prompt_label='dila_card',
-                           extra_hash=_name_lock_lines)
+                           extra_hash=_name_lock_lines + _place_lines)
 
     if not _T167_APP_OK:
         return {'status': 'fail', 'reason': 'gateway_unavailable',
                 'detail': 'Cổng dịch T167 không khả dụng', 'missing_fields': []}
 
-    prompt = _build_dila_card_prompt(source_data, lock, person_name_lock)
+    prompt = _build_dila_card_prompt(source_data, lock, person_name_lock, place_lock)
     res = _t167.translate_prompt('person', prompt, f'dila:{person_id}', 'codex', timeout=300)
     # Đếm lượt gọi Codex thật (PASS/FAIL/quota đều tính) — KHÔNG tính 2 nhánh
     # early-return phía trên (no_source / gateway_unavailable) vì chưa có lệnh gọi

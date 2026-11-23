@@ -17,6 +17,7 @@ WANTED = [
     '_ok_hanviet_name', '_parse_dila_vi_json', '_post_edit_hanzi_leakage',
     '_t148_dila_missing_fields', '_t148_dila_source_fields', '_t73_source_hash',
     '_NON_HANVIET_NAME_WORDS', '_DILA_FIELD_LABELS',
+    '_dila_place_reviewed_map', '_dila_place_lock', '_build_dila_card_prompt',
 ]
 
 
@@ -130,6 +131,51 @@ class _FakeConn:
     def execute(self, *a, **k):
         self.calls += 1
         raise AssertionError('không được truy vấn DB khi không có relation')
+
+
+class TestPlaceLock(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.h = _load_helpers()
+
+    def _conn(self, rows):
+        import sqlite3
+        c = sqlite3.connect(':memory:')
+        c.row_factory = sqlite3.Row
+        c.execute("CREATE TABLE namevi_map_places (name_zh TEXT, name_vi TEXT, vn_name_status TEXT)")
+        c.executemany("INSERT INTO namevi_map_places VALUES (?,?,?)", rows)
+        return c
+
+    def test_only_reviewed_rows_count(self):
+        c = self._conn([('少林寺', 'Thiếu Lâm Tự', 'reviewed'),
+                        ('白雲寺', 'Bạch Vân Tự', 'auto')])
+        m = self.h['_dila_place_reviewed_map'](c)
+        self.assertEqual(m, {'少林寺': 'Thiếu Lâm Tự'})
+
+    def test_ambiguous_reviewed_names_are_dropped(self):
+        c = self._conn([('寺甲', 'A', 'reviewed'), ('寺甲', 'B', 'reviewed')])
+        self.assertEqual(self.h['_dila_place_reviewed_map'](c), {})
+
+    def test_place_lock_only_names_present_in_source(self):
+        c = self._conn([('少林寺', 'Thiếu Lâm Tự', 'reviewed'),
+                        ('天台山', 'Thiên Thai Sơn', 'reviewed')])
+        lock, lines = self.h['_dila_place_lock'](c, '住於少林寺修道')
+        self.assertEqual(lock, {'少林寺': 'Thiếu Lâm Tự'})
+        self.assertEqual(lines, ['P:少林寺=Thiếu Lâm Tự'])
+
+    def test_single_han_char_names_are_ignored(self):
+        c = self._conn([('寺', 'Tự', 'reviewed')])
+        lock, _ = self.h['_dila_place_lock'](c, '住於寺')
+        self.assertEqual(lock, {})
+
+    def test_prompt_contains_place_block_only_when_present(self):
+        with_block = self.h['_build_dila_card_prompt'](
+            {}, None, {}, {'少林寺': 'Thiếu Lâm Tự'})
+        self.assertIn('=== ĐỊA DANH ĐÃ XÁC NHẬN', with_block)
+        self.assertIn('少林寺 → Thiếu Lâm Tự', with_block)
+        without = self.h['_build_dila_card_prompt']({}, None, {}, None)
+        self.assertNotIn('=== ĐỊA DANH ĐÃ XÁC NHẬN', without)
 
 
 if __name__ == '__main__':
