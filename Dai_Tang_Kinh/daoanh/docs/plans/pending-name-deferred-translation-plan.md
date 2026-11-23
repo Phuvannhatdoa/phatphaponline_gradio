@@ -218,3 +218,16 @@ Mỗi bước là một commit trong worktree. Không `git add .`. Không tự m
 
 - Đọc: `style_constitution.py:719` (write_cache), `app.py:23049-23321` (endpoint), `app.py:23550-23677` (worker), `app.py:22469-22540` (prompt), `app.py:22663` (hanzi leakage), `app.py:22793` (missing fields), `canonical_lock.py:1213` (pre_assert), `:1270` (post_assert), `:1848` (post_check_translation), `:1862-1899` (gate wrapper).
 - Phát hiện: (a) `review_required` đã có sẵn; (b) prompt quy tắc 1 và 7 là gốc rễ; (c) logic endpoint và worker trùng; (d) gate có 8 nơi gọi; (e) placeholder an toàn với parser JSON và `_post_edit_hanzi_leakage`.
+
+---
+
+## 11. Nhật ký vận hành
+
+- **Backfill sổ `pending_name_slots`** (`scripts/pending_name_backfill.py`, commit `b0769f20`). Chạy xem trước trên DB thật: 0 bản nháp có placeholder, nên chưa ghi sổ nào.
+- **Dọn 58 bản nháp `failed` cũ** (`scripts/invalidate_legacy_failed_dila.py`). Đây là dữ liệu ghi trước commit `b04cbf55` (2026-11-15 20:41 +0700), khi code còn cho lưu định danh failed. Đã áp dụng bằng `--apply` do Admin duyệt:
+  - Đổi `status` từ `auto` sang `invalidated` cho 58 dòng. Không xóa dòng, không đổi `translated_text` hay `identity_status`.
+  - File backup trạng thái cũ: `E:\Backup 2025\QuaiTieuTu\db_backup_2026-11-23\failed_dila_before_invalidate.json` (58 dòng, đều `auto`/`failed`).
+  - Xem trước sau khi áp dụng: 0 dòng còn lại.
+  - Hoàn tác: đặt lại `status='auto'` theo `id` trong file backup.
+- **Chưa xác nhận:** bản sao DB đầy đủ (`db_backup_2026-11-23\lineage.db`). Cần kiểm tra file tồn tại và cùng dung lượng với DB gốc.
+
