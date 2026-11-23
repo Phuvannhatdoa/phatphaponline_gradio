@@ -134,7 +134,7 @@ Nếu bản dịch gốc đã bị xóa hoặc đã dịch lại → slot chuy�
 | Bước | Nội dung | Kiểm chứng | Trạng thái |
 |---|---|---|---|
 | **P0** | Đọc đường ghi cache, worker, handler 422, prompt, gate | Báo cáo + số dòng | **Xong** (kể cả §9) |
-| **P0.5** | Tách pipeline dịch Person (endpoint 23049 và worker 23550 đang trùng logic) thành một hàm dùng chung. Không đổi hành vi | Test hồi quy: output cache giống hệt trước/sau trên cùng input | Mới |
+| **P0.5** | Tách pipeline dịch Person (endpoint 23049 và worker 23550 đang trùng logic) thành một hàm dùng chung. Không đổi hành vi | Test hồi quy: output cache giống hệt trước/sau trên cùng input | Xong (`e662a46c`). Phạm vi thực tế: tách 4 helper trùng nguyên văn (name vi map, name lock, source, postprocess, store); luồng điều khiển và response của endpoint/worker giữ nguyên. Kiểm: 5 test helper thuần (`tests/test_p05_person_helpers.py`). Chưa có test tích hợp endpoint/worker vì cần DB thật |
 | **P1** | Tạo bảng `pending_name_slots` (additive, idempotent); đọc schema `translation_runs` trước | Migration chạy 2 lần không lỗi; `PRAGMA table_info` đúng | Chưa làm |
 | **P2** | Đổi prompt quy tắc 1, 7 + parser placeholder | Dịch thử bộ mẫu (≥5 ID, có tên treo và không tên treo); so văn phong trước/sau; test parser: đúng, thiếu `]]`, sai Hán, nhiều placeholder | Chưa làm |
 | **P3** | Nhánh `PENDING_NAME` trong gate + lưu nháp (chỉ `dila_card`) | Tên bịa không LOCKED → `review_required` + `PENDING_NAME`, không 422; trùng LOCKED → vẫn 422; cache không có dòng `pass` mới | Chưa làm |
