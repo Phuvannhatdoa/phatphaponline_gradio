@@ -230,4 +230,15 @@ Mỗi bước là một commit trong worktree. Không `git add .`. Không tự m
   - Xem trước sau khi áp dụng: 0 dòng còn lại.
   - Hoàn tác: đặt lại `status='auto'` theo `id` trong file backup.
 - **Bản sao DB đầy đủ** `E:\Backup 2025\QuaiTieuTu\db_backup_2026-11-23\lineage.db`: đã kiểm, tồn tại, cùng dung lượng với DB gốc (1834.0 MB).
+- **Thử nghiệm A000019 (2026-11-23, sau khi tích hợp `wt/pending-name-deferred-translation` vào cây chính, merge `e88f0bb4`):**
+  - Lần 1, prompt cũ (trước fix): `422 identity_failed`. Lỗi HARD `CANONICAL_IDENTITY_MISMATCH` cho `慧行` (A001706) và `正因` (A000263). LLM dịch cả hai thành cùng một tên người, không dùng placeholder.
+  - Fix prompt (`eaf654ad`, đã tích hợp): thêm khối `=== TÊN CHƯA XÁC NHẬN ===` liệt kê từng tên Hán trong `relations` chưa có tên Việt xác nhận, kèm `[[N:<tên Hán>]]`.
+  - Lần 2, prompt mới: hết lỗi HARD, lưu được nháp `review_required` với 17 placeholder, `done: false`. Nhưng lần đầu nháp **không được ghi** (dòng 1919 vẫn là bản cũ): `write_cache` dùng `ON CONFLICT ... DO UPDATE WHERE status='invalidated'`, nên khi dòng cùng khóa còn `auto` thì SQLite bỏ qua mà không báo lỗi. Đã xác nhận bằng đọc DB.
+  - Xử lý (duyệt bởi Admin): đổi dòng 1919 sang `invalidated` (có backup). Sau đó POST lại: nháp được ghi, `translation_id=1919`, `status=auto`, `review_required`, 17 placeholder, mã `PENDING_NAME`.
+  - Lần đầu LLM viết sai 3 tên thành mảnh (`奇`, `從`, `恩`) thay vì `法奇`, `法從`, `法恩`, làm 3 slot rác. Lần POST cuối LLM viết đủ tên. 6 slot rác (3 mảnh + 3 tên đầy đủ mồ côi) đã ở `stale`.
+  - Kết quả cuối: 17 slot `open` khớp đúng 17 placeholder của nháp; 6 slot `stale`.
+  - Còn lại: WARN `LOCKED_NAME_NOT_RENDERED` cho `慧行` (canonical Tuệ Hàng). Tên này đang treo, cần xem khi duyệt nháp.
+  - Lưu ý về sao lưu: file `row_1919_before_invalidate.json` chứa bản 1919 lúc 16:55 (0 placeholder), không phải bản nháp 19:42 như kỳ vọng. Chưa giải thích được nguyên nhân. Không ảnh hưởng dữ liệu hiện tại.
+  - Lỗi hook: lệnh ghi nhắm cây chính bị `guard` chặn, nên các bước DB phải do người dùng chạy script trong PowerShell.
+  - Chưa làm: sửa `write_cache` để nháp `review_required` được ghi đè dòng `auto` cùng khóa (đề xuất ở bước sau, cần duyệt).
 
