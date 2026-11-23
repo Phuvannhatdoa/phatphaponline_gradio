@@ -6562,6 +6562,51 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
         // Root mặc định là Huệ Năng (A001719) — BFS lên tới đây để hiển thị chuỗi truyền thừa
         var _LINEAGE_ROOT_ID = 'A001719';
 
+        // BUG-060 (2026-11-21): quicklist "Pháp hệ" (_renderLineageAncestorChain) chỉ gắn
+        // 🔱 cho idx===0 (root cố định của BFS, Huệ Năng) — không đánh dấu các vị Khai Tổ
+        // KHÁC xuất hiện giữa chuỗi (vd Mã Tổ Đạo Nhất mở Tông Hồng Châu ở Đời 35). Nguồn
+        // danh sách Khai Tổ: bảng lineage_founders (cột khai_to_id = canonical DILA/VN ID
+        // hoặc slug nội bộ tuỳ dòng — xem docs/BUG-060_REPORT.md).
+        //
+        // CHẶN HIỆN TẠI (đã xác minh bằng curl + browser fetch, KHÔNG đoán): route
+        // GET /daoanh/api/admin/lineages (app.py, admin_list_lineages(), dòng ~28721-28736)
+        // CHỈ SELECT lineage_name, khai_to_name_vi, khai_to_gen, lineage_key — KHÔNG có cột
+        // khai_to_id trong SELECT dù bảng lineage_founders có cột này. Vì vậy Set dưới đây
+        // LUÔN RỖNG với API hiện tại — code này chỉ là phần cắm sẵn (no-op an toàn, không
+        // regression), sẽ tự chạy đúng ngay khi app.py thêm khai_to_id vào SELECT (1 dòng).
+        // KHÔNG tự sửa app.py ở đây vì BUG-057/058/059 đang sửa cùng file (xem ràng buộc
+        // nhiệm vụ BUG-060) — đã dừng và báo lại trong report thay vì tự ý đổi.
+        //
+        // Dự kiến khi API được bổ sung: CHỈ nhận khai_to_id có đúng dạng canonical "A" + số
+        // (regex /^[A-Z]\d{5,}$/) làm khoá khớp với n.id của path node — slug nội bộ (vd
+        // "lam_te_nghia_huyen", "hoang_long_hue_nam") bị bỏ qua, KHÔNG suy đoán node tương
+        // ứng bằng tên (quy tắc stable-identity — không merge bằng tên). Hệ quả: Nghĩa Huyền
+        // (A003627) và Huệ Nam (A003921) — 2 ví dụ Admin nêu — dùng slug trong lineage_founders
+        // nên vẫn KHÔNG được gắn 🔱 kể cả sau khi thêm khai_to_id vào API, trừ khi Admin duyệt
+        // chuẩn hoá khai_to_id của 2 dòng đó về canonical ID thật (ghi DB, ngoài phạm vi
+        // BUG-060 — xem docs/BUG-060_REPORT.md).
+        var _ptdaFounderIdSetPromise = null;
+        function _ptdaGetFounderIdSet() {
+            if (!_ptdaFounderIdSetPromise) {
+                _ptdaFounderIdSetPromise = fetch('/daoanh/api/admin/lineages')
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        var set = new Set();
+                        if (d && d.ok && Array.isArray(d.lineages)) {
+                            d.lineages.forEach(function (l) {
+                                var kid = l && l.khai_to_id;
+                                if (typeof kid === 'string' && /^[A-Z]\d{5,}$/.test(kid)) {
+                                    set.add(kid);
+                                }
+                            });
+                        }
+                        return set;
+                    })
+                    .catch(function () { return new Set(); });
+            }
+            return _ptdaFounderIdSetPromise;
+        }
+
         function _qlNodeLabel(n) {
             if (!n) return '';
             var dn = n.display_name || {};
@@ -6663,7 +6708,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 }
                 row.appendChild(b);
                 ql.appendChild(row);
-                buttonsByPid[n.id] = { button: b, label: label };
+                buttonsByPid[n.id] = { button: b, label: label, icon: icon, isRoot: isRoot };
 
                 // Arrow connector (trừ node cuối)
                 if (idx < path.length - 1) {
@@ -6694,6 +6739,25 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     });
                 }).catch(function () { /* im lặng: giữ tên không số, không chặn UI */ });
             }
+            // BUG-060 (2026-11-21): gắn 🔱 + tên đậm cho node là Khai Tổ của một dòng
+            // thiền (ngoài root idx===0 đã có 🔱 sẵn — giữ nguyên, không đổi). Chạy async,
+            // không chặn render tên/mũi tên ở trên; nếu fetch lỗi thì giữ icon cũ (· / ◈),
+            // không suy đoán. Xem _ptdaGetFounderIdSet() phía trên để biết lý do chỉ nhận
+            // khai_to_id dạng canonical ID — KHÔNG đoán node theo tên khi khai_to_id là slug.
+            (function () {
+                var _tokenFounder = ++_qlGenSerial;
+                _ptdaGetFounderIdSet().then(function (founderIds) {
+                    if (_tokenFounder !== _qlGenSerial || !founderIds || !founderIds.size) return;
+                    Object.keys(buttonsByPid).forEach(function (pid) {
+                        var entry = buttonsByPid[pid];
+                        if (entry.isRoot) return; // root đã gắn 🔱 sẵn phía trên, không đổi
+                        if (founderIds.has(pid)) {
+                            entry.icon.textContent = '🔱';
+                            entry.button.style.fontWeight = '700';
+                        }
+                    });
+                }).catch(function () { /* im lặng: giữ icon cũ, không chặn UI */ });
+            })();
         }
 
         function _renderLineageQuicklistFlat(ql, st) {

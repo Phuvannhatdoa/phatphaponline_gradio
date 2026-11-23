@@ -24,7 +24,8 @@ function renderInto(container,id,data,wrap){
      bỏ hệ "Thích Ca 1" (trùng với Ca Diếp 1, +1; Ca Diếp=1 là quy ước chuẩn).
      BUG-053: sắp theo number giảm dần — hệ tổng quát (đếm từ Ca Diếp, bao trùm
      mọi hệ nhánh) có số đời lớn hơn lên trước, hệ nhánh cùng mức sau. */
-  var visible=_visibleSortedResults(data.report.results);
+  var rawResults=data.report&&data.report.results;
+  var visible=_visibleSortedResults(rawResults);
   if(!visible.length){
     /* fix_lineage22_duplicate_text (2026-11-15): trước đây ở đây dựng câu "Chưa xác định số
        đời: N tông chưa nối tới mốc, ..." — Admin yêu cầu bỏ hẳn (không chỉ ẩn bằng CSS) vì dư
@@ -32,8 +33,14 @@ function renderInto(container,id,data,wrap){
        truyền thừa". Giữ nguyên hành vi chống BUG-027: khi ĐÃ có results (chỉ là không hệ nào
        chốt được số đời), KHÔNG ẩn wrap (tránh tái diễn "panel biến mất không lý do") — chỉ để
        container trống, không dựng câu giải thích nữa. Khi HOÀN TOÀN không có result nào thì vẫn
-       ẩn wrap như trước. */
-    if(!results.length){if(wrap)wrap.style.display='none';}
+       ẩn wrap như trước.
+       BUG-058 (2026-11-20): biến đổi tên từ `results` → `visible`/`rawResults` khi tách
+       `_visibleSortedResults()` (BUG-056) bỏ sót dòng này — `results` không tồn tại trong scope
+       này (chỉ là tên tham số của hàm khác) → ReferenceError "results is not defined" bị
+       try/catch của load() nuốt và in thẳng e.message ra panel trái. Dùng `rawResults` (mảng gốc
+       trước khi lọc number!==null) để giữ đúng ý định ban đầu: ẩn wrap chỉ khi KHÔNG có result
+       nào hết, không phải khi lọc xong còn 0 (đó là case bình thường, giữ wrap hiện). */
+    if(!rawResults||!rawResults.length){if(wrap)wrap.style.display='none';}
     return;
   }
   visible.forEach(function(r){

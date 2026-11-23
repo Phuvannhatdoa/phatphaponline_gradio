@@ -7041,6 +7041,83 @@ def _t506_dila_only_display_name(conn, person_id, node=None):
     }
 
 
+# BUG-059 (2026-11-21): helper dùng chung cho MỌI route tab "Cây DILA" (trees=dila)
+# cần hiện tên 4 chữ từ SQLite — trước đây khối ép is_formal_name=True + nâng
+# alt_name 4 chữ (BUG-057, 2026-11-20) chỉ được viết inline trong
+# api_monk_ancestor_path() (quicklist "Pháp hệ" bên trái), KHÔNG áp dụng cho
+# api_monk_lineage_tree() (node trên canvas + node "center" dùng cho tiêu đề
+# panel "Pháp hệ · <tên>" trên Home) — khiến panel Home vẫn rơi về
+# node.name_vi cấp trên (có thể bị marcus_reference đè, vd A003666 hiện
+# "行思 (Hành Tư)" 2 chữ thay vì "Thanh Nguyên Hành Tư" 4 chữ dù đang xem tab
+# Cây DILA). Tách thành 1 hàm dùng chung để 2 route không lệch nhau nữa.
+def _t530_dila_altname_upgrade(conn, person_id, display_name):
+    """Nhận display_name đã tính bởi _t506_dila_only_display_name() (luôn có
+    is_formal_name=False theo thiết kế gốc cho node đồ thị) — ép
+    is_formal_name=True để UI (_t86NodeLabel/_qlNodeLabel ở places.html) luôn
+    tin display_name.primary (nguồn SQLite people.name_vi), không rơi về
+    field name_vi cấp node (có thể lẫn marcus_reference). Sau đó thử nâng tên
+    2 chữ lên 4 chữ bằng alt_names DILA đúng quy tắc đã chốt (_t530_dila_altname_4char).
+    KHÔNG ghi DB, chỉ tính lại dict trả về."""
+    dn = dict(display_name)
+    dn['is_formal_name'] = True
+    alt = _t530_dila_altname_4char(conn, person_id)
+    if alt:
+        dn['primary'] = alt['full_vi']
+        dn['name_source'] = 'DILA_ALTNAME'
+        dn['source_file'] = ''
+        dn['alt_name_han'] = alt['han']
+        dn['verification_status'] = 'dila_altname_rule_match'
+    return dn
+
+
+# BUG-059 Phiên 5 (2026-11-21, Admin chốt Phương án B) — CHỈ cho tab "Chồng cây"
+# (view_name=='overlay'), KHÔNG áp cho tab Cây DILA (tab đó giữ nguyên
+# _t530_dila_altname_upgrade() thuần SQLite như Phiên 2-4).
+# Nguyên tắc Admin: "ID luôn có tên 4 chữ" — thứ tự ưu tiên:
+#   1. SQLite DILA (people.name_vi, nâng 4 chữ bằng alt_names qua
+#      _t530_dila_altname_upgrade) — nếu kết quả ĐÃ CÓ ĐỦ 4 từ (so bằng
+#      đếm từ, không đếm ký tự Hán — tên Việt "Bồ Tát Long Thọ" tính 4 từ)
+#      → dùng ngay, không tra TTL.
+#   2. Nếu SQLite không ra đủ 4 từ (name_vi gốc <4 từ VÀ _t530 không tìm
+#      được alt_name khớp) → tra TTL/person_display_names/vn_person_authority
+#      qua _t412_resolve_display_name() — nếu TTL có tên ĐỦ 4 từ (vd "Bồ Tát
+#      Long Thọ", "Tôn Giả A Nan" — đây là lý do chọn Phương án B: giữ được
+#      danh hiệu TTL curator đã thêm mà DILA alt_names không ghi dạng này)
+#      → dùng tên TTL, ép is_formal_name=True.
+#   3. Nếu CẢ 2 nguồn đều không có tên đủ 4 từ → dùng tên hiện có trong DB
+#      (name_vi, giữ nguyên số từ thật có) — đánh dấu riêng
+#      (name_source='NO_4CHAR_EITHER') để lộ ra trong báo cáo/debug, KHÔNG
+#      coi là lỗi ẩn.
+def _t530_overlay_display_name_b(conn, person_id, info):
+    dila_dn = _t530_dila_altname_upgrade(
+        conn, person_id, _t506_dila_only_display_name(conn, person_id, info))
+    dila_primary = (dila_dn.get('primary') or '').strip()
+    if dila_primary and len(dila_primary.split()) == 4:
+        dn = dict(dila_dn)
+        dn.setdefault('name_source', 'DILA')
+        dn['b_tier'] = 'dila'
+        return dn
+
+    ttl_dn = _t412_resolve_display_name(conn, person_id, info)
+    ttl_primary = (ttl_dn.get('primary') or '').strip()
+    if ttl_primary and len(ttl_primary.split()) == 4:
+        dn = dict(ttl_dn)
+        dn['is_formal_name'] = True
+        dn.setdefault('name_source', 'TTL')
+        dn['b_tier'] = 'ttl_fallback'
+        return dn
+
+    # Tier 3 — không nguồn nào có đủ 4 từ: giữ tên DB hiện có, đánh dấu rõ.
+    fallback_primary = dila_primary or ttl_primary or person_id
+    dn = dict(dila_dn)
+    dn['primary'] = fallback_primary
+    dn['is_formal_name'] = False
+    dn['name_source'] = 'NO_4CHAR_EITHER'
+    dn['verification_status'] = 'no_4char_either_source'
+    dn['b_tier'] = 'none'
+    return dn
+
+
 def _t86_origin_place(conn, person_id):
     """Nguồn địa lý cho 'Xem trên bản đồ' — person_origin_link (sinh tại/籍貫).
 
@@ -7657,11 +7734,27 @@ def api_monk_lineage_tree(dila_id):
             nd['has_more_down'] = pid in down_excess
             # T506 (Admin chốt 2026-11-01): tab Cây DILA (trees=dila) CHỈ được
             # hiện tên nguồn DILA — _t412_resolve_display_name tra TTL trước
-            # (đúng cho tab Cây TTL, SAI cho tab DILA). Tab Marcus/TTL/overlay
-            # và nhánh consensus mặc định (view_name is None) giữ nguyên hành
-            # vi cũ — ngoài phạm vi T506 (không đổi).
+            # (đúng cho tab Cây TTL, SAI cho tab DILA). Tab Marcus/TTL và
+            # nhánh consensus mặc định (view_name is None) giữ nguyên hành vi
+            # cũ — ngoài phạm vi T506 (không đổi).
+            # BUG-059 (2026-11-21): áp thêm _t530_dila_altname_upgrade() — cùng
+            # khối ép is_formal_name=True + nâng alt_name 4 chữ mà
+            # api_monk_ancestor_path() đã dùng từ BUG-057 — để node canvas VÀ
+            # node "center" (dùng cho tiêu đề panel "Pháp hệ" trên Home) đồng
+            # bộ với quicklist, không còn rơi về node.name_vi (có thể lẫn
+            # marcus_reference).
+            # BUG-059 Phiên 5 (2026-11-21, Admin chốt Phương án B — thay Phiên 4):
+            # tab "Chồng cây" (view_name=='overlay') dùng
+            # _t530_overlay_display_name_b() — SQLite trước, TTL fallback nếu
+            # SQLite không ra đủ 4 từ, cuối cùng mới giữ tên DB hiện có (xem
+            # docstring hàm đó). Chỉ đổi NGUỒN TÊN, KHÔNG đổi cách gộp cạnh/
+            # node của overlay (v_tree_overlay, tính ở BFS phía trên). Tab Cây
+            # DILA (view_name=='dila') KHÔNG đổi — vẫn thuần SQLite như cũ.
             if view_name == 'dila':
-                nd['display_name'] = _t506_dila_only_display_name(conn, pid, nd)
+                nd['display_name'] = _t530_dila_altname_upgrade(
+                    conn, pid, _t506_dila_only_display_name(conn, pid, nd))
+            elif view_name == 'overlay':
+                nd['display_name'] = _t530_overlay_display_name_b(conn, pid, nd)
             else:
                 nd['display_name'] = _t412_resolve_display_name(conn, pid, nd)
 
@@ -7855,6 +7948,237 @@ def api_monk_ancestor_spine(dila_id):
         conn.close()
 
 
+# ── BUG-057 (2026-11-20) — Tab "Cây DILA": nâng tên 2 chữ lên 4 chữ bằng chính
+# alt_names (Tên khác) của DILA, CHỈ áp dụng cho panel Pháp hệ khi xem
+# ancestor-path với trees=dila. KHÔNG đụng TTL (đời đã có tên 4 chữ TTL giữ
+# nguyên, ưu tiên không đổi), KHÔNG đụng tab Marcus/TTL/Chồng cây/consensus
+# mặc định (chỉ gọi trong nhánh view_name=='dila' của api_monk_ancestor_path).
+# Quy tắc chọn biến thể (Admin chốt 2026-11-20, CẬP NHẬT 2026-11-21 sau case
+# A001719 — không suy diễn thêm ngoài 2 điều Admin đã chốt rõ):
+#   1. Chỉ xét alt_names có ĐÚNG 4 ký tự Hán (loại bỏ danh hiệu/biến thể dài
+#      ngắn khác 4, ví dụ "鄂州黃龍誨機大師" 8 chữ hoặc "巖頭" 2 chữ).
+#   2. 2 ký tự cuối (pháp hiệu) phải khớp CHÍNH XÁC với name_zh hiện tại, hoặc
+#      — khi name_zh dùng chữ dị thể khác (vd 誨 thay 晦, hoặc 慧 thay 惠 như
+#      A001719 "大鑑慧能" so với name_zh="惠能") — âm Hán-Việt charwise của 2
+#      ký tự cuối phải khớp CHÍNH XÁC name_vi hiện tại (tra bảng
+#      hanviet_fallback/CUSTOM_HANVIET/_T530_CHAR_OVERRIDE đã có sẵn trong
+#      process, KHÔNG gọi _hanviet_charwise_translit() trực tiếp để tránh
+#      side-effect ghi bảng missing_hanzi khi gặp chữ lạ — tự làm lookup
+#      thuần đọc, chữ lạ thì coi là không khớp, không suy đoán).
+#   3. Nếu có nhiều hơn 1 biến thể khớp đồng hạng (cùng là match chính xác, hoặc
+#      cùng là match phiên âm) → KHÔNG đoán, bỏ qua (giữ tên 2 chữ cũ).
+#   4. 2 ký tự đầu = ĐỊA DANH/NÚI/ĐẠO TRÀNG **HOẶC** DANH HIỆU/HIỆU THỤY có
+#      trong alt_names (Admin chốt 2026-11-21, nới từ "chỉ địa danh" ban đầu —
+#      case A001719: "大鑑" = thụy hiệu "Đại Giám" do vua ban, không phải địa
+#      danh, vẫn được chấp nhận làm 2 ký tự đầu). Lấy nguyên 2 ký tự đầu từ
+#      chính biến thể đã chọn; nếu có ký tự không tra được âm Hán-Việt →
+#      KHÔNG suy đoán, bỏ qua toàn bộ biến thể (giữ tên 2 chữ cũ). Vẫn giữ 2
+#      guard cũ không đổi: hậu tố hành chính (_T530_ADMIN_SUFFIX) và số thứ
+#      tự + 祖 (_T530_ORDINAL_CHARS) — 2 guard này lọc NHỮNG GÌ KHÔNG PHẢI
+#      "địa danh/núi/đạo tràng/danh hiệu" (đơn vị hành chính, thứ bậc kế thừa),
+#      không phải lọc theo "có phải địa danh hay không".
+#
+# _T530_CHAR_OVERRIDE (2026-11-21, case A001719): bảng tra Hán-Việt CỤC BỘ,
+# CHỈ dùng trong _t530_hv_lookup_readonly() (không đụng CUSTOM_HANVIET toàn
+# cục ở app.py:593 hay bảng DB hanviet_fallback) — vì 2 lỗi kỹ thuật chặn case
+# A001719 dù Admin đã duyệt quy tắc: (a) '鑑' không có trong hanviet_fallback
+# (NULL); (b) hanviet_fallback đọc '慧' thành "Tuệ" (âm phổ biến khác của chữ
+# này), trong khi tên "大鑑慧能" cần đọc "Đại Giám **Huệ** Năng" để khớp
+# name_vi hiện tại của A001719 ("Huệ Năng") — đúng tinh thần quy tắc #2 (chữ
+# dị thể). Không sửa CUSTOM_HANVIET/hanviet_fallback toàn cục vì '慧' còn
+# được dùng (đúng) làm "Tuệ" ở rất nhiều pháp hiệu khác trong hệ thống — override
+# cục bộ chỉ ảnh hưởng nhánh _t530 (tab Cây DILA, alt-name 4 chữ), và chỉ có
+# tác dụng khi kết quả phiên âm khớp ĐÚNG name_vi hiện có của CHÍNH người đó
+# (guard tự nhiên trong _t530_dila_altname_4char — không gây match sai cho
+# người khác có name_zh kết thúc bằng '慧' nhưng name_vi không phải "Huệ...").
+_T530_CHAR_OVERRIDE = {
+    '鑑': 'Giám',  # thiếu hoàn toàn trong hanviet_fallback (NULL)
+    '慧': 'Huệ',   # hanviet_fallback đọc "Tuệ"; '慧'/'惠' dị thể cùng nghĩa "Huệ" trong pháp hiệu Phật giáo
+}
+
+
+def _t530_hv_lookup_readonly(ch):
+    """Tra 1 chữ Hán → âm Hán-Việt, CHỈ đọc (_T530_CHAR_OVERRIDE rồi
+    CUSTOM_HANVIET rồi _HV_CACHE đã nạp sẵn trong process). KHÔNG gọi
+    _log_missing_hanzi (khác _hanviet_charwise_translit) để không ghi bảng
+    missing_hanzi — BUG-057/059 là audit/UI, không được ghi DB khi chưa
+    Admin duyệt. Trả None nếu không có."""
+    _init_hv_cache()
+    return (_T530_CHAR_OVERRIDE.get(ch) or CUSTOM_HANVIET.get(ch)
+            or (_HV_CACHE.get(ch) if _HV_CACHE else None))
+
+
+def _t530_charwise_readonly(s):
+    """Ghép âm Hán-Việt charwise cho 1 chuỗi ngắn (2 ký tự), chỉ đọc dict có sẵn.
+    Trả None nếu có bất kỳ ký tự nào không tra được (không suy đoán, không
+    log missing_hanzi)."""
+    parts = []
+    for c in s:
+        hv = _t530_hv_lookup_readonly(c)
+        if not hv:
+            return None
+        parts.append(hv[0].upper() + hv[1:] if len(hv) > 1 else hv.upper())
+    return ' '.join(parts)
+
+
+# Ký tự đuôi định danh HÀNH CHÍNH (châu/quận/phủ/huyện/đạo/lộ/tỉnh) — KHÔNG phải
+# núi/đạo tràng. Phát hiện 2026-11-20: ứng viên "眉州黃龍" (Mi Châu + Hoàng Long)
+# của A020304 khớp "chính xác" last2==name_zh (vì name_zh của người này CHÍNH LÀ
+# tên núi "黃龍", không có pháp hiệu riêng — xem BUG-057 report mục 2b) nhưng
+# "眉州" là đơn vị hành chính (州=châu), không phải núi/đạo tràng như quy tắc
+# Admin chốt đòi hỏi. Loại các ứng viên có địa danh (2 ký tự đầu) kết thúc bằng
+# 1 trong các hậu tố hành chính chuẩn này — không suy đoán thêm ngoài danh sách
+# hậu tố hành chính kinh điển (州/郡/府/縣/道/路/省).
+_T530_ADMIN_SUFFIX = set('州郡府縣道路省')
+
+# Số thứ tự + "祖" (Tổ) = DANH HIỆU THỨ BẬC kế thừa (vd "六祖"=Lục Tổ="Tổ thứ 6"),
+# KHÔNG phải núi/đạo tràng. Phát hiện 2026-11-20 khi mở rộng cho TOÀN BỘ node
+# (không giới hạn 5 người ban đầu): A001719 Huệ Năng có alt_name "六祖惠能" khớp
+# "chính xác" last2==name_zh, nếu không loại sẽ ra "Lục Tổ Huệ Năng" — SAI vì
+# "六祖" là thứ bậc (đời thứ 6 trong 6 Tổ Thiền Tông Trung Hoa), không phải địa
+# danh. Phân biệt với "馬祖道一" (Mã Tổ Đạo Nhất) — "馬祖" là danh xưng riêng gắn
+# với 1 người cụ thể (không phải số thứ tự + Tổ), vẫn hợp lệ, không loại.
+_T530_ORDINAL_CHARS = set('一二三四五六七八九十初末')
+
+
+# BUG-059 Phiên 6 (2026-11-21, Admin chốt) — phá tie giữa các ứng viên alt_name
+# 4 chữ ĐỒNG HẠNG (vd A003921 Huệ Nam: alt_names có cả "黃龍慧南" núi/đạo tràng
+# VÀ "普覺慧南" thụy hiệu, cả 2 đều khớp CHÍNH XÁC 2 ký tự cuối "慧南"==name_zh
+# → đồng hạng, quy tắc cũ trả None). Admin CHỐT: KHÔNG tự phân loại "địa danh"
+# bằng bio/bảng địa danh (đã thử ở _T530_ADMIN_SUFFIX/_T530_ORDINAL_CHARS,
+# nhưng đó chỉ loại 2 loại rõ ràng SAI, không đủ để CHỌN giữa 2 ứng viên đều
+# hợp lệ). Thay vào đó: dùng TTL của chính người đó (hoặc TTL liên quan, kể cả
+# dòng vn_person_authority status='alias_*') làm MỐC đối chiếu — KHÔNG lấy tên
+# Việt từ TTL để hiển thị (khác hẳn _t412_resolve_display_name), CHỈ dùng nhãn
+# TTL đã được tiền bối dịch/duyệt làm chuẩn, so với phiên âm Hán-Việt charwise
+# ĐẦY ĐỦ 4 ký tự của mỗi ứng viên đồng hạng — ứng viên nào khớp mốc TTL thì
+# được chọn. Không mốc / mốc không khớp ứng viên nào / khớp nhiều hơn 1 ứng
+# viên → vẫn giữ nguyên "đồng hạng → không đoán".
+def _t530_ttl_anchor_label(conn, person_id):
+    """Trả (label, ttl_filename) — nhãn Việt CHÍNH của person_id trong TTL,
+    dùng làm mốc đối chiếu (KHÔNG dùng để hiển thị). Khác _t412_get_index():
+    ở đây KHÔNG loại dòng vn_person_authority status='alias_*' (Admin: "TTL
+    liên quan" — chỉ đối chiếu, không hiển thị, nên alias vẫn là mốc hợp lệ).
+    Trả (None, None) nếu không có TTL nào hoặc nhiều TTL cho nhãn khác nhau
+    (mơ hồ — không suy đoán)."""
+    rows = conn.execute(
+        "SELECT ttl_filename FROM vn_person_authority "
+        "WHERE dila_id=? AND ttl_filename IS NOT NULL AND ttl_filename!=''",
+        (person_id,)
+    ).fetchall()
+    labels = {}
+    for (tf,) in rows:
+        fn = tf if tf.endswith('.ttl') else tf + '.ttl'
+        path = os.path.join(_T412_TTL_DIR, fn)
+        if os.path.isfile(path):
+            try:
+                lbl = _t412_read_main_label(path)
+            except OSError:
+                lbl = ''
+            if lbl:
+                labels[fn] = lbl
+    distinct = sorted(set(labels.values()))
+    if len(distinct) == 1:
+        return distinct[0], sorted(labels)[0]
+    return None, None
+
+
+def _t530_dila_altname_4char(conn, person_id):
+    """BUG-057 — Tab Cây DILA: tìm biến thể 4 chữ [núi/đạo tràng]+[pháp hiệu]
+    đúng quy tắc trong alt_names (Tên khác DILA) của person_id, khi name_zh
+    hiện tại chỉ có 2 chữ. Trả dict {'han','place_zh','place_vi','full_vi'}
+    nếu tìm được ĐÚNG 1 biến thể khớp quy tắc; trả None nếu không có/không rõ
+    ràng (giữ tên cũ, không suy đoán).
+
+    CẬP NHẬT 2026-11-20 (Admin quyết): pháp hiệu tiếng Việt để ghép/so khớp
+    PHẢI lấy từ `people.name_vi` (DILA gốc), KHÔNG lấy từ `info['name_vi']`
+    (vốn có thể bị `_t86_person_info()` ưu tiên `marcus_reference.label_vi`
+    đè lên khi 2 nguồn khác nhau — xem ví dụ A015581: marcus='Nguyên Tịnh'
+    khác people.name_vi='Nguyên Tĩnh'). Hàm này tự truy `people` trực tiếp
+    bằng `person_id`, không nhận name_zh/name_vi từ caller nữa."""
+    row = conn.execute(
+        "SELECT name_zh, name_vi FROM people WHERE id = ?", (person_id,)
+    ).fetchone()
+    if not row:
+        return None  # không có bản ghi DILA gốc (vd slug VN không DILA ID) — không suy đoán
+    name_zh = (row['name_zh'] or '').strip()
+    name_vi = (row['name_vi'] or '').strip()
+    if len(name_zh) != 2 or not all('一' <= c <= '鿿' for c in name_zh):
+        return None
+    # Guard (phát hiện 2026-11-20, case A001897 Bách Trượng Hoài Hải): một số
+    # person đã có name_vi "giàu" hơn name_zh (vd name_zh='懷海' 2 chữ nhưng
+    # name_vi curated sẵn là 'Bách Trượng Hoài Hải' 4 từ, do marcus_reference/
+    # nguồn khác gán trước đây) — nếu ghép thêm địa danh vào sẽ trùng lặp
+    # ("Bách Trượng Bách Trượng Hoài Hải"). Chỉ áp dụng khi số từ name_vi ĐÚNG
+    # BẰNG số ký tự name_zh (2) — tín hiệu name_vi là phiên âm thuần của đúng
+    # 2 chữ đó, chưa có gì khác ghép sẵn. Không suy đoán khi lệch.
+    if not name_vi or len(name_vi.split()) != len(name_zh):
+        return None
+    try:
+        extra = _t148_get_extra(person_id) or {}
+    except Exception:
+        return None
+    alt_names = extra.get('alt_names') or []
+    candidates = [
+        s for s in alt_names
+        if isinstance(s, str) and len(s) == 4 and all('一' <= c <= '鿿' for c in s)
+        and s[:2][-1] not in _T530_ADMIN_SUFFIX
+        and not (s[:2][-1] == '祖' and s[:2][0] in _T530_ORDINAL_CHARS)
+    ]
+    if not candidates:
+        return None
+    exact_matches = [s for s in candidates if s[-2:] == name_zh]
+    phonetic_matches = []
+    if not exact_matches:
+        for s in candidates:
+            cw_last = _t530_charwise_readonly(s[-2:])
+            if cw_last and name_vi and cw_last.lower() == name_vi.lower():
+                phonetic_matches.append(s)
+    # BUG-059 Phiên 6: nếu tie được phá bằng mốc TTL, full_vi trả về PHẢI lấy
+    # chính nhãn mốc (đã qua tiền bối dịch/duyệt) — KHÔNG tính lại
+    # place_vi+name_vi, vì name_vi gốc trong `people` có thể lệch âm dị thể so
+    # với mốc (vd A003921: people.name_vi='Tuệ Nam' nhưng mốc TTL xác nhận
+    # 'Hoàng Long Huệ Nam' — ghép place_vi+name_vi sẽ ra sai 'Hoàng Long Tuệ
+    # Nam', không khớp chính ứng viên vừa được chọn qua mốc).
+    anchor_full_vi = None
+    if len(exact_matches) == 1:
+        chosen = exact_matches[0]
+    elif len(exact_matches) == 0 and len(phonetic_matches) == 1:
+        chosen = phonetic_matches[0]
+    else:
+        # Đồng hạng (>=2 exact, hoặc 0 exact và >=2 phonetic) — thử phá tie
+        # bằng mốc TTL (xem _t530_ttl_anchor_label) trước khi bỏ cuộc. KHÔNG
+        # áp dụng khi hoàn toàn không có ứng viên nào (tied rỗng) — giữ đúng
+        # hành vi cũ "không đoán" cho trường hợp đó.
+        tied = exact_matches if len(exact_matches) > 1 else (
+            phonetic_matches if len(phonetic_matches) > 1 else [])
+        chosen = None
+        if len(tied) > 1:
+            anchor_label, _anchor_file = _t530_ttl_anchor_label(conn, person_id)
+            if anchor_label:
+                anchor_norm = anchor_label.strip().lower()
+                tied_match = []
+                for s in tied:
+                    cw_full = _t530_charwise_readonly(s)
+                    if cw_full and cw_full.strip().lower() == anchor_norm:
+                        tied_match.append(s)
+                if len(tied_match) == 1:
+                    chosen = tied_match[0]
+                    anchor_full_vi = anchor_label.strip()
+        if chosen is None:
+            return None  # vẫn đồng hạng / không có mốc khớp — không đoán
+    place_zh = chosen[:2]
+    place_vi = _t530_charwise_readonly(place_zh)
+    if not place_vi:
+        return None  # địa danh có chữ không tra được âm — không suy đoán
+    return {
+        'han': chosen,
+        'place_zh': place_zh,
+        'place_vi': place_vi,
+        'full_vi': anchor_full_vi or (place_vi + ' ' + name_vi),
+    }
+
+
 # ── T5-b — Ancestor Path: BFS tìm đường ngắn nhất từ person lên root cụ thể ─────────
 @app.route('/daoanh/api/monk/<dila_id>/ancestor-path')
 def api_monk_ancestor_path(dila_id):
@@ -7940,8 +8264,34 @@ def api_monk_ancestor_path(dila_id):
         # Build node info cho từng node trong chain
         path_nodes = []
         for nid in chain_ids:
+            # BUG-057 (2026-11-20, cập nhật vòng 5 — Admin quyết): tab "Cây DILA"
+            # (view_name=='dila') KHÔNG được đọc tên từ TTL file nữa — dùng
+            # _t506_dila_only_display_name() (T506, đã duyệt 2026-11-01, đang
+            # dùng cho /lineage-tree?trees=dila — CHỈ bảng `people`, không tra
+            # TTL/Marcus) thay cho _t412_resolve_display_name() (vốn tra TTL
+            # file trước). Tab Marcus/TTL/consensus mặc định giữ nguyên
+            # _t412_resolve_display_name như cũ, không đổi.
+            # BUG-059 Phiên 5 (2026-11-21, Admin chốt Phương án B — thay Phiên 4):
+            # tab "Chồng cây" (view_name=='overlay') dùng
+            # _t530_overlay_display_name_b() cho quicklist này, đồng bộ với
+            # api_monk_lineage_tree() (xem docstring hàm đó: SQLite trước, TTL
+            # fallback nếu SQLite không ra đủ 4 từ, cuối cùng giữ tên DB hiện
+            # có). Tab Cây DILA (view_name=='dila') KHÔNG đổi.
             info = _t86_person_info(conn, nid)
-            info['display_name'] = _t412_resolve_display_name(conn, nid, info)
+            if view_name == 'dila':
+                # BUG-059 (2026-11-21): logic ép is_formal_name=True + nâng
+                # alt_name 4 chữ nay dùng chung _t530_dila_altname_upgrade()
+                # (cũng được api_monk_lineage_tree() gọi) — tránh lệch giữa
+                # quicklist này và node canvas/center. Lý do ép is_formal_name
+                # xem docstring hàm đó (_qlNodeLabel/_t86NodeLabel chỉ tin
+                # display_name.primary khi is_formal_name=true, nếu không sẽ
+                # rơi về n.name_vi cấp node — có thể lẫn marcus_reference).
+                info['display_name'] = _t530_dila_altname_upgrade(
+                    conn, nid, _t506_dila_only_display_name(conn, nid, info))
+            elif view_name == 'overlay':
+                info['display_name'] = _t530_overlay_display_name_b(conn, nid, info)
+            else:
+                info['display_name'] = _t412_resolve_display_name(conn, nid, info)
             path_nodes.append(info)
 
         return jsonify({
@@ -29076,8 +29426,11 @@ def admin_list_lineages():
     """Trả danh sách tông phái và Khai Tổ từ bảng lineage_founders."""
     try:
         conn = get_db()
+        # BUG-059 Phiên 5 (2026-11-21, Admin chốt): thêm khai_to_id vào SELECT
+        # + JSON trả về — admin cần thấy ID DILA thật (hay slug nội bộ chưa
+        # đổi) của từng Khai Tổ để kiểm/đối chiếu, không đổi logic nào khác.
         rows = conn.execute("""
-            SELECT lineage_name, khai_to_name_vi, khai_to_gen, lineage_key
+            SELECT lineage_name, khai_to_name_vi, khai_to_gen, lineage_key, khai_to_id
             FROM lineage_founders
             ORDER BY khai_to_gen ASC
         """).fetchall()
