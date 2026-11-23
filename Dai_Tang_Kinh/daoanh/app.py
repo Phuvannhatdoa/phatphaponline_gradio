@@ -22501,6 +22501,20 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None, place_lock=N
             + lines + "\n\n"
         )
 
+    # Tên Hán của relations CHƯA có tên Việt xác nhận → liệt kê tường minh để LLM dùng placeholder
+    pending_block = ""
+    _confirmed_zh = set(person_name_lock or {})
+    _pending_zh = []
+    for _rel in (data.get('relations') or []):
+        _zh = (_rel.get('name') or '').strip()
+        if _zh and _zh not in _confirmed_zh and _zh not in _pending_zh:
+            _pending_zh.append(_zh)
+    if _pending_zh:
+        pending_block = (
+            "=== TÊN CHƯA XÁC NHẬN (BẮT BUỘC — viết ĐÚNG cú pháp placeholder, KHÔNG phiên âm, KHÔNG dịch nghĩa) ===\n"
+            + "".join(f"  {zh} → [[N:{zh}]]\n" for zh in _pending_zh) + "\n"
+        )
+
     # Địa danh ĐÃ DUYỆT (dila_index) xuất hiện trong nguồn — chỉ được dùng đúng tên này
     place_lock_block = ""
     if place_lock:
@@ -22525,6 +22539,7 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None, place_lock=N
         "Nhiệm vụ: dịch các trường thông tin nhân vật Phật giáo sau sang tiếng Việt.\n\n"
         + glossary_block
         + name_lock_block
+        + pending_block
         + place_lock_block
         + db_rules_block
         + "QUY TẮC BẮT BUỘC (DILA card):\n"
