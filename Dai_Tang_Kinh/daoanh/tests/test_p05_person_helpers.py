@@ -81,6 +81,27 @@ class TestP05PersonHelpers(unittest.TestCase):
         self.assertEqual(lock_lines, ['法海=Pháp Hải(A000001)'])
         self.assertIn('乙丙', res_src)
 
+    def test_postprocess_reports_placeholders_from_source_hanzi(self):
+        source_data = {'name_zh': '今辨'}
+        payload = {'bio_concise_vi': 'Sư [[N:今辨]] trụ chùa.'}
+        pp = self.h['_dila_person_postprocess'](
+            source_data, {}, json.dumps(payload, ensure_ascii=False))
+        self.assertEqual(pp['placeholders'], ['今辨'])
+        self.assertEqual(pp['placeholder_errors'], [])
+
+    def test_postprocess_flags_placeholder_not_in_source(self):
+        source_data = {'name_zh': '今辨'}
+        payload = {'bio_concise_vi': 'Sư [[N:白雲]].'}
+        pp = self.h['_dila_person_postprocess'](
+            source_data, {}, json.dumps(payload, ensure_ascii=False))
+        self.assertTrue(pp['placeholder_errors'])
+
+    def test_prompt_rule_forbids_self_transliteration(self):
+        src = APP_PATH.read_text(encoding='utf-8')
+        self.assertIn('TUYỆT ĐỐI KHÔNG tự phiên âm Hán-Việt', src)
+        self.assertIn('[[N:<cụm Hán>]]', src)
+        self.assertNotIn('phiên âm Hán-Việt tiêu chuẩn Phật học (Thích Pháp Hải', src)
+
     def test_postprocess_invalid_json_returns_none(self):
         self.assertIsNone(self.h['_dila_person_postprocess']({}, {}, 'không phải json'))
 

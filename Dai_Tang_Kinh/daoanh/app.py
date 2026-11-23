@@ -22516,13 +22516,13 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None):
         + name_lock_block
         + db_rules_block
         + "QUY TẮC BẮT BUỘC (DILA card):\n"
-        "1. [PHIÊN ÂM] Tên người và địa danh: phiên âm Hán-Việt tiêu chuẩn Phật học (Thích Pháp Hải, Thiếu Lâm Tự...), KHÔNG dùng bính âm.\n"
+        "1. [PHIÊN ÂM] Tên người và địa danh: CHỈ dùng tên Việt đã xác nhận trong bảng TÊN NHÂN VẬT ĐÃ XÁC NHẬN (nếu có). TUYỆT ĐỐI KHÔNG tự phiên âm Hán-Việt, KHÔNG tự đặt tên. Tên người hoặc địa danh không có trong bảng → thay bằng đúng cú pháp [[N:<cụm Hán>]], ví dụ [[N:今辨]].\n"
         "2. [GIỮ TÊN HÁN] Tên tác phẩm / kinh điển / dịch phẩm: giữ tên Hán gốc trong ngoặc đơn ngay sau tên Việt. Ví dụ: Diệu Pháp Liên Hoa Kinh (妙法蓮華經).\n"
         "3. [MÃ CBETA] Giữ nguyên mọi mã CBETA (T09n0262, A000005...) không xóa.\n"
         "4. [TRIỀU ĐẠI] Dùng tên chuẩn: 北宋→Bắc Tống, 南宋→Nam Tống, 唐→Đường, 元→Nguyên, 明→Minh, 清→Thanh, 宋→Tống, 隋→Tùy, 魏→Ngụy, 晉→Tấn, 漢→Hán, 五代→Ngũ Đại.\n"
         "5. [STYLE] Văn phong trang nghiêm, học thuật, dành cho độc giả Phật tử Việt Nam có học thức.\n"
         "6. Trường nào rỗng (\"\" hoặc []) → giữ nguyên trong output.\n"
-        "7. relations: dùng ĐÚNG tên từ bảng TÊN NHÂN VẬT ĐÃ XÁC NHẬN ở trên cho \"name_vi\" nếu có; nếu không có trong bảng mới tự phiên âm.\n"
+        "7. relations: dùng ĐÚNG tên từ bảng TÊN NHÂN VẬT ĐÃ XÁC NHẬN cho \"name_vi\" nếu có; nếu không có trong bảng, đặt \"name_vi\" = [[N:<tên Hán>]] (KHÔNG phiên âm).\n"
         "8. listbibl: mỗi phần tử có dạng \"( CBETA ref ) tiêu đề Hán\". Giữ nguyên phần \"( CBETA ref )\" "
         "và chỉ dịch tiêu đề Hán sau đó, giữ tên Hán trong ngoặc đơn bên cạnh tên Việt. "
         "Ví dụ: \"( CBETA T09n0262_p0001a01 ) Diệu Pháp Liên Hoa Kinh (妙法蓮華經) quyển 1\".\n"
@@ -23111,7 +23111,10 @@ def _dila_person_postprocess(source_data, person_name_lock, vi_text):
     missing = _t148_dila_missing_fields(source_data, vi_dict)
     suggested_raw = vi_dict.pop('suggested_rules', None) or []
     vi_json = _j.dumps(vi_dict, ensure_ascii=False)
-    return {'vi_dict': vi_dict, 'vi_json': vi_json, 'suggested_raw': suggested_raw, 'missing': missing}
+    from pending_name_placeholder import validate_vi_dict
+    ph = validate_vi_dict(vi_dict, _j.dumps(source_data, ensure_ascii=False))
+    return {'vi_dict': vi_dict, 'vi_json': vi_json, 'suggested_raw': suggested_raw, 'missing': missing,
+            'placeholders': ph['placeholders'], 'placeholder_errors': ph['errors']}
 
 
 def _dila_person_store(conn, src_hash, person_id, source_data, lock, model_id, t166, vi_json):
@@ -23332,6 +23335,18 @@ def api_person_dila_translate(person_id):
         vi_dict, vi_json = _pp['vi_dict'], _pp['vi_json']
         suggested_raw = _pp['suggested_raw']
         _missing_new = _pp['missing']
+        if _pp['placeholder_errors'] or _pp['placeholders']:
+            # P3 sẽ thay nhánh này bằng lưu nháp; hiện CHƯA lưu để không ghi placeholder thô vào cache.
+            _ph_bad = bool(_pp['placeholder_errors'])
+            _dila_run_log(conn, person_id, model_id, 'fail',
+                          error_type='placeholder_invalid' if _ph_bad else 'pending_name_deferred',
+                          error='; '.join(_pp['placeholder_errors'] or _pp['placeholders']))
+            conn.commit()
+            return jsonify({"ok": False, "error_type": 'placeholder_invalid' if _ph_bad else 'pending_name_deferred',
+                            "error": ("Placeholder sai cú pháp, chưa lưu" if _ph_bad else
+                                      "Có tên riêng chưa xác nhận, chưa lưu: " + ', '.join(_pp['placeholders'])),
+                            "placeholders": _pp['placeholders'],
+                            "placeholder_errors": _pp['placeholder_errors']}), 422
 
         # T166 §6.3 — post_check trên CẢ card (sau override relations bằng DB truth,
         # nên names đã được DB sửa sẽ KHÔNG bị false-block; chỉ flag neu LLM đổi
@@ -23633,6 +23648,13 @@ def _t50_auto_translate_dila_card(conn, person_id):
         return {'status': 'fail', 'reason': 'missing_fields',
                 'detail': 'Thiếu trường: ' + ', '.join(missing), 'missing_fields': missing}
     suggested_raw = _pp['suggested_raw']
+    if _pp['placeholder_errors'] or _pp['placeholders']:
+        _ph_bad = bool(_pp['placeholder_errors'])
+        return {'status': 'fail',
+                'reason': 'placeholder_invalid' if _ph_bad else 'pending_name_deferred',
+                'detail': ('Placeholder sai cú pháp' if _ph_bad else
+                           'Có tên riêng chưa xác nhận: ' + ', '.join(_pp['placeholders'])),
+                'missing_fields': []}
 
     t166 = _t166_post_check_translation(conn, _res_src, vi_json,
                                         policy=_t166_identity_lock_policy(conn))
