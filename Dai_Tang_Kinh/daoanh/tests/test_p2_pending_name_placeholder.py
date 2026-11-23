@@ -8,8 +8,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from pending_name_placeholder import (  # noqa: E402
-    DRAFT_PENDING_NAME_RULE, find_placeholders, render_placeholders,
-    validate_placeholders, validate_vi_dict)
+    DRAFT_PENDING_NAME_RULE, collect_placeholders, find_placeholders, pending_gate,
+    render_placeholders, validate_placeholders, validate_vi_dict)
 
 SRC = '楊岐方會禪師，今辨，居於寺'
 
@@ -106,6 +106,40 @@ class TestDraftRule(unittest.TestCase):
 
     def test_draft_mentions_exact_syntax(self):
         self.assertIn('[[N:今辨]]', DRAFT_PENDING_NAME_RULE)
+
+
+class TestCollectAndGate(unittest.TestCase):
+
+    def test_collect_walks_nested(self):
+        vi = {'a': '[[N:今辨]]', 'b': [{'c': 'x [[N:方會]]'}], 'n': 1}
+        self.assertEqual(collect_placeholders(vi), ['今辨', '方會'])
+
+    def test_gate_without_placeholder_keeps_t166(self):
+        t = {'identity_status': 'pass', 'identity_issues': []}
+        blocked, out = pending_gate(t, [])
+        self.assertFalse(blocked)
+        self.assertIs(out, t)
+
+    def test_gate_failed_identity_stays_blocked(self):
+        t = {'identity_status': 'failed', 'identity_issues': [{'code': 'CANONICAL_IDENTITY_MISMATCH'}]}
+        blocked, _ = pending_gate(t, ['今辨'])
+        self.assertTrue(blocked)
+
+    def test_gate_pending_saves_draft_never_pass(self):
+        t = {'identity_status': 'pass', 'identity_issues': []}
+        blocked, out = pending_gate(t, ['今辨'])
+        self.assertFalse(blocked)
+        self.assertEqual(out['identity_status'], 'review_required')
+        codes = [i['code'] for i in out['identity_issues']]
+        self.assertIn('PENDING_NAME', codes)
+        self.assertNotEqual(out['identity_status'], 'pass')
+
+    def test_gate_keeps_existing_warn_issues(self):
+        t = {'identity_status': 'review_required',
+             'identity_issues': [{'code': 'UNKNOWN_REVIEW'}]}
+        _, out = pending_gate(t, ['今辨'])
+        codes = [i['code'] for i in out['identity_issues']]
+        self.assertEqual(codes, ['UNKNOWN_REVIEW', 'PENDING_NAME'])
 
 
 if __name__ == '__main__':

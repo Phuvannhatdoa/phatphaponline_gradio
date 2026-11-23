@@ -90,6 +90,7 @@ from style_constitution import (  # noqa: E402
     is_draft_translation as _t166_is_draft,
     identity_lock_policy as _t166_identity_lock_policy,
 )
+from pending_name_placeholder import collect_placeholders as _pn_collect, pending_gate as _pn_gate  # noqa: E402
 from canonical_lock import (  # noqa: E402
     post_check_translation as _t166_post_check_translation,
     # T165-P8.3: entity alignment pilot gate — reuse P8.1 contract
@@ -23250,7 +23251,8 @@ def api_person_dila_translate(person_id):
                 # BUG-052 — nguồn sự thật DONE: chỉ True khi mọi trường có Hán văn
                 # đã có bản dịch tương ứng (schema thật, không phải "ok":true).
                 "missing_fields": _missing,
-                "done": len(_missing) == 0,
+                "done": len(_missing) == 0 and not _pn_collect(vi),
+                "pending_names": _pn_collect(vi),
             })
 
         if existing and force_retranslate:
@@ -23286,7 +23288,8 @@ def api_person_dila_translate(person_id):
                 # có sẵn để UI lưu lại đúng bản ghi.
                 return jsonify({"ok": True, "from_cache": True, "translation_id": fallback['id'],
                                 "vi": vi_fb,
-                                "missing_fields": _missing_fb, "done": len(_missing_fb) == 0})
+                                "missing_fields": _missing_fb, "done": len(_missing_fb) == 0 and not _pn_collect(vi_fb),
+                                "pending_names": _pn_collect(vi_fb)})
             # Last resort: dùng bản invalidated nếu không có bản nào khác
             stale = conn.execute(
                 "SELECT id, translated_text FROM translation_cache "
@@ -23305,7 +23308,8 @@ def api_person_dila_translate(person_id):
                 # không ghi được DB dù trả ok:true. stale['id'] đã có sẵn.
                 return jsonify({"ok": True, "from_cache": True, "stale": True,
                                 "translation_id": stale['id'], "vi": vi_st,
-                                "missing_fields": _missing_st, "done": len(_missing_st) == 0})
+                                "missing_fields": _missing_st, "done": len(_missing_st) == 0 and not _pn_collect(vi_st),
+                                "pending_names": _pn_collect(vi_st)})
             # BUG-052: chưa dịch gì cả — missing_fields = TẤT CẢ trường có Hán văn
             # (không phải []; [] từng bị UI hiểu lầm là "đã đủ, không thiếu gì").
             _missing_none = _t148_dila_missing_fields(source_data, {})
@@ -23370,17 +23374,13 @@ def api_person_dila_translate(person_id):
         vi_dict, vi_json = _pp['vi_dict'], _pp['vi_json']
         suggested_raw = _pp['suggested_raw']
         _missing_new = _pp['missing']
-        if _pp['placeholder_errors'] or _pp['placeholders']:
-            # P3 sẽ thay nhánh này bằng lưu nháp; hiện CHƯA lưu để không ghi placeholder thô vào cache.
-            _ph_bad = bool(_pp['placeholder_errors'])
+        if _pp['placeholder_errors']:
             _dila_run_log(conn, person_id, model_id, 'fail',
-                          error_type='placeholder_invalid' if _ph_bad else 'pending_name_deferred',
-                          error='; '.join(_pp['placeholder_errors'] or _pp['placeholders']))
+                          error_type='placeholder_invalid',
+                          error='; '.join(_pp['placeholder_errors']))
             conn.commit()
-            return jsonify({"ok": False, "error_type": 'placeholder_invalid' if _ph_bad else 'pending_name_deferred',
-                            "error": ("Placeholder sai cú pháp, chưa lưu" if _ph_bad else
-                                      "Có tên riêng chưa xác nhận, chưa lưu: " + ', '.join(_pp['placeholders'])),
-                            "placeholders": _pp['placeholders'],
+            return jsonify({"ok": False, "error_type": 'placeholder_invalid',
+                            "error": "Placeholder sai cú pháp, chưa lưu",
                             "placeholder_errors": _pp['placeholder_errors']}), 422
 
         # T166 §6.3 — post_check trên CẢ card (sau override relations bằng DB truth,
@@ -23409,11 +23409,15 @@ def api_person_dila_translate(person_id):
                             "error": "Định danh không đạt, chưa lưu: " + (', '.join(codes) or 'không rõ'),
                             "identity_issues": t166['identity_issues']}), 422
 
+        # P3: còn tên treo hợp lệ → lưu nháp review_required + PENDING_NAME (failed vẫn đã 422 ở trên)
+        _, t166 = _pn_gate(t166, _pp['placeholders'])
         rv = lock['rules_version']
         _dila_run_log(conn, person_id, model_id,
-                      'done' if not _missing_new else 'fail',
-                      error_type=None if not _missing_new else 'missing_fields',
-                      error=None if not _missing_new else ', '.join(str(x) for x in _missing_new),
+                      'done' if not (_missing_new or _pp['placeholders']) else 'fail',
+                      error_type=None if not (_missing_new or _pp['placeholders'])
+                          else ('missing_fields' if _missing_new else 'pending_name'),
+                      error=None if not (_missing_new or _pp['placeholders'])
+                          else ', '.join([str(x) for x in _missing_new] + list(_pp['placeholders'])),
                       rules_version=rv)
         now = datetime.now().isoformat()
         tid = _dila_person_store(conn, src_hash, person_id, source_data, lock,
@@ -23433,7 +23437,8 @@ def api_person_dila_translate(person_id):
             "vi": vi_dict, "status": "auto", "model_id": model_id,
             # BUG-052 — xem docstring route: UI phải dùng "done", không phải "ok".
             "missing_fields": _missing_new,
-            "done": len(_missing_new) == 0,
+            "done": len(_missing_new) == 0 and not _pp['placeholders'],
+            "pending_names": _pp['placeholders'],
             "suggested_rules": new_rules,  # [] nếu không có đề xuất mới
         })
     finally:

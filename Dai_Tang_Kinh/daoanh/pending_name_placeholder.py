@@ -95,6 +95,41 @@ def render_placeholders(text, resolved, pending_label='{han} (chờ tên)'):
     return PLACEHOLDER_RE.sub(_sub, text or '')
 
 
+def collect_placeholders(node):
+    """Mọi cụm Hán trong placeholder đúng cú pháp, duyệt đệ quy dict/list/chuỗi."""
+    out = []
+    if isinstance(node, str):
+        out.extend(find_placeholders(node))
+    elif isinstance(node, dict):
+        for v in node.values():
+            out.extend(collect_placeholders(v))
+    elif isinstance(node, list):
+        for v in node:
+            out.extend(collect_placeholders(v))
+    return out
+
+
+def pending_gate(t166, placeholders):
+    """P3 — quyết định khi bản dịch có placeholder hợp lệ. Trả (blocked, t166_store).
+
+    - Định danh FAILED (tên đã khóa bị đổi/bịa trùng LOCKED): blocked=True, giữ nguyên hành vi 422.
+    - Ngược lại có placeholder: lưu nháp với identity_status='review_required' và mã PENDING_NAME.
+    - Không có placeholder: trả nguyên t166.
+    Bản nháp KHÔNG bao giờ là 'pass', nên không được coi là bản đã duyệt."""
+    if not placeholders:
+        return False, t166
+    if t166.get('identity_status') == 'failed':
+        return True, t166
+    issues = list(t166.get('identity_issues') or [])
+    issues.append({
+        'code': 'PENDING_NAME',
+        'severity': 'WARN',
+        'placeholders': list(placeholders),
+        'message': 'Tên riêng chưa xác nhận, giữ dạng placeholder: ' + ', '.join(placeholders),
+    })
+    return False, dict(t166, identity_status='review_required', identity_issues=issues)
+
+
 # BẢN NHÁP quy tắc prompt thay cho quy tắc 1 và 7 hiện tại (app.py:22519, :22525).
 # CHƯA GẮN VÀO APP. Chỉ áp dụng sau khi Admin duyệt Q5 trong kế hoạch.
 DRAFT_PENDING_NAME_RULE = (
