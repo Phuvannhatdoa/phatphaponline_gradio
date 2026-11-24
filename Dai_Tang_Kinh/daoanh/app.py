@@ -23148,6 +23148,18 @@ def _dila_person_store(conn, src_hash, person_id, source_data, lock, model_id, t
     """Ghi translation_cache (dila_card) theo khóa dual-key + commit. Trả translation id."""
     import json as _j
     rv = lock['rules_version']
+    # Nháp cũ review_required (auto) cùng khóa: write_cache chỉ ghi đè dòng 'invalidated',
+    # nên phải chuyển dòng cũ sang invalidated (sau khi lưu lịch sử) thì nháp mới mới ghi được.
+    # Mẫu giống luồng 'Dịch lại' (_t447_append_translation_history + UPDATE invalidated).
+    old = conn.execute(
+        "SELECT * FROM translation_cache WHERE source_hash=? AND source_type='dila_card' "
+        "AND status='auto' AND identity_status='review_required' ORDER BY id DESC LIMIT 1",
+        (src_hash,)).fetchone()
+    if old is not None:
+        _t447_append_translation_history(conn, old)
+        conn.execute(
+            "UPDATE translation_cache SET status='invalidated', updated_at=datetime('now') WHERE id=?",
+            (old['id'],))
     tid, _replaced = _t165_write_cache(
         conn, src_hash, 'dila_card', person_id,
         _j.dumps(source_data, ensure_ascii=False)[:5000], vi_json, model_id, rv,
