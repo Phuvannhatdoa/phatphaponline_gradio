@@ -70,6 +70,12 @@
              (thuộc tính [hidden] ẩn cả subtree, không phải chỉ phần tử). Đưa ra
              làm sibling để cảnh báo "CHƯA khoá guard" hiện được sau khi lưu. -->
         <span id="hdr-name-msg" hidden class="text-[10px] mono"></span>
+        <!-- [BUG A016682 fix phase 3, 2026-11-24] Danh sách gợi ý tên Việt 4 ký tự
+             (từ alt_names DILA của chính ID, đã loại tên trùng) khi backend trả
+             409 error_type='name_vi_zh_conflict' kèm suggested_names. Admin bấm 1
+             nút để điền vào ô sửa tên và lưu lại ngay — xem renderNameSuggestions()
+             và saveNameEdit() bên dưới. -->
+        <div id="hdr-name-suggest" hidden class="flex items-center gap-1.5 flex-wrap mt-1.5"></div>
         <div id="hdr-zh" class="text-slate-400 text-lg mt-1" style="font-family:serif" hidden></div>
       </div>
       <div class="flex gap-3 items-center shrink-0 mt-1">
@@ -864,6 +870,7 @@ function startNameEdit() {
   h1.hidden = true;
   if (btn) btn.hidden = true;
   editDiv.hidden = false;
+  renderNameSuggestions([]);
   inp.focus();
   inp.select();
 }
@@ -873,6 +880,38 @@ function cancelNameEdit() {
   document.getElementById('btn-name-edit').hidden = false;
   document.getElementById('hdr-name-edit').hidden = true;
   document.getElementById('hdr-name-msg').hidden = true;
+  renderNameSuggestions([]);
+}
+
+// [BUG A016682 fix phase 3, 2026-11-24] Hiện danh sách tên Việt gợi ý (4 ký tự,
+// đã loại tên trùng ở backend — xem app.py _name_vi_conflict_response) cho Admin
+// bấm chọn khi lưu bị 409 name_vi_zh_conflict. Bấm 1 nút = điền tên đó vào ô sửa
+// rồi gọi lại saveNameEdit() ngay (không cần gõ lại/bấm Lưu lần 2).
+function renderNameSuggestions(names) {
+  var box = document.getElementById('hdr-name-suggest');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!names || !names.length) { box.hidden = true; return; }
+  var label = document.createElement('span');
+  label.textContent = 'Gợi ý (TÊN KHÁC DILA):';
+  label.className = 'text-[10px] mono text-slate-500';
+  box.appendChild(label);
+  names.forEach(function (n) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = n;
+    b.title = 'Dùng tên này và lưu lại';
+    b.className = 'text-[11px] mono font-bold text-amber-300 border border-amber-500/30 bg-amber-500/10 ' +
+      'hover:bg-amber-500/20 transition-all rounded-lg px-2 py-1';
+    b.onclick = function () {
+      var inp = document.getElementById('hdr-name-input');
+      if (inp) inp.value = n;
+      renderNameSuggestions([]);
+      saveNameEdit();
+    };
+    box.appendChild(b);
+  });
+  box.hidden = false;
 }
 
 function saveNameEdit() {
@@ -893,7 +932,25 @@ function saveNameEdit() {
   })
     .then(function(r){ return r.json(); })
     .then(function(d){
+      // [BUG A016682 fix phase 3, 2026-11-24] Xoá gợi ý cũ (nếu có) ở ĐẦU mỗi
+      // lần xử lý response mới — tránh còn sót nút gợi ý của lần lưu trước khi
+      // lần này không còn là 409 name_vi_zh_conflict (ok=true, hoặc lỗi khác).
+      renderNameSuggestions([]);
       if (!d.ok) {
+        // [BUG A016682 fix phase 3, 2026-11-24] 409 name_vi_zh_conflict: backend
+        // KHÔNG ghi gì (xem app.py _name_vi_conflict_response) vì name_vi mới sẽ
+        // đụng UNIQUE(name_vi, name_zh) với người khác đồng âm Hán. Hiện danh
+        // sách suggested_names (nếu có) để Admin bấm chọn thay vì tự gõ lại;
+        // KHÔNG đóng khối sửa tên (không gọi cancelNameEdit()) để giữ input +
+        // danh sách gợi ý cho Admin chọn ngay.
+        if (d.error_type === 'name_vi_zh_conflict') {
+          flash(d.error || ('Tên "' + newName + '" đã dùng cho người khác cùng tên Hán.'), false);
+          var sugg = Array.isArray(d.suggested_names) && d.suggested_names.length
+            ? d.suggested_names
+            : (d.suggested_name ? [d.suggested_name] : []);
+          renderNameSuggestions(sugg);
+          return;
+        }
         // [T-person-approve, chặn mất khoá người khác, 2026-11-18]
         // error_type='would_break_other_lock': backend đã KHÔNG ghi gì (xem
         // app.py api_admin_save_person_name_vi) vì việc lưu sẽ làm mất khoá

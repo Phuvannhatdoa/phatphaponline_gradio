@@ -8190,6 +8190,92 @@ def _t530_dila_altname_4char(conn, person_id):
     }
 
 
+# [BUG A016682 fix phase 3, 2026-11-24, Admin chốt] Biến thể LIỆT KÊ của
+# _t530_dila_altname_4char() ở trên: trả TOÀN BỘ ứng viên 4 ký tự hợp lệ
+# (không chỉ 1 ứng viên "thắng" sau tie-break) để _name_vi_conflict_response
+# (dưới) đưa ra cho Admin CHỌN, thay vì hệ thống tự quyết định 1 cái.
+#
+# Dùng lại ĐÚNG các guard cấu trúc Admin đã chốt ở _t530_dila_altname_4char
+# (name_zh/name_vi hiện tại phải đúng 2 ký tự/2 từ, candidate đúng 4 ký tự
+# Hán, loại hậu tố hành chính _T530_ADMIN_SUFFIX và số-thứ-tự+祖
+# _T530_ORDINAL_CHARS) và ĐÚNG 2 cách khớp đã duyệt ở quy tắc #2 (comment
+# BUG-057 phía trên): last2(candidate)==name_zh (khớp chính xác) HOẶC
+# phiên âm charwise(last2)==name_vi hiện có (chữ dị thể, vd 誨/晦, 慧/惠).
+# KHÔNG áp dụng bước tie-break/mốc TTL của hàm gốc — ties KHÔNG bị loại ở
+# đây, mỗi ứng viên hợp lệ độc lập đều được liệt kê (Admin tự chọn, hệ
+# thống không đoán). KHÔNG suy đoán ký tự thiếu âm Hán-Việt (bỏ ứng viên đó
+# y như hàm gốc). Trả [] nếu không có ứng viên hợp lệ nào (giữ nguyên hành
+# vi "không đoán" khi dữ liệu không đủ rõ ràng).
+#
+# [BUG A016682 fix phase 4, 2026-11-24, Admin yêu cầu] SẮP XẾP kết quả:
+# ứng viên KHỚP CHÍNH XÁC (last2(candidate) == name_zh, tức phần Hán cuối
+# của alt_name trùng nguyên văn với name_zh/alt_names gốc đang xét) được
+# liệt kê TRƯỚC; ứng viên chỉ khớp qua PHIÊN ÂM gần (charwise(last2) ==
+# name_vi hiện có, dùng khi gặp chữ dị thể như 誨/晦, 慧/惠 — Hán khác nhưng
+# đọc giống) xếp SAU. Dùng Python sort ổn định (key=False cho khớp chính
+# xác sắp trước True) nên các ứng viên CÙNG hạng (cùng là khớp chính xác,
+# hoặc cùng là khớp phiên âm) giữ ĐÚNG thứ tự xuất hiện gốc trong alt_names
+# (không xáo trộn thêm). Không đổi tiêu chí hợp lệ/loại ở trên — chỉ đổi
+# THỨ TỰ liệt kê.
+def _t530_dila_altname_4char_list(conn, person_id):
+    row = conn.execute(
+        "SELECT name_zh, name_vi FROM people WHERE id = ?", (person_id,)
+    ).fetchone()
+    if not row:
+        return []
+    name_zh = (row['name_zh'] or '').strip()
+    name_vi = (row['name_vi'] or '').strip()
+    if len(name_zh) != 2 or not all('一' <= c <= '鿿' for c in name_zh):
+        return []
+    if not name_vi or len(name_vi.split()) != len(name_zh):
+        return []
+    try:
+        extra = _t148_get_extra(person_id) or {}
+    except Exception:
+        return []
+    alt_names = extra.get('alt_names') or []
+    candidates = [
+        s for s in alt_names
+        if isinstance(s, str) and len(s) == 4 and all('一' <= c <= '鿿' for c in s)
+        and s[:2][-1] not in _T530_ADMIN_SUFFIX
+        and not (s[:2][-1] == '祖' and s[:2][0] in _T530_ORDINAL_CHARS)
+    ]
+    results = []
+    seen_han = set()
+    seen_full_vi = set()
+    for s in candidates:
+        if s in seen_han:
+            continue
+        seen_han.add(s)
+        exact_match = (s[-2:] == name_zh)
+        matched = exact_match
+        if not matched:
+            cw_last = _t530_charwise_readonly(s[-2:])
+            matched = bool(cw_last and name_vi and cw_last.lower() == name_vi.lower())
+        if not matched:
+            continue
+        place_zh = s[:2]
+        place_vi = _t530_charwise_readonly(place_zh)
+        if not place_vi:
+            continue  # địa danh có chữ không tra được âm — không suy đoán
+        full_vi = place_vi + ' ' + name_vi
+        if full_vi in seen_full_vi:
+            continue
+        seen_full_vi.add(full_vi)
+        results.append({
+            'han': s,
+            'place_zh': place_zh,
+            'place_vi': place_vi,
+            'full_vi': full_vi,
+            'exact': exact_match,
+        })
+    # Sort ổn định: exact=True (khớp chính xác Hán) lên trước exact=False
+    # (chỉ khớp phiên âm gần). sorted() của Python là stable sort nên các
+    # phần tử CÙNG giá trị 'exact' giữ đúng thứ tự tương đối ban đầu.
+    results.sort(key=lambda r: not r['exact'])
+    return results
+
+
 # ── T5-b — Ancestor Path: BFS tìm đường ngắn nhất từ person lên root cụ thể ─────────
 @app.route('/daoanh/api/monk/<dila_id>/ancestor-path')
 def api_monk_ancestor_path(dila_id):
@@ -25096,14 +25182,62 @@ def api_admin_save_person_name_vi(person_id):
                 (name_vi, name_zh, person_id)
             ).fetchone()
             conflict_id = conflict['dila_id'] if conflict else 'một ID khác'
+
+            # [BUG A016682 fix phase 3, 2026-11-24, Admin chốt] Thay vì MỘT gợi ý
+            # (phase 2), liệt kê DANH SÁCH mọi biến thể 4 ký tự hợp lệ lấy từ
+            # "TÊN KHÁC (DILA)" (alt_names) của CHÍNH person_id, để Admin chọn —
+            # tái dùng _t530_dila_altname_4char_list (xem định nghĩa phía trên,
+            # cùng file: biến thể LIỆT KÊ không tie-break của
+            # _t530_dila_altname_4char đã có từ BUG-057/059 — chỉ tra bảng
+            # Hán-Việt sẵn có trong RAM, KHÔNG dùng LLM/suy đoán). Mỗi ứng viên
+            # trả về PHẢI được kiểm trùng lại bằng CHÍNH câu UNIQUE(name_vi,
+            # name_zh) ở trên trước khi đưa ra, để không đề xuất một tên cũng đã
+            # bị dùng (vd nếu alt_names có 2 biến thể cùng dịch ra 1 tên Việt đã
+            # bị người khác chiếm, biến thể đó bị loại khỏi danh sách).
+            #
+            # `suggested_name` (số ít, phase 2) ĐƯỢC GIỮ LẠI = phần tử đầu của
+            # `suggested_names` (hoặc None nếu rỗng) — chỉ để tương thích ngược
+            # với client cũ còn đọc field số ít; không có logic nào khác dựa
+            # vào riêng field này nữa. Field chính cho UI danh sách là
+            # `suggested_names`.
+            suggested_names = []
+            try:
+                cand_list = _t530_dila_altname_4char_list(conn, person_id)
+            except Exception:
+                cand_list = []
+            for cand in cand_list:
+                cand_vi = (cand.get('full_vi') or '').strip()
+                if not cand_vi or cand_vi == name_vi or cand_vi in suggested_names:
+                    continue
+                cand_dup = conn.execute(
+                    "SELECT 1 FROM name_vi_map WHERE name_vi = ? AND name_zh = ? AND dila_id != ? LIMIT 1",
+                    (cand_vi, name_zh, person_id)
+                ).fetchone()
+                if not cand_dup:
+                    suggested_names.append(cand_vi)
+            suggested_name = suggested_names[0] if suggested_names else None
+
+            if suggested_names:
+                names_list = '; '.join(suggested_names)
+                error_msg = (
+                    f"Tên \"{name_vi}\" đã dùng cho {conflict_id} (cùng tên Hán "
+                    f"{name_zh}). Hãy chọn 1 trong các tên Việt sau cho ID này: "
+                    f"{names_list} — hoặc nhập tên khác."
+                )
+            else:
+                error_msg = (
+                    f"Tên \"{name_vi}\" đã dùng cho {conflict_id} (cùng tên Hán "
+                    f"{name_zh}). Chưa tìm được gợi ý tự động từ alt_names DILA — "
+                    "vui lòng nhập tên Việt khác cho ID này, hoặc xử lý trùng qua "
+                    "Name-VI Map (namevimap.html)."
+                )
+
             return jsonify({
                 "ok": False,
                 "error_type": "name_vi_zh_conflict",
-                "error": (
-                    f"Không thể lưu: tên Việt '{name_vi}' với tên Hán '{name_zh}' "
-                    f"đã gán cho người khác ({conflict_id}, đồng âm Hán). Cần xử lý "
-                    "trùng qua Name-VI Map (namevimap.html) trước khi lưu."
-                ),
+                "error": error_msg,
+                "suggested_name": suggested_name,
+                "suggested_names": suggested_names,
             }), 409
 
         try:
