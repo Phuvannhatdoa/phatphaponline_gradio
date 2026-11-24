@@ -23536,6 +23536,90 @@ def _dila_person_store(conn, src_hash, person_id, source_data, lock, model_id, t
 
 
 
+def _dila_generate_core(conn, person_id, source_data, res_src, src_hash,
+                        person_name_lock, place_lock, lock, store_missing):
+    """LÕI DỊCH DÙNG CHUNG: endpoint api_person_dila_translate và worker _t50_auto_translate_dila_card.
+    Gọi Codex -> hậu xử lý JSON -> cổng định danh -> ghi translation_runs -> lưu nháp/bản dịch.
+    store_missing=True (endpoint): vẫn lưu bản thiếu trường (done=false, như trước).
+    store_missing=False (worker): thiếu trường -> KHÔNG lưu, trả kind='missing_fields'.
+    Trả dict có 'kind': ok | quota | api_error | invalid_output | invalid_json |
+    placeholder_invalid | identity_failed | missing_fields. Caller tự map ra response/status."""
+    prompt = _build_dila_card_prompt(source_data, lock, person_name_lock, place_lock)
+    try:
+        res = _t167.translate_prompt('person', prompt, f'dila:{person_id}', 'codex', timeout=300)
+    finally:
+        _t50_auto_record_call()
+    mid = (res.get('provenance') or {}).get('model_id') or 'unknown'
+    if not res['ok']:
+        err = res.get('error') or ''
+        if _t50_auto_is_quota_error(err):
+            _dila_run_log(conn, person_id, mid, 'quota', error_type='quota_exceeded', error=err)
+            conn.commit()
+            return {'kind': 'quota', 'error': err}
+        kind_err = 'timeout' if err == 'timeout' else 'api_error'
+        _dila_run_log(conn, person_id, mid, 'error', error_type=kind_err, error=err)
+        conn.commit()
+        return {'kind': 'api_error', 'error': err, 'error_type': kind_err}
+    if not res['write_allowed']:
+        status = res['validation']['status'] if res['validation'] else 'ERROR'
+        _dila_run_log(conn, person_id, mid, 'error', error_type='invalid_output',
+                      error=f'Cổng không đạt: {status}')
+        conn.commit()
+        return {'kind': 'invalid_output', 'status': status}
+    model_id = res['provenance']['model_id']
+    _pp = _dila_person_postprocess(source_data, person_name_lock, res['text_vi'])
+    if _pp is None:
+        _dila_run_log(conn, person_id, model_id, 'error', error_type='invalid_json',
+                      error='AI không trả về JSON hợp lệ')
+        conn.commit()
+        return {'kind': 'invalid_json', 'raw': res['text_vi'][:500]}
+    if _pp['placeholder_errors']:
+        _dila_run_log(conn, person_id, model_id, 'fail', error_type='placeholder_invalid',
+                      error='; '.join(_pp['placeholder_errors']))
+        conn.commit()
+        return {'kind': 'placeholder_invalid', 'errors': _pp['placeholder_errors']}
+    missing = _pp['missing']
+    placeholders = _pp['placeholders']
+    # T166 §6.3 — post_check trên CẢ card (sau override relations bằng DB truth).
+    t166 = _t166_post_check_translation(conn, res_src, _pp['vi_json'],
+                                        policy=_t166_identity_lock_policy(conn))
+    if t166['identity_status'] == 'failed':
+        codes = sorted({str(i.get('code')) for i in (t166['identity_issues'] or [])})
+        _dila_run_log(conn, person_id, model_id, 'identity_failed', error_type='identity_failed',
+                      error=', '.join(codes))
+        conn.commit()
+        return {'kind': 'identity_failed', 'codes': codes, 'issues': t166['identity_issues']}
+    if missing and not store_missing:
+        _dila_run_log(conn, person_id, model_id, 'fail', error_type='missing_fields',
+                      error=', '.join(missing))
+        conn.commit()
+        return {'kind': 'missing_fields', 'missing': missing}
+    # P3: còn tên treo hợp lệ -> lưu nháp review_required + PENDING_NAME
+    _, t166 = _pn_gate(t166, placeholders)
+    _ok_run = not (missing or placeholders)
+    _dila_run_log(conn, person_id, model_id, 'done' if _ok_run else 'fail',
+                  error_type=None if _ok_run else ('missing_fields' if missing else 'pending_name'),
+                  error=None if _ok_run else ', '.join([str(x) for x in missing] + list(placeholders)),
+                  rules_version=lock['rules_version'])
+    tid = _dila_person_store(conn, src_hash, person_id, source_data, lock,
+                             model_id, t166, _pp['vi_json'])
+    if placeholders:
+        _pn_open_slots(conn, person_id, placeholders)
+        conn.commit()
+    vi_dict = _pp['vi_dict']
+    vi_dict['identity_status'] = t166['identity_status']
+    vi_dict['identity_issues'] = t166['identity_issues']
+    try:
+        new_rules = _save_suggested_rules(conn, _pp['suggested_raw'], person_id, model_id,
+                                          resolver=lock.get('resolver'))
+    except Exception:
+        new_rules = []
+    return {'kind': 'ok', 'translation_id': tid, 'model_id': model_id, 'vi': vi_dict,
+            'missing': missing, 'placeholders': placeholders,
+            'identity_status': t166['identity_status'], 'identity_issues': t166['identity_issues'],
+            'suggested_rules': new_rules}
+
+
 def _dila_place_reviewed_map(conn):
     """{name_zh: name_vi} cho địa danh ĐÃ DUYỆT (namevi_map_places.vn_name_status='reviewed').
     Tên Hán có nhiều cách dịch Việt đã duyệt khác nhau bị BỎ, không chọn bừa."""
@@ -23753,132 +23837,49 @@ def api_person_dila_translate(person_id):
                             "missing_fields": _missing_none, "done": False})
 
         # T167 bước 5c: dịch thẻ hồ sơ qua cổng chung, provider Codex (không còn Groq/Gemini).
-        # Chỉ lưu khi đầu ra là JSON hợp lệ (PASS); còn lại trả 422, không ghi cache.
+        # Logic sinh/ghi dùng chung với worker: _dila_generate_core (store_missing=True = giữ hành vi cũ).
         if not _T167_APP_OK:
             return jsonify({"ok": False, "error": "Cổng dịch T167 không khả dụng"}), 503
-        # 2026-11-15 (bước 3): cùng quy tắc quota với worker tự động.
-        #   - Worker tự động đang chạy → 409 (không gọi Codex song song).
-        #   - Lỗi hết quota → 429 error_type='quota_exceeded' để UI DỪNG tốp 20 ngay
-        #     (trước đây UI chờ 'rate_limit' nhưng backend không bao giờ trả giá trị đó).
+        # 2026-11-15: worker tự động đang chạy -> 409 (không gọi Codex song song).
         if not _t50_manual_try_begin():
             return jsonify({"ok": False, "error_type": 'auto_running',
                             "error": "Đang có Dịch tự động chạy — dừng worker trước khi dịch tay"}), 409
-        prompt = _build_dila_card_prompt(source_data, lock, person_name_lock, place_lock)
         try:
-            res = _t167.translate_prompt('person', prompt, f'dila:{person_id}', 'codex', timeout=300)
+            out = _dila_generate_core(conn, person_id, source_data, _res_src, src_hash,
+                                      person_name_lock, place_lock, lock, store_missing=True)
         finally:
             _t50_manual_end()
-            _t50_auto_record_call()
-        # T-DICH-LOI (2026-11-18): trước đây 3 nhánh lỗi dưới đây (quota/api_error/
-        # write_allowed=False/JSON hỏng) KHÔNG ghi translation_runs — tab "Dịch lỗi"
-        # (translation_progress.html) không thấy được các lỗi 429/502/422 này, chỉ
-        # thấy identity_failed. Thêm _dila_run_log + conn.commit() ngay tại chỗ (model_id
-        # lấy từ res['provenance'] — luôn có, kể cả khi res['ok']=False, vì t167_gateway
-        # dựng provenance TRƯỚC khi gọi provider). Không đổi response/status code cũ.
-        _t_dloi_mid = (res.get('provenance') or {}).get('model_id') or 'unknown'
-        if not res['ok']:
-            if _t50_auto_is_quota_error(res.get('error') or ''):
-                _dila_run_log(conn, person_id, _t_dloi_mid, 'quota',
-                              error_type='quota_exceeded', error=res['error'])
-                conn.commit()
-                return jsonify({"ok": False, "error_type": 'quota_exceeded',
-                                "error": "Hết quota Codex — dừng tốp 20, thử lại sau khi reset",
-                                "detail": res['error']}), 429
-            _t_dloi_kind = 'timeout' if (res.get('error') or '') == 'timeout' else 'api_error'
-            _dila_run_log(conn, person_id, _t_dloi_mid, 'error',
-                          error_type=_t_dloi_kind, error=res['error'])
-            conn.commit()
+        k = out['kind']
+        if k == 'quota':
+            return jsonify({"ok": False, "error_type": 'quota_exceeded',
+                            "error": "Hết quota Codex — dừng tốp 20, thử lại sau khi reset",
+                            "detail": out['error']}), 429
+        if k == 'api_error':
             return jsonify({"ok": False, "error_type": 'api_error',
-                            "error": "Dịch thất bại — thử lại sau", "detail": res['error']}), 503
-        if not res['write_allowed']:
-            status = res['validation']['status'] if res['validation'] else 'ERROR'
-            _dila_run_log(conn, person_id, _t_dloi_mid, 'error',
-                          error_type='invalid_output', error=f'Cổng không đạt: {status}')
-            conn.commit()
-            return jsonify({"ok": False, "status": status,
-                            "error": f"Cổng không đạt ({status}) — AI không trả về JSON hợp lệ, chưa lưu"}), 422
-        vi_text = res['text_vi']
-        model_id = res['provenance']['model_id']
-
-        _pp = _dila_person_postprocess(source_data, person_name_lock, vi_text)
-        if _pp is None:
-            _dila_run_log(conn, person_id, model_id, 'error',
-                          error_type='invalid_json', error='AI không trả về JSON hợp lệ')
-            conn.commit()
-            return jsonify({"ok": False, "error": "AI không trả về JSON hợp lệ",
-                            "raw": vi_text[:500]}), 500
-        vi_dict, vi_json = _pp['vi_dict'], _pp['vi_json']
-        suggested_raw = _pp['suggested_raw']
-        _missing_new = _pp['missing']
-        if _pp['placeholder_errors']:
-            _dila_run_log(conn, person_id, model_id, 'fail',
-                          error_type='placeholder_invalid',
-                          error='; '.join(_pp['placeholder_errors']))
-            conn.commit()
+                            "error": "Dịch thất bại — thử lại sau", "detail": out['error']}), 503
+        if k == 'invalid_output':
+            return jsonify({"ok": False, "status": out['status'],
+                            "error": f"Cổng không đạt ({out['status']}) — AI không trả về JSON hợp lệ, chưa lưu"}), 422
+        if k == 'invalid_json':
+            return jsonify({"ok": False, "error": "AI không trả về JSON hợp lệ", "raw": out['raw']}), 500
+        if k == 'placeholder_invalid':
             return jsonify({"ok": False, "error_type": 'placeholder_invalid',
                             "error": "Placeholder sai cú pháp, chưa lưu",
-                            "placeholder_errors": _pp['placeholder_errors']}), 422
-
-        # T166 §6.3 — post_check trên CẢ card (sau override relations bằng DB truth,
-        # nên names đã được DB sửa sẽ KHÔNG bị false-block; chỉ flag neu LLM đổi
-        # tên chính person/card hoặc name trong bio).
-        t166 = _t166_post_check_translation(
-            conn, _res_src, vi_json,
-            policy=_t166_identity_lock_policy(conn))
-
-        # 2026-11-15 (bước 3): định danh 'failed' KHÔNG ghi translation_cache — cùng
-        # quy tắc với worker tự động (_t50_auto_translate_dila_card). Trả 422 để UI
-        # tính là FAIL, không đánh dấu done.
-        if t166['identity_status'] == 'failed':
-            codes = sorted({str(i.get('code')) for i in (t166['identity_issues'] or [])})
-            _dila_run_log(conn, person_id, model_id, 'identity_failed', error_type='identity_failed',
-                          error=', '.join(codes))
-            # T-DICH-LOI (2026-11-18) FIX ROOT CAUSE: thiếu conn.commit() ở đây làm
-            # dòng vừa INSERT vào translation_runs bị ROLLBACK khi `finally: conn.close()`
-            # chạy (sqlite3 Connection không tự commit khi close() với transaction còn mở).
-            # Đây là lý do Admin báo "422 identity_failed trên A000076 không thấy
-            # trong translation_runs" — _dila_run_log CÓ chạy, INSERT CÓ xảy ra, nhưng
-            # không bao giờ được ghi xuống đĩa. Nhánh done/fail phía dưới không bị lỗi
-            # này vì có conn.commit() sau _t165_write_cache (dòng ~22861 bản cũ).
-            conn.commit()
+                            "placeholder_errors": out['errors']}), 422
+        if k == 'identity_failed':
             return jsonify({"ok": False, "error_type": 'identity_failed', "status": 'failed',
-                            "error": "Định danh không đạt, chưa lưu: " + (', '.join(codes) or 'không rõ'),
-                            "identity_issues": t166['identity_issues']}), 422
-
-        # P3: còn tên treo hợp lệ → lưu nháp review_required + PENDING_NAME (failed vẫn đã 422 ở trên)
-        _, t166 = _pn_gate(t166, _pp['placeholders'])
-        rv = lock['rules_version']
-        _dila_run_log(conn, person_id, model_id,
-                      'done' if not (_missing_new or _pp['placeholders']) else 'fail',
-                      error_type=None if not (_missing_new or _pp['placeholders'])
-                          else ('missing_fields' if _missing_new else 'pending_name'),
-                      error=None if not (_missing_new or _pp['placeholders'])
-                          else ', '.join([str(x) for x in _missing_new] + list(_pp['placeholders'])),
-                      rules_version=rv)
-        now = datetime.now().isoformat()
-        tid = _dila_person_store(conn, src_hash, person_id, source_data, lock,
-                                 model_id, t166, vi_json)
-        if _pp['placeholders']:
-            _pn_open_slots(conn, person_id, _pp['placeholders'])
-            conn.commit()
-
-        # Trả card: gắn identity để UI hiện badge "chưa duyệt" nếu WARN (SPEC §8.3)
-        vi_dict['identity_status'] = t166['identity_status']
-        vi_dict['identity_issues'] = t166['identity_issues']
-
-        # Lưu rules đề xuất vào DB (status='pending', chờ admin phê chuẩn)
-        new_rules = _save_suggested_rules(conn, suggested_raw, person_id, model_id,
-                                          resolver=lock.get('resolver'))
-
+                            "error": "Định danh không đạt, chưa lưu: " + (', '.join(out['codes']) or 'không rõ'),
+                            "identity_issues": out['issues']}), 422
+        # kind == 'ok' (store_missing=True nên không có 'missing_fields')
         return jsonify({
             "ok": True, "from_cache": False,
-            "translation_id": tid,
-            "vi": vi_dict, "status": "auto", "model_id": model_id,
+            "translation_id": out['translation_id'],
+            "vi": out['vi'], "status": "auto", "model_id": out['model_id'],
             # BUG-052 — xem docstring route: UI phải dùng "done", không phải "ok".
-            "missing_fields": _missing_new,
-            "done": len(_missing_new) == 0 and not _pp['placeholders'],
-            "pending_names": _pp['placeholders'],
-            "suggested_rules": new_rules,  # [] nếu không có đề xuất mới
+            "missing_fields": out['missing'],
+            "done": len(out['missing']) == 0 and not out['placeholders'],
+            "pending_names": out['placeholders'],
+            "suggested_rules": out['suggested_rules'],  # [] nếu không có đề xuất mới
         })
     finally:
         conn.close()
@@ -24099,73 +24100,41 @@ def _t50_auto_translate_dila_card(conn, person_id):
         return {'status': 'fail', 'reason': 'gateway_unavailable',
                 'detail': 'Cổng dịch T167 không khả dụng', 'missing_fields': []}
 
-    prompt = _build_dila_card_prompt(source_data, lock, person_name_lock, place_lock)
-    res = _t167.translate_prompt('person', prompt, f'dila:{person_id}', 'codex', timeout=300)
-    # Đếm lượt gọi Codex thật (PASS/FAIL/quota đều tính) — KHÔNG tính 2 nhánh
-    # early-return phía trên (no_source / gateway_unavailable) vì chưa có lệnh gọi
-    # nào thực sự xảy ra ở đó. Xem _t50_auto_record_call().
-    _t50_auto_record_call()
-
-    if not res['ok']:
-        err = res.get('error') or ''
-        if _t50_auto_is_quota_error(err):
-            return {'status': 'quota', 'reason': 'quota', 'detail': err, 'missing_fields': []}
-        return {'status': 'fail', 'reason': 'api_error', 'detail': err, 'missing_fields': []}
-
-    if not res['write_allowed']:
-        vstatus = res['validation']['status'] if res['validation'] else 'ERROR'
-        return {'status': 'fail', 'reason': 'validation_' + str(vstatus).lower(),
-                'detail': f'Cổng không đạt ({vstatus}) — AI không trả về JSON hợp lệ',
+    out = _dila_generate_core(conn, person_id, source_data, _res_src, src_hash,
+                              person_name_lock, place_lock, lock, store_missing=False)
+    k = out['kind']
+    if k == 'ok':
+        if out['placeholders']:
+            # Còn tên riêng chưa xác nhận -> nháp đã lưu (review_required + slot), KHÔNG phải lỗi.
+            return {'status': 'draft', 'reason': 'pending_name',
+                    'detail': 'Nháp chờ tên riêng: ' + ', '.join(out['placeholders']),
+                    'missing_fields': [], 'translation_id': out['translation_id'],
+                    'pending_names': out['placeholders']}
+        return {'status': 'pass', 'reason': None, 'detail': None,
+                'missing_fields': [], 'translation_id': out['translation_id']}
+    if k == 'quota':
+        return {'status': 'quota', 'reason': 'quota', 'detail': out['error'], 'missing_fields': []}
+    if k == 'api_error':
+        return {'status': 'fail', 'reason': out['error_type'], 'detail': out['error'], 'missing_fields': []}
+    if k == 'invalid_output':
+        return {'status': 'fail', 'reason': 'validation_' + str(out['status']).lower(),
+                'detail': f"Cổng không đạt ({out['status']}) — AI không trả về JSON hợp lệ",
                 'missing_fields': []}
-
-    vi_text = res['text_vi']
-    model_id = res['provenance']['model_id']
-    _pp = _dila_person_postprocess(source_data, person_name_lock, vi_text)
-    if _pp is None:
-        return {'status': 'fail', 'reason': 'bad_json',
-                'detail': 'AI không trả về JSON hợp lệ', 'missing_fields': []}
-    vi_dict, vi_json, missing = _pp['vi_dict'], _pp['vi_json'], _pp['missing']
-    if missing:
-        return {'status': 'fail', 'reason': 'missing_fields',
-                'detail': 'Thiếu trường: ' + ', '.join(missing), 'missing_fields': missing}
-    suggested_raw = _pp['suggested_raw']
-    if _pp['placeholder_errors']:
+    if k == 'invalid_json':
+        return {'status': 'fail', 'reason': 'bad_json', 'detail': 'AI không trả về JSON hợp lệ',
+                'missing_fields': []}
+    if k == 'placeholder_invalid':
         return {'status': 'fail', 'reason': 'placeholder_invalid',
-                'detail': 'Placeholder sai cú pháp: ' + '; '.join(_pp['placeholder_errors']),
+                'detail': 'Placeholder sai cú pháp: ' + '; '.join(out['errors']),
                 'missing_fields': []}
-
-    t166 = _t166_post_check_translation(conn, _res_src, vi_json,
-                                        policy=_t166_identity_lock_policy(conn))
-
-    # 2026-11-15: định danh 'failed' (tên bịa / Hán còn sót chặn cứng) KHÔNG được ghi DB
-    # dù cổng PASS — đưa vào hàng chờ để admin xem. Trước đây đoạn này vẫn ghi status='auto'.
-    if t166['identity_status'] == 'failed':
-        codes = ', '.join(sorted({str(i.get('code')) for i in (t166['identity_issues'] or [])}))
+    if k == 'identity_failed':
         return {'status': 'fail', 'reason': 'identity_failed',
-                'detail': 'Định danh không đạt, chưa lưu: ' + (codes or 'không rõ'),
+                'detail': 'Định danh không đạt, chưa lưu: ' + (', '.join(out['codes']) or 'không rõ'),
                 'missing_fields': []}
-
-    # Còn tên riêng chưa xác nhận → lưu NHÁP review_required + PENDING_NAME + mở slot
-    # (cùng quy tắc với endpoint api_person_dila_translate, P3). Không coi là fail.
-    _, t166 = _pn_gate(t166, _pp['placeholders'])
-    tid = _dila_person_store(conn, src_hash, person_id, source_data, lock,
-                             model_id, t166, vi_json)
-    if _pp['placeholders']:
-        _pn_open_slots(conn, person_id, _pp['placeholders'])
-        conn.commit()
-
-    try:
-        _save_suggested_rules(conn, suggested_raw, person_id, model_id, resolver=lock.get('resolver'))
-    except Exception:
-        pass
-
-    if _pp['placeholders']:
-        return {'status': 'draft', 'reason': 'pending_name',
-                'detail': 'Nháp chờ tên riêng: ' + ', '.join(_pp['placeholders']),
-                'missing_fields': [], 'translation_id': tid,
-                'pending_names': _pp['placeholders']}
-    return {'status': 'pass', 'reason': None, 'detail': None,
-            'missing_fields': [], 'translation_id': tid}
+    # missing_fields
+    return {'status': 'fail', 'reason': 'missing_fields',
+            'detail': 'Thiếu trường: ' + ', '.join(out['missing']),
+            'missing_fields': out['missing']}
 
 
 def _t50_auto_set_state(log=None, **kwargs):
