@@ -7057,12 +7057,23 @@ def _t530_dila_altname_upgrade(conn, person_id, display_name):
     tin display_name.primary (nguồn SQLite people.name_vi), không rơi về
     field name_vi cấp node (có thể lẫn marcus_reference). Sau đó thử nâng tên
     2 chữ lên 4 chữ bằng alt_names DILA đúng quy tắc đã chốt (_t530_dila_altname_4char).
-    KHÔNG ghi DB, chỉ tính lại dict trả về."""
+    KHÔNG ghi DB, chỉ tính lại dict trả về.
+
+    Bug verify A010427 (2026-11-24): khi `alt` khớp, trước đây chỉ nâng
+    `primary` (Việt, 4 từ) lên mà KHÔNG nâng `secondary` (Hán) theo — node
+    trên canvas (TREE_LABEL() ở places.html:6920 đọc `dn.secondary`, KHÔNG
+    đọc `alt_name_han`) vẫn hiện Hán 2 chữ cũ (`崇信`) cạnh Việt 4 chữ mới
+    (`Long Đàm Sùng Tín`), lệch cặp Hán/Việt trên cùng 1 node — dù
+    `alt_name_han` ("龍潭崇信") đã có sẵn đúng, chỉ chưa gán vào field UI thật
+    đang đọc. Gán `secondary = alt['han']` để Hán đi cùng cặp với Việt khi
+    đã nâng — vẫn thuần nguồn DILA (alt_names), không đổi primary/alt_name_han,
+    không đổi guard chọn ứng viên của _t530_dila_altname_4char."""
     dn = dict(display_name)
     dn['is_formal_name'] = True
     alt = _t530_dila_altname_4char(conn, person_id)
     if alt:
         dn['primary'] = alt['full_vi']
+        dn['secondary'] = alt['han']
         dn['name_source'] = 'DILA_ALTNAME'
         dn['source_file'] = ''
         dn['alt_name_han'] = alt['han']
