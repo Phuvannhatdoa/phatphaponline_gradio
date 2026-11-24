@@ -25108,7 +25108,43 @@ def api_admin_save_person_name_vi(person_id):
             return _t_person_approve_write_name_vi(
                 c, person_id, name_zh, name_vi, new_origin, editor_email, now)
 
-        sim = _t_person_approve_simulate_impact(conn, person_id, candidate_zh, _do_write)
+        # [BUG A016682 fix, 2026-11-24] UNIQUE(name_vi, name_zh) trên
+        # name_vi_map (đồng âm Hán — vd A016682 '令遵' muốn đổi thành "Linh
+        # Tuân" nhưng A019830 cũng '令遵' đã khoá đúng cặp "Linh Tuân"+"令遵"
+        # trước đó) khiến set_person_name_vi(on_conflict='raise') ném
+        # NameViConflict/sqlite3.IntegrityError NGAY TRONG mô phỏng savepoint.
+        # Trước fix này route KHÔNG bắt exception đó -> Flask trả 500 HTML
+        # (không phải JSON) -> fetch().then(r.json()) ở admin/person.html
+        # (saveNameEdit) ném SyntaxError -> rơi vào .catch() -> alert "Lỗi
+        # kết nối" (tên gây hiểu lầm: không phải lỗi mạng/proxy, mà lỗi 500
+        # chưa được bọc JSON). Theo đúng pattern đã có ở route
+        # namevimap.html (xem app.py dòng ~17623-17655): bọc try/except
+        # (sqlite3.IntegrityError, NameViConflict) quanh CẢ mô phỏng lẫn lần
+        # ghi thật, trả 409 JSON rõ ràng thay vì để exception rơi tự do.
+        def _name_vi_conflict_response():
+            conflict = conn.execute(
+                "SELECT dila_id FROM name_vi_map WHERE name_vi = ? AND name_zh = ? AND dila_id != ?",
+                (name_vi, name_zh, person_id)
+            ).fetchone()
+            conflict_id = conflict['dila_id'] if conflict else 'một ID khác'
+            return jsonify({
+                "ok": False,
+                "error_type": "name_vi_zh_conflict",
+                "error": (
+                    f"Không thể lưu: tên Việt '{name_vi}' với tên Hán '{name_zh}' "
+                    f"đã gán cho người khác ({conflict_id}, đồng âm Hán). Cần xử lý "
+                    "trùng qua Name-VI Map (namevimap.html) trước khi lưu."
+                ),
+            }), 409
+
+        try:
+            sim = _t_person_approve_simulate_impact(conn, person_id, candidate_zh, _do_write)
+        except (sqlite3.IntegrityError, NameViConflict):
+            # simulate_write_lock_impact đã tự ROLLBACK TO/RELEASE savepoint
+            # trong finally trước khi exception nổi lên tới đây — DB chưa
+            # đổi gì (chưa commit gì). Vẫn rollback connection cho chắc.
+            conn.rollback()
+            return _name_vi_conflict_response()
 
         if sim['blocked']:
             # Mô phỏng đã tự ROLLBACK savepoint — connection ở trạng thái y hệt
@@ -25140,8 +25176,15 @@ def api_admin_save_person_name_vi(person_id):
 
         # Không chặn -> ghi THẬT (gọi lại đúng logic ghi, ngoài savepoint throwaway
         # ở trên) rồi commit.
-        write_result = _do_write(conn)
-        conn.commit()
+        try:
+            write_result = _do_write(conn)
+            conn.commit()
+        except (sqlite3.IntegrityError, NameViConflict):
+            # Lần ghi thật (ngoài savepoint mô phỏng) vẫn có thể đụng UNIQUE
+            # nếu có ghi khác chen giữa 2 lần gọi _do_write — cùng guard như
+            # nhánh mô phỏng ở trên, không để exception rơi tự do thành 500.
+            conn.rollback()
+            return _name_vi_conflict_response()
 
         locked = write_result['locked']
         lock_warning = write_result['lock_warning']
