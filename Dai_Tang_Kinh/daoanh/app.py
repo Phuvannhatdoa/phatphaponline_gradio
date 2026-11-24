@@ -24051,9 +24051,10 @@ def _t50_auto_translate_dila_card(conn, person_id):
     """Dịch 1 Person qua ĐÚNG cổng/luồng của api_person_dila_translate (xem comment khối
     T-AUTO ở trên). KHÔNG dùng _t165_lookup_cache — _t50_auto_pick_next_id() đã bảo đảm
     person_id này chưa có row translation_cache(dila_card) nào. Trả dict:
-      {status: 'pass'|'fail'|'quota'|'no_source', reason, detail, missing_fields,
-       translation_id (chỉ khi pass)}
-    status != 'pass' ⇒ KHÔNG ghi DB (phương án b, Admin chốt)."""
+      {status: 'pass'|'draft'|'fail'|'quota'|'no_source', reason, detail, missing_fields,
+       translation_id (khi pass/draft)}
+    'draft' = còn tên riêng chưa xác nhận: ĐÃ lưu nháp review_required + slot (như endpoint).
+    'fail' ⇒ KHÔNG ghi DB (phương án b, Admin chốt)."""
     import json as _j
     extra = _t148_get_extra(person_id) or {}
     p = conn.execute("SELECT id, name_zh, bio FROM people WHERE id = ?", (person_id,)).fetchone()
@@ -24105,12 +24106,9 @@ def _t50_auto_translate_dila_card(conn, person_id):
         return {'status': 'fail', 'reason': 'missing_fields',
                 'detail': 'Thiếu trường: ' + ', '.join(missing), 'missing_fields': missing}
     suggested_raw = _pp['suggested_raw']
-    if _pp['placeholder_errors'] or _pp['placeholders']:
-        _ph_bad = bool(_pp['placeholder_errors'])
-        return {'status': 'fail',
-                'reason': 'placeholder_invalid' if _ph_bad else 'pending_name_deferred',
-                'detail': ('Placeholder sai cú pháp' if _ph_bad else
-                           'Có tên riêng chưa xác nhận: ' + ', '.join(_pp['placeholders'])),
+    if _pp['placeholder_errors']:
+        return {'status': 'fail', 'reason': 'placeholder_invalid',
+                'detail': 'Placeholder sai cú pháp: ' + '; '.join(_pp['placeholder_errors']),
                 'missing_fields': []}
 
     t166 = _t166_post_check_translation(conn, _res_src, vi_json,
@@ -24124,14 +24122,25 @@ def _t50_auto_translate_dila_card(conn, person_id):
                 'detail': 'Định danh không đạt, chưa lưu: ' + (codes or 'không rõ'),
                 'missing_fields': []}
 
+    # Còn tên riêng chưa xác nhận → lưu NHÁP review_required + PENDING_NAME + mở slot
+    # (cùng quy tắc với endpoint api_person_dila_translate, P3). Không coi là fail.
+    _, t166 = _pn_gate(t166, _pp['placeholders'])
     tid = _dila_person_store(conn, src_hash, person_id, source_data, lock,
                              model_id, t166, vi_json)
+    if _pp['placeholders']:
+        _pn_open_slots(conn, person_id, _pp['placeholders'])
+        conn.commit()
 
     try:
         _save_suggested_rules(conn, suggested_raw, person_id, model_id, resolver=lock.get('resolver'))
     except Exception:
         pass
 
+    if _pp['placeholders']:
+        return {'status': 'draft', 'reason': 'pending_name',
+                'detail': 'Nháp chờ tên riêng: ' + ', '.join(_pp['placeholders']),
+                'missing_fields': [], 'translation_id': tid,
+                'pending_names': _pp['placeholders']}
     return {'status': 'pass', 'reason': None, 'detail': None,
             'missing_fields': [], 'translation_id': tid}
 
@@ -24285,11 +24294,16 @@ def _t50_auto_worker_loop(stop_event):
                 cursor = pid
                 _t50_auto_set_state(cursor_id=cursor)
 
-            if status == 'pass':
+            if status in ('pass', 'draft'):
+                # DRAFT (nháp chờ tên riêng) cũng là ID đã có bản dịch lưu → không phải lỗi.
                 _t50_auto_resolve_waitlist(conn, pid)
-                _t50_auto_increment(pass_count=1)
-                # PASS -> reset bộ đếm lỗi liên tiếp (Admin chốt 2026-11-14).
-                _t50_auto_set_state(consecutive_fail_count=0, log='PASS ' + pid)
+                if status == 'draft':
+                    _t50_auto_increment(draft_count=1)
+                else:
+                    _t50_auto_increment(pass_count=1)
+                # PASS/DRAFT -> reset bộ đếm lỗi liên tiếp (Admin chốt 2026-11-14).
+                _t50_auto_set_state(consecutive_fail_count=0,
+                                    log=status.upper() + ' ' + pid)
             else:
                 _t50_auto_upsert_waitlist(conn, pid, result.get('reason'), result.get('detail'))
                 _t50_auto_increment(fail_count=1)
