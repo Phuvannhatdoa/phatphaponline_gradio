@@ -6657,6 +6657,20 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
         // bỏ qua kết quả về chậm/cũ khi render khác đã chạy sau (tránh gắn nhầm "Đời thứ N"
         // của tâm trước vào chuỗi tên của tâm vừa đổi).
         let _qlGenSerial = 0;
+        // Bug verify A000490 (2026-11-25): BUG-060 (2026-11-21) thêm khối fetch icon Khai Tổ
+        // ngay sau khối số đời ở trên và TÁI DÙNG chung biến _qlGenSerial để tự chống stale
+        // cho chính nó (++_qlGenSerial lần 2). Vì 2 lần ++ chạy ĐỒNG BỘ trong cùng 1 lần gọi
+        // _renderLineageAncestorChain() (không có await nào giữa 2 khối), token `_token` mà
+        // khối số đời vừa chụp ở dòng dưới LUÔN bị lệch 1 so với _qlGenSerial ngay khi khối
+        // Khai Tổ chạy xong — dẫn đến `if (_token !== _qlGenSerial ...) return;` ở callback
+        // của _ptdaGetGenerationNumbers() LUÔN đúng (early return) dù render chưa hề bị thay
+        // bởi lần gọi mới nào khác. Hậu quả: toàn bộ "Đời thứ N - " không bao giờ được gắn vào
+        // quicklist nữa — dù backend/generation_engine_v2 và window._ptdaGetGenerationNumbers()
+        // tính đúng (đã xác minh trực tiếp qua console: A000490 → {A001719:33,...,A000490:37},
+        // khớp đúng kỳ vọng Admin "Huệ Năng = Đời thứ 33"). Thêm bộ đếm RIÊNG cho khối icon
+        // Khai Tổ để 2 cơ chế chống-stale độc lập không còn giẫm lên nhau; không đổi hành vi
+        // chống-stale thật (mỗi khối vẫn tự phát hiện đúng lần gọi của chính nó).
+        let _qlFounderSerial = 0;
 
         function _renderLineageAncestorChain(ql, path, centerId, found) {
             // path = [root, ..., center] — hiển thị dọc, mỗi đời một dòng, mũi tên giữa.
@@ -6745,9 +6759,12 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             // không suy đoán. Xem _ptdaGetFounderIdSet() phía trên để biết lý do chỉ nhận
             // khai_to_id dạng canonical ID — KHÔNG đoán node theo tên khi khai_to_id là slug.
             (function () {
-                var _tokenFounder = ++_qlGenSerial;
+                // Bug verify A000490 (2026-11-25): dùng _qlFounderSerial RIÊNG (không
+                // phải _qlGenSerial) — xem comment khai báo _qlFounderSerial phía trên vì
+                // sao dùng chung từng gây mất "Đời thứ N - " trong quicklist.
+                var _tokenFounder = ++_qlFounderSerial;
                 _ptdaGetFounderIdSet().then(function (founderIds) {
-                    if (_tokenFounder !== _qlGenSerial || !founderIds || !founderIds.size) return;
+                    if (_tokenFounder !== _qlFounderSerial || !founderIds || !founderIds.size) return;
                     Object.keys(buttonsByPid).forEach(function (pid) {
                         var entry = buttonsByPid[pid];
                         if (entry.isRoot) return; // root đã gắn 🔱 sẵn phía trên, không đổi
