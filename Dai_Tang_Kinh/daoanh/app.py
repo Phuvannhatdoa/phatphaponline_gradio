@@ -23383,6 +23383,12 @@ def api_person_dila_translate(person_id):
         existing = _t165_lookup_cache(conn, src_hash, lock.get('constitution_hash'),
                                       lock['rules_version'], 'dila_card')
 
+        # Hiển thị (GET, 2026-11-25): bản đã thất bại định danh KHÔNG được coi là bản dịch.
+        if request.method == 'GET' and existing and _dict_or(existing, 'identity_status') == 'failed':
+            return jsonify({"ok": True, "from_cache": False, "vi": None,
+                            "missing_fields": _t148_dila_missing_fields(source_data, {}),
+                            "done": False, "hidden_reason": "identity_failed"})
+
         if existing and not force_retranslate:
             try:
                 vi = _j.loads(existing['translated_text'])
@@ -23428,6 +23434,7 @@ def api_person_dila_translate(person_id):
             fallback = conn.execute(
                 "SELECT id, translated_text FROM translation_cache "
                 "WHERE entity_id=? AND source_type='dila_card' AND status NOT IN ('invalidated') "
+                "AND (identity_status IS NULL OR identity_status != 'failed') "
                 "ORDER BY id DESC LIMIT 1",
                 (person_id,)
             ).fetchone()
@@ -23449,26 +23456,9 @@ def api_person_dila_translate(person_id):
                                 "vi": vi_fb,
                                 "missing_fields": _missing_fb, "done": len(_missing_fb) == 0 and not _pn_collect(vi_fb),
                                 "pending_names": _pn_collect(vi_fb)})
-            # Last resort: dùng bản invalidated nếu không có bản nào khác
-            stale = conn.execute(
-                "SELECT id, translated_text FROM translation_cache "
-                "WHERE entity_id=? AND source_type='dila_card' AND status='invalidated' "
-                "ORDER BY id DESC LIMIT 1",
-                (person_id,)
-            ).fetchone()
-            if stale:
-                try:
-                    vi_st = _j.loads(stale['translated_text'])
-                except Exception:
-                    vi_st = {}
-                _missing_st = _t148_dila_missing_fields(source_data, vi_st)
-                # BUG-person-dila-vi-save (2026-11-20): cùng lý do với nhánh fallback
-                # ở trên — thiếu translation_id khiến Lưu tất cả trên person.html
-                # không ghi được DB dù trả ok:true. stale['id'] đã có sẵn.
-                return jsonify({"ok": True, "from_cache": True, "stale": True,
-                                "translation_id": stale['id'], "vi": vi_st,
-                                "missing_fields": _missing_st, "done": len(_missing_st) == 0 and not _pn_collect(vi_st),
-                                "pending_names": _pn_collect(vi_st)})
+            # 2026-11-25: KHÔNG còn dùng bản 'invalidated' làm bản dịch hiển thị (trước đây là
+            # nhánh "last resort" stale). Bản invalidated có thể đã thất bại định danh hoặc đã bị
+            # thay thế, nên trang người sẽ hiện "chưa dịch" để khớp với danh sách Dịch ID Person.
             # BUG-052: chưa dịch gì cả — missing_fields = TẤT CẢ trường có Hán văn
             # (không phải []; [] từng bị UI hiểu lầm là "đã đủ, không thiếu gì").
             _missing_none = _t148_dila_missing_fields(source_data, {})
