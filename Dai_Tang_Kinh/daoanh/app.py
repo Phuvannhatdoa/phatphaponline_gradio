@@ -93,6 +93,8 @@ from style_constitution import (  # noqa: E402
 from pending_name_placeholder import collect_placeholders as _pn_collect, pending_gate as _pn_gate  # noqa: E402
 from pending_name_resolver import open_slots as _pn_open_slots, resolve_pending_names as _pn_resolve, list_pending_groups as _pn_list_groups  # noqa: E402
 from dila_quality_checks import check_output as _dila_qc, source_gaiji as _dila_qc_gaiji  # noqa: E402
+from dila_name_prompt import candidate_hanzi as _dila_cand_hanzi, render_approved_block as _dila_approved_block  # noqa: E402
+from pending_name_resolver import approved_names as _pn_approved_names  # noqa: E402
 from canonical_lock import (  # noqa: E402
     post_check_translation as _t166_post_check_translation,
     # T165-P8.3: entity alignment pilot gate — reuse P8.1 contract
@@ -22469,10 +22471,27 @@ def _ok_hanviet_name(name_vi):
     return not words.intersection(_NON_HANVIET_NAME_WORDS)
 
 
-def _build_dila_card_prompt(data, lock=None, person_name_lock=None, place_lock=None):
+def _dila_approved_in_source(conn, source_text, exclude_zh=None):
+    """P-A1: tên ĐÃ DUYỆT (people.name_vi / namevi_map_places reviewed, một nghĩa duy nhất)
+    xuất hiện trong nguồn, bỏ các cụm đã có ở khối khác (exclude_zh). Trả {hán: tên_việt}."""
+    known = [r[0] for r in conn.execute(
+        "SELECT DISTINCT name_zh FROM people WHERE name_zh IS NOT NULL AND name_vi IS NOT NULL "
+        "AND name_vi != '' UNION SELECT DISTINCT name_zh FROM namevi_map_places "
+        "WHERE vn_name_status='reviewed' AND name_zh IS NOT NULL AND name_vi IS NOT NULL "
+        "AND name_vi != ''").fetchall()]
+    cands = _dila_cand_hanzi(source_text, known)
+    if not cands:
+        return {}
+    approved, _refs = _pn_approved_names(conn, cands)
+    return {h: v for h, v in approved.items() if h not in set(exclude_zh or ())}
+
+
+def _build_dila_card_prompt(data, lock=None, person_name_lock=None, place_lock=None,
+                            approved_names_map=None):
     """Prompt dịch toàn bộ DILA card sang tiếng Việt Phật học hàn lâm.
     lock: dict từ _t73_style_lock(conn) — inject Glossary Lock + active DB rules vào prompt.
-    person_name_lock: {zh_name: {name_vi, person_id}} — tên nhân vật đã xác nhận trong DB."""
+    person_name_lock: {zh_name: {name_vi, person_id}} — tên nhân vật đã xác nhận trong DB.
+    approved_names_map: {hán: tên_việt} — tên đã duyệt xuất hiện trong nội dung bio (P-A1)."""
     import json as _j
     truncated = dict(data)
     truncated['bio_concise'] = (data.get('bio_concise') or '')[:2000]
@@ -22501,6 +22520,10 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None, place_lock=N
             "PHẢI dùng ĐÚNG tên tiếng Việt đã xác nhận, KHÔNG tự phiên âm lại:\n"
             + lines + "\n\n"
         )
+
+    # P-A1/P-A2: tên đã duyệt trong nội dung bio (không chỉ relations) + quy tắc đầy đủ
+    _excl_zh = set(person_name_lock or {}) | set(place_lock or {})
+    approved_block = _dila_approved_block(approved_names_map or {}, exclude=_excl_zh)
 
     # Tên Hán của relations CHƯA có tên Việt xác nhận → liệt kê tường minh để LLM dùng placeholder
     pending_block = ""
@@ -22540,6 +22563,7 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None, place_lock=N
         "Nhiệm vụ: dịch các trường thông tin nhân vật Phật giáo sau sang tiếng Việt.\n\n"
         + glossary_block
         + name_lock_block
+        + approved_block
         + pending_block
         + place_lock_block
         + db_rules_block
@@ -23191,7 +23215,10 @@ def _dila_generate_core(conn, person_id, source_data, res_src, src_hash,
                       error=', '.join(_gj))
         conn.commit()
         return {'kind': 'gaiji_source', 'gaiji': _gj}
-    prompt = _build_dila_card_prompt(source_data, lock, person_name_lock, place_lock)
+    _appr = _dila_approved_in_source(conn, res_src,
+                                     exclude_zh=set(person_name_lock or {}) | set(place_lock or {}))
+    prompt = _build_dila_card_prompt(source_data, lock, person_name_lock, place_lock,
+                                     approved_names_map=_appr)
     try:
         res = _t167.translate_prompt('person', prompt, f'dila:{person_id}', 'codex', timeout=300)
     finally:
