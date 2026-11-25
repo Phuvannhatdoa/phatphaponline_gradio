@@ -21,6 +21,7 @@ _PLACEHOLDER = re.compile(r'\[\[N:[^\]]*\]\]')
 _GAIJI = re.compile(r'\[[^\[\]]{1,12}/[^\[\]]{1,12}\]')
 _PAREN = re.compile(r'[(（]([^()（）]*)[)）]')
 _PAREN_INNER = re.compile(r'[(（][^()（）]*[)）]')  # cặp ngoặc trong cùng (để bóc lồng nhau)
+_NUMERALS = set('一二三四五六七八九十')
 
 
 def _issue(code, detected, message):
@@ -52,7 +53,8 @@ def check_output(vi_text, source_text, glossary=None, place_lock=None, person_na
     # 1b) Hán 1 ký tự trong ngoặc (vd "(是)") — tên sách/niên hiệu luôn >= 2 ký tự
     for m in _PAREN.finditer(body):
         inner = m.group(1).strip()
-        if len(inner) == 1 and _CJK.fullmatch(inner):
+        # Số thứ tự đề mục trong nguồn (（一）, （二）…) là hợp lệ, không phải Hán sót.
+        if len(inner) == 1 and _CJK.fullmatch(inner) and inner not in _NUMERALS:
             issues.append(_issue('HAN_LEAK', m.group(0), f'Hán 1 ký tự trong ngoặc: {m.group(0)}'))
 
     # 2) Gaiji còn nguyên dạng
