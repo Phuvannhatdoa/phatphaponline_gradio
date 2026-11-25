@@ -92,7 +92,7 @@ from style_constitution import (  # noqa: E402
 )
 from pending_name_placeholder import collect_placeholders as _pn_collect, pending_gate as _pn_gate  # noqa: E402
 from pending_name_resolver import open_slots as _pn_open_slots, resolve_pending_names as _pn_resolve, list_pending_groups as _pn_list_groups  # noqa: E402
-from dila_quality_checks import check_output as _dila_qc  # noqa: E402
+from dila_quality_checks import check_output as _dila_qc, source_gaiji as _dila_qc_gaiji  # noqa: E402
 from canonical_lock import (  # noqa: E402
     post_check_translation as _t166_post_check_translation,
     # T165-P8.3: entity alignment pilot gate — reuse P8.1 contract
@@ -23184,6 +23184,13 @@ def _dila_generate_core(conn, person_id, source_data, res_src, src_hash,
     store_missing=False (worker): thiếu trường -> KHÔNG lưu, trả kind='missing_fields'.
     Trả dict có 'kind': ok | quota | api_error | invalid_output | invalid_json |
     placeholder_invalid | identity_failed | missing_fields. Caller tự map ra response/status."""
+    # 2026-11-25 (cách b): nguồn có gaiji [X/Y] → KHÔNG gửi LLM, chờ Admin duyệt.
+    _gj = _dila_qc_gaiji(res_src)
+    if _gj:
+        _dila_run_log(conn, person_id, 'n/a', 'skip', error_type='gaiji_source',
+                      error=', '.join(_gj))
+        conn.commit()
+        return {'kind': 'gaiji_source', 'gaiji': _gj}
     prompt = _build_dila_card_prompt(source_data, lock, person_name_lock, place_lock)
     try:
         res = _t167.translate_prompt('person', prompt, f'dila:{person_id}', 'codex', timeout=300)
@@ -23489,6 +23496,10 @@ def api_person_dila_translate(person_id):
         finally:
             _t50_manual_end()
         k = out['kind']
+        if k == 'gaiji_source':
+            return jsonify({"ok": False, "error_type": 'gaiji_source',
+                            "error": "Nguồn có gaiji — cần Admin duyệt, chưa gửi AI",
+                            "gaiji": out['gaiji']}), 422
         if k == 'quota':
             return jsonify({"ok": False, "error_type": 'quota_exceeded',
                             "error": "Hết quota Codex — dừng tốp 20, thử lại sau khi reset",
@@ -23751,6 +23762,10 @@ def _t50_auto_translate_dila_card(conn, person_id):
                     'pending_names': out['placeholders']}
         return {'status': 'pass', 'reason': None, 'detail': None,
                 'missing_fields': [], 'translation_id': out['translation_id']}
+    if k == 'gaiji_source':
+        return {'status': 'skip', 'reason': 'gaiji_source',
+                'detail': 'Nguồn có gaiji, chờ Admin duyệt: ' + ', '.join(out['gaiji']),
+                'missing_fields': []}
     if k == 'quota':
         return {'status': 'quota', 'reason': 'quota', 'detail': out['error'], 'missing_fields': []}
     if k == 'api_error':
@@ -23935,6 +23950,13 @@ def _t50_auto_worker_loop(stop_event):
                 # PASS/DRAFT -> reset bộ đếm lỗi liên tiếp (Admin chốt 2026-11-14).
                 _t50_auto_set_state(consecutive_fail_count=0,
                                     log=status.upper() + ' ' + pid)
+            elif status == 'skip':
+                # Bỏ qua có chủ đích (nguồn có gaiji, chờ Admin duyệt): vào hàng chờ, KHÔNG tính
+                # là lỗi liên tiếp nên không làm worker dừng.
+                _t50_auto_upsert_waitlist(conn, pid, result.get('reason'), result.get('detail'))
+                _t50_auto_increment(skip_count=1)
+                _t50_auto_set_state(consecutive_fail_count=0,
+                                    log='SKIP ' + pid + ' (' + str(result.get('reason')) + ')')
             else:
                 _t50_auto_upsert_waitlist(conn, pid, result.get('reason'), result.get('detail'))
                 _t50_auto_increment(fail_count=1)
