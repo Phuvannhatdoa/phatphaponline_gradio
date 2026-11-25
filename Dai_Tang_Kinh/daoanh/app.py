@@ -92,6 +92,7 @@ from style_constitution import (  # noqa: E402
 )
 from pending_name_placeholder import collect_placeholders as _pn_collect, pending_gate as _pn_gate  # noqa: E402
 from pending_name_resolver import open_slots as _pn_open_slots, resolve_pending_names as _pn_resolve, list_pending_groups as _pn_list_groups  # noqa: E402
+from dila_quality_checks import check_output as _dila_qc  # noqa: E402
 from canonical_lock import (  # noqa: E402
     post_check_translation as _t166_post_check_translation,
     # T165-P8.3: entity alignment pilot gate — reuse P8.1 contract
@@ -23669,6 +23670,15 @@ def _dila_generate_core(conn, person_id, source_data, res_src, src_hash,
     # T166 §6.3 — post_check trên CẢ card (sau override relations bằng DB truth).
     t166 = _t166_post_check_translation(conn, res_src, _pp['vi_json'],
                                         policy=_t166_identity_lock_policy(conn))
+    # 2026-11-25: kiểm tra CHẤT LƯỢNG xác định (Hán sót, gaiji, glossary, địa danh/tên đã duyệt).
+    # Vi phạm → coi như thất bại (không lưu, không hiện), dùng chung đường identity_failed.
+    _qc = _dila_qc(json.dumps(_pp['vi_dict'], ensure_ascii=False), res_src,
+                   glossary=lock.get('glossary'), place_lock=place_lock,
+                   person_name_lock=person_name_lock)
+    if _qc:
+        t166 = dict(t166)
+        t166['identity_status'] = 'failed'
+        t166['identity_issues'] = list(t166.get('identity_issues') or []) + _qc
     if t166['identity_status'] == 'failed':
         codes = sorted({str(i.get('code')) for i in (t166['identity_issues'] or [])})
         _dila_run_log(conn, person_id, model_id, 'identity_failed', error_type='identity_failed',
