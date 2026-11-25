@@ -43,14 +43,20 @@ def validate_placeholders(text, source_text):
 
     open_count = text.count('[[')
     if open_count != len(placeholders):
-        errors.append(f'{open_count - len(placeholders)} placeholder sai cú pháp')
+        # 2026-11-25: ghi ĐOẠN VĂN BẢN sai vào lỗi (chẩn đoán), không chỉ đếm.
+        frags = [text[m.start():m.start() + 40].replace('\n', ' ')
+                 for m in re.finditer(r'\[\[', text)
+                 if not PLACEHOLDER_RE.match(text, m.start())]
+        errors.append(f'{open_count - len(placeholders)} placeholder sai cú pháp: '
+                      + ' | '.join(frags[:3]))
 
     # Chỉ kiểm dạng hỏng trên phần KHÔNG phải placeholder hợp lệ, để "[[N:今辨]]" không bị
     # khớp nhầm bởi mẫu "[N:…]" ở giữa.
     remainder = PLACEHOLDER_RE.sub('\x00', text)
     for pat, label in _BROKEN_PATTERNS:
-        if pat.search(remainder):
-            errors.append(label)
+        m = pat.search(remainder)
+        if m:
+            errors.append(f'{label}: {m.group(0)[:40]}')
 
     for han in placeholders:
         if han not in source_text:
