@@ -25,6 +25,10 @@ class HanLeak(unittest.TestCase):
     def test_multi_char_han_in_parentheses_is_allowed(self):
         self.assertEqual(check_output('Năm Vĩnh Lạc (永樂) thứ 5', '永樂'), [])
 
+    def test_nested_title_in_parentheses_is_allowed(self):
+        # đúng dạng bản cũ: "(tháp minh) (吳都法乘（塔銘）)"
+        self.assertEqual(check_output('Pháp thừa đất Ngô (tháp minh) (吳都法乘（塔銘）)', ''), [])
+
     def test_han_inside_placeholder_is_allowed(self):
         self.assertEqual(check_output('Tự [[N:慶忠]] truyền pháp', '慶忠'), [])
 

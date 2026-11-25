@@ -20,6 +20,7 @@ _CJK = re.compile(
 _PLACEHOLDER = re.compile(r'\[\[N:[^\]]*\]\]')
 _GAIJI = re.compile(r'\[[^\[\]]{1,12}/[^\[\]]{1,12}\]')
 _PAREN = re.compile(r'[(（]([^()（）]*)[)）]')
+_PAREN_INNER = re.compile(r'[(（][^()（）]*[)）]')  # cặp ngoặc trong cùng (để bóc lồng nhau)
 
 
 def _issue(code, detected, message):
@@ -33,8 +34,13 @@ def check_output(vi_text, source_text, glossary=None, place_lock=None, person_na
     text = vi_text or ''
     body = _PLACEHOLDER.sub('\x00', text)  # placeholder được phép chứa Hán
 
-    # 1) Hán ngoài ngoặc (gaiji [X/Y] được tính riêng ở bước 2, không tính là Hán lọt)
-    outside = _PAREN.sub(' ', _GAIJI.sub(' ', body))
+    # 1) Hán ngoài ngoặc (gaiji [X/Y] được tính riêng ở bước 2, không tính là Hán lọt).
+    # Bóc ngoặc LỒNG từ trong ra ngoài: "(吳都法乘（塔銘）)" là 1 khối trong ngoặc.
+    outside = _GAIJI.sub(' ', body)
+    _prev = None
+    while _prev != outside:
+        _prev = outside
+        outside = _PAREN_INNER.sub(' ', outside)
     for run in sorted(set(m.group(0) for m in re.finditer(
             '[㐀-䶿一-鿿豈-﫿\U00020000-\U0002a6df]+', outside))):
         issues.append(_issue('HAN_LEAK', run, f'Hán còn sót ngoài ngoặc: {run}'))
