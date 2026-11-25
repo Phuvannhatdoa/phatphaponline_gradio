@@ -5,7 +5,15 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from dila_quality_checks import check_output  # noqa: E402
+from dila_quality_checks import check_output, source_gaiji  # noqa: E402
+
+
+class SourceGaiji(unittest.TestCase):
+    def test_gaiji_in_source_detected(self):
+        self.assertEqual(source_gaiji('投[髟/未]嗣貴落鬀'), ['[髟/未]'])
+
+    def test_clean_source_has_no_gaiji(self):
+        self.assertEqual(source_gaiji('投嗣貴落鬀為僧（X75）'), [])
 
 
 def codes(issues):

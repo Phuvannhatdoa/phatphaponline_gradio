@@ -27,6 +27,11 @@ def _issue(code, detected, message):
     return {'code': code, 'detected': detected, 'message': message, 'severity': 'HARD'}
 
 
+def source_gaiji(source_text):
+    """Gaiji [X/Y] có trong NGUỒN Hán. Có thì KHÔNG gửi LLM (cách b: chờ Admin duyệt)."""
+    return sorted(set(_GAIJI.findall(source_text or '')))
+
+
 def check_output(vi_text, source_text, glossary=None, place_lock=None, person_name_lock=None):
     """Trả list issue (rỗng = đạt). vi_text: chuỗi đầu ra (đã flatten); source_text: Hán nguồn."""
     issues = []
