@@ -395,29 +395,29 @@ def glossary_resolver(conn, source_text, max_ngrams=400):
           ngrams, 'canonical_decision', 'db_verified')
     _bulk("SELECT name_zh, name_vi_final FROM name_vi_map "
           "WHERE name_zh IN (%s) AND name_vi_final IS NOT NULL AND name_vi_final!=''" % ph,
-          ngrams, 'name_vi_map', 'db_verified')
+          ngrams, 'name_vi_map', 'db_ambiguous')
     _bulk("SELECT name_zh, proposed_vi FROM person_name_correction "
           "WHERE name_zh IN (%s) AND status='approved' AND proposed_vi IS NOT NULL AND proposed_vi!=''" % ph,
           ngrams, 'person_name_correction', 'db_verified')
     _bulk("SELECT term_zh, term_vi FROM term_glossaries "
           "WHERE term_zh IN (%s) AND term_vi IS NOT NULL AND term_vi!='' AND term_vi!=term_zh" % ph,
-          ngrams, 'term_glossaries', 'db_verified')
+          ngrams, 'term_glossaries', 'db_ambiguous')
     _bulk("SELECT label, label_vi FROM marcus_reference "
           "WHERE label IN (%s) AND label_vi IS NOT NULL AND label_vi!='' AND label_vi!=label" % ph,
-          ngrams, 'marcus_reference', 'db_verified')
+          ngrams, 'marcus_reference', 'db_ambiguous')
     _bulk("SELECT name_zh, name_vi FROM namevi_map_places "
           "WHERE name_zh IN (%s) AND (vn_name_status='reviewed' OR confidence>=0.8) "
           "AND name_vi IS NOT NULL AND name_vi!=''" % ph,
-          ngrams, 'namevi_map_places_hq', 'db_verified')
+          ngrams, 'namevi_map_places_hq', 'db_ambiguous')
     _bulk("SELECT title_zh, title_vi FROM cbeta_catalog_vn "
           "WHERE title_zh IN (%s) AND title_vi IS NOT NULL AND title_vi!=''" % ph,
-          ngrams, 'cbeta_catalog_vn', 'db_verified')
+          ngrams, 'cbeta_catalog_vn', 'db_ambiguous')
     _bulk("SELECT name_zh, name_vi FROM doctrine_concept "
           "WHERE name_zh IN (%s) AND name_vi IS NOT NULL AND name_vi!=''" % ph,
-          ngrams, 'doctrine_concept', 'db_verified')
+          ngrams, 'doctrine_concept', 'db_ambiguous')
     _bulk("SELECT han_name, vn_name FROM monk_dict "
           "WHERE han_name IN (%s) AND vn_name IS NOT NULL AND vn_name!=''" % ph,
-          ngrams, 'monk_dict', 'db_verified')
+          ngrams, 'monk_dict', 'db_ambiguous')
     # Priority 13: translation_rules active → "Vi (漢字) là..."
     try:
         tr_rows = conn.execute(
@@ -433,6 +433,9 @@ def glossary_resolver(conn, source_text, max_ngrams=400):
                                          'status': 'db_verified'}
     except Exception:
         pass
+    # 2026-11-25 (duyệt đề xuất): chỉ 4 bảng có người duyệt + translation_rules active được
+    # 'db_verified' (ÉP trong Glossary Lock). Các bảng tự động chỉ 'db_ambiguous' (gợi ý).
+    # Lý do: cổng GLOSSARY_MISMATCH và prompt đã ép cả mục sai (vd 天台→Thuỷ Phong, 語錄→"Quyển I có:").
     # Priority 14: namevi_map_places (all — ambiguous)
     _bulk("SELECT name_zh, name_vi FROM namevi_map_places "
           "WHERE name_zh IN (%s) AND name_vi IS NOT NULL AND name_vi!=''" % ph,
