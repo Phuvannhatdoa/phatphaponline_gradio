@@ -259,9 +259,11 @@ async function loadRules() {
         <td>
           <div style="font-size:12px;color:#92400e;margin-bottom:2px">${esc(rule.description || '')}</div>
           <div style="font-size:13px;line-height:1.5;color:#d4a017">${esc(rule.rule_text)}</div>
+          <div id="chk-${rule.id}" style="margin-top:6px"></div>
         </td>
         <td style="font-size:11px;color:#78350f">${esc(src)}</td>
         <td>
+          <button class="btn" style="padding:4px 10px;font-size:12px;margin-right:4px;background:#065f46;color:#ecfdf5" onclick="checkRule(${rule.id})">🔎 Check Hán Văn</button>
           <button class="btn btn-primary" style="padding:4px 10px;font-size:12px;margin-right:4px" onclick="approveRule(${rule.id})">✅ Phê chuẩn</button>
           <button class="btn btn-danger" style="padding:4px 10px;font-size:12px;margin-top:0" onclick="dismissRule(${rule.id})">✕ Từ chối</button>
         </td>
@@ -389,6 +391,33 @@ async function invalidateAll() {
   el.style.color = d.ok ? '#4ade80' : '#f87171';
   el.textContent = d.ok ? `Đã invalidate ${d.invalidated_count} bản dịch.` : ('Lỗi: ' + d.error);
   if (d.ok) { window.scrollTo({top: 0, behavior: 'smooth'}); }
+}
+
+// Kiểm tra Hán Văn (chỉ đọc). Kết quả hiển thị ngay dưới rule; nút Phê chuẩn vẫn do server chặn lại.
+const CHK_LABEL = {
+  PASS: ['✅ Đạt', '#86efac'],
+  BAD_FORMAT: ['⛔ Sai mẫu "Việt (漢字) là ..." — không được duyệt', '#fca5a5'],
+  CONFLICT_ACTIVE: ['⛔ Xung đột với rule active — không được duyệt', '#fca5a5'],
+  CONFLICT_HUMAN: ['⛔ Xung đột với nguồn human — không được duyệt', '#fca5a5'],
+  NO_HUMAN_EVIDENCE: ['⚠️ Chưa có nguồn human — Admin quyết định', '#fde68a'],
+};
+
+async function checkRule(id) {
+  const token = localStorage.getItem('admin_session') || '';
+  const box = document.getElementById('chk-' + id);
+  if (box) box.textContent = 'Đang kiểm tra…';
+  const r = await fetch(`/daoanh/api/admin/translation-rules/${id}/check`, {
+    headers: {'X-Session-Token': token}
+  });
+  if (r.status === 403) { showMsg('Phiên admin hết hạn hoặc chưa đăng nhập. Hãy đăng nhập lại.', 'err'); return; }
+  let d;
+  try { d = await r.json(); } catch (e) { if (box) box.textContent = 'Lỗi: phản hồi không hợp lệ'; return; }
+  if (!d.ok) { if (box) box.textContent = 'Lỗi: ' + (d.error || 'unknown'); return; }
+  const [label, color] = CHK_LABEL[d.status] || [d.status, '#e5e7eb'];
+  const cands = (d.candidates || []).map(c =>
+    `<div style="font-size:11px;color:#a8a29e">• [${esc(c.tier)}] ${esc(c.source)} → ${esc(c.vi)}</div>`).join('');
+  const reasons = (d.reasons || []).map(x => `<div style="font-size:12px">${esc(x)}</div>`).join('');
+  if (box) box.innerHTML = `<div style="font-size:12px;font-weight:600;color:${color}">${label}</div>${reasons}${cands}`;
 }
 
 async function approveRule(id) {

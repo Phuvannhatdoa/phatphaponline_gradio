@@ -25247,15 +25247,44 @@ def api_admin_translation_constitution():
         conn.close()
 
 
+@app.route('/daoanh/api/admin/translation-rules/<int:rule_id>/check', methods=['GET', 'POST'])
+def api_admin_translation_rule_check(rule_id):
+    """GET/POST — Kiểm tra Hán Văn một rule đề xuất (CHỈ ĐỌC, không ghi DB)."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT id, rule_text FROM translation_rules WHERE id=?",
+                           (rule_id,)).fetchone()
+        if not row:
+            return jsonify({"ok": False, "error": "Không tìm thấy rule"}), 404
+        import rule_check as _rule_check
+        res = _rule_check.check_rule(conn, row['rule_text'], rule_id=rule_id)
+        return jsonify({"ok": True, "rule_id": rule_id, **res})
+    finally:
+        conn.close()
+
+
 @app.route('/daoanh/api/admin/translation-rules/<int:rule_id>/approve', methods=['POST'])
 def api_admin_translation_rule_approve(rule_id):
-    """POST — Admin phê chuẩn rule đề xuất (pending→active)."""
+    """POST — Admin phê chuẩn rule đề xuất (pending→active).
+    Chạy lại kiểm tra Hán Văn phía server; nếu có lỗi CHẶN thì từ chối, không phụ thuộc nút trên trang."""
     # T269 B1: bắt buộc admin session trước khi đổi status rule.
     token = request.headers.get('X-Session-Token', '')
     if not verify_session(token):
         return jsonify({"ok": False, "error": "Unauthorized"}), 403
     conn = get_db_connection()
     try:
+        row = conn.execute("SELECT rule_text FROM translation_rules WHERE id=? AND status='pending'",
+                           (rule_id,)).fetchone()
+        if not row:
+            return jsonify({"ok": False, "error": "Không tìm thấy rule pending"}), 404
+        import rule_check as _rule_check
+        chk = _rule_check.check_rule(conn, row['rule_text'], rule_id=rule_id)
+        if chk['blocking']:
+            return jsonify({"ok": False, "error": "Kiểm tra Hán Văn chặn duyệt: " + chk['status'],
+                            "check": chk}), 422
         now = datetime.now().isoformat()
         n = conn.execute(
             "UPDATE translation_rules SET status='active', is_active=1, updated_at=? "
