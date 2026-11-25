@@ -44,12 +44,12 @@ class TestValidatePlaceholders(unittest.TestCase):
     def test_single_bracket_form_fails(self):
         res = validate_placeholders('Sư là [N:今辨].', SRC)
         self.assertFalse(res['ok'])
-        self.assertIn('thiếu cặp ngoặc [[ ]]', res['errors'])
+        self.assertTrue(any(e.startswith('thiếu cặp ngoặc [[ ]]') for e in res['errors']))
 
     def test_missing_prefix_fails(self):
         res = validate_placeholders('Sư là [[今辨]].', SRC)
         self.assertFalse(res['ok'])
-        self.assertIn('thiếu tiền tố N:', res['errors'])
+        self.assertTrue(any(e.startswith('thiếu tiền tố N:') for e in res['errors']))
 
     def test_whitespace_inside_fails(self):
         res = validate_placeholders('Sư là [[ N : 今辨 ]].', SRC)
