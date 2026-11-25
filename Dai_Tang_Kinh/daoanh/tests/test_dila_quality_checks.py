@@ -30,6 +30,9 @@ class HanLeak(unittest.TestCase):
     def test_han_outside_parentheses_is_flagged(self):
         self.assertEqual(codes(check_output('Tự 慶忠 truyền pháp', '')), ['HAN_LEAK'])
 
+    def test_section_numeral_in_parentheses_is_allowed(self):
+        self.assertEqual(check_output('Phần （一） và （二） của sách', ''), [])
+
     def test_multi_char_han_in_parentheses_is_allowed(self):
         self.assertEqual(check_output('Năm Vĩnh Lạc (永樂) thứ 5', '永樂'), [])
 
