@@ -7885,6 +7885,17 @@ def api_monk_ancestor_spine(dila_id):
         break_reason = 'root'
         hops = 0
 
+        # BUG (2026-11-26): spine luôn đi theo consensus + include_single=True nên
+        # khi xem tab "Cây DILA" (trees=dila) vẫn kéo cạnh 1 nguồn từ TTL vào cây
+        # (VD Hơi Vận → Bách Trượng → A038890 "Đạo Nhất" 道一 là người Nhật, sai).
+        # Nay: nếu client chỉ rõ nguồn cây (trees=dila|marcus|ttl hoặc overlay=1)
+        # thì đi bộ thầy trên ĐÚNG view nguồn đó (cùng helper với lineage-tree).
+        # Không truyền tham số → giữ nguyên hành vi cũ (consensus + single).
+        _sp_trees = [t.strip() for t in (request.args.get('trees', '') or '').lower().split(',')
+                     if t.strip() in ('dila', 'marcus', 'ttl')]
+        _sp_overlay = request.args.get('overlay', '0') == '1'
+        _sp_view = 'overlay' if _sp_overlay else (_sp_trees[0] if _sp_trees else None)
+
         while hops < max_hops:
             cur_person = _t86_person_info(conn, cur)
             cur_person['conflicts'] = _t86_person_conflict(conn, cur)
@@ -7892,9 +7903,12 @@ def api_monk_ancestor_spine(dila_id):
             cur_person['display_name'] = _t412_resolve_display_name(conn, cur, cur_person)
             nodes.setdefault(cur, cur_person)
 
-            # T187: dùng consensus (có is_primary) thay vì marcus_networks
-            # include_single=True để không bỏ qua TTL-only edges
-            nb, _cnt = _t158_neighbors_consensus(conn, cur, 'up', include_single=True)
+            if _sp_view:
+                nb, _cnt = _t426_neighbors_view(conn, cur, 'up', _sp_view)
+            else:
+                # T187: dùng consensus (có is_primary) thay vì marcus_networks
+                # include_single=True để không bỏ qua TTL-only edges
+                nb, _cnt = _t158_neighbors_consensus(conn, cur, 'up', include_single=True)
             if not nb:
                 break_reason = 'root'
                 break
