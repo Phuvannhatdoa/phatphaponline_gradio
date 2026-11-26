@@ -206,36 +206,53 @@ const TERM_STATUS = {
   pending: ['🕒 Chờ Admin duyệt', '#fde68a'],
   dismissed: ['⛔ Đã từ chối', '#fca5a5'],
 };
-function renderTermTable(rules) {
+function renderTermTable(rules, glossary) {
   const tbody = document.getElementById('term-tbody');
-  const terms = rules || [];
   const cnt = document.getElementById('term-count');
-  if (!terms.length) {
+  const rows = [];
+  // Nguồn 1: rule (translation_rules) — ép khi dịch nếu đúng mẫu và đang active
+  (rules || []).forEach(rule => {
+    const m = TERM_RE.exec(rule.rule_text || '');
+    const [label, color] = rule.is_active === 0 && rule.status === 'active'
+      ? ['⏸ Tạm tắt', '#cbd5e1']
+      : (TERM_STATUS[rule.status] || [rule.status, '#e5e7eb']);
+    rows.push({
+      han: m ? m[2].trim() : '—',
+      viet: m ? m[1].trim() : null,
+      rawText: rule.rule_text || '',
+      label, color, code: rule.rule_code || '',
+    });
+  });
+  // Nguồn 2: translation_glossary — đã khoá là người duyệt, chưa khoá là chỉ gợi ý
+  (glossary || []).forEach(g => {
+    const locked = !!g.is_locked;
+    rows.push({
+      han: g.term_zh || '—',
+      viet: g.term_vi || null,
+      rawText: '',
+      label: locked ? '🔒 Đã khoá (người duyệt)' : '👁 Chỉ gợi ý, chưa khoá',
+      color: locked ? '#86efac' : '#fde68a',
+      code: 'Bảng thuật ngữ' + (g.source_label ? ' · ' + g.source_label : ''),
+    });
+  });
+  if (!rows.length) {
     tbody.innerHTML = '<tr><td colspan="5" style="color:#94a3b8;">Chưa có thuật ngữ nào.</td></tr>';
     cnt.textContent = '(0)';
     return;
   }
-  let n = 0;
-  tbody.innerHTML = terms.map(rule => {
-    n++;
-    const m = TERM_RE.exec(rule.rule_text || '');
-    const viet = m ? m[1].trim() : null;
-    const han = m ? m[2].trim() : '—';
-    const [label, color] = rule.is_active === 0 && rule.status === 'active'
-      ? ['⏸ Tạm tắt', '#cbd5e1']
-      : (TERM_STATUS[rule.status] || [rule.status, '#e5e7eb']);
-    const vietCell = viet
-      ? esc(viet)
-      : `<span style="color:#fca5a5">Chưa đúng mẫu — không được ép khi dịch</span><div style="font-size:12px;color:#94a3b8">${esc(rule.rule_text || '')}</div>`;
+  tbody.innerHTML = rows.map((row, i) => {
+    const vietCell = row.viet
+      ? esc(row.viet)
+      : `<span style="color:#fca5a5">Chưa đúng mẫu — không được ép khi dịch</span><div style="font-size:12px;color:#94a3b8">${esc(row.rawText)}</div>`;
     return `<tr>
-      <td style="color:#64748b">${n}</td>
-      <td style="font-size:16px">${esc(han)}</td>
+      <td style="color:#64748b">${i + 1}</td>
+      <td style="font-size:16px">${esc(row.han)}</td>
       <td>${vietCell}</td>
-      <td style="color:${color};font-weight:600;white-space:nowrap">${label}</td>
-      <td style="font-family:monospace;font-size:12px">${esc(rule.rule_code || '')}</td>
+      <td style="color:${row.color};font-weight:600;white-space:nowrap">${row.label}</td>
+      <td style="font-family:monospace;font-size:12px">${esc(row.code)}</td>
     </tr>`;
   }).join('');
-  cnt.textContent = `(${terms.length} dòng)`;
+  cnt.textContent = `(${rows.length} dòng: ${(rules || []).length} rule + ${(glossary || []).length} thuật ngữ)`;
 }
 
 async function loadRules() {
@@ -245,7 +262,7 @@ async function loadRules() {
   });
   if (r.status === 403) { showMsg('Phiên admin hết hạn hoặc chưa đăng nhập. Hãy đăng nhập lại.', 'err'); return; }
   const d = await r.json();
-  renderTermTable(d.rules || []);
+  renderTermTable(d.rules || [], d.glossary_terms || []);
   document.getElementById('rv-display').textContent = 'v.' + (d.rules_version || '').slice(0, 8);
   const displayed = (d.rules || []).filter(rule => rule.status !== 'pending' && rule.status !== 'dismissed');
   document.getElementById('active-count').textContent = `(${displayed.length} rules, ${d.active_count} active)`;

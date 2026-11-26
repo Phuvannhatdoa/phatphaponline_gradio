@@ -25867,6 +25867,14 @@ def api_admin_translation_rules_list():
         cache_stats = conn.execute(
             "SELECT status, COUNT(*) as cnt FROM translation_cache GROUP BY status"
         ).fetchall()
+        # Thuật ngữ đã khoá/ghi nhận ở translation_glossary (chỉ đọc, hiển thị cùng bảng thuật ngữ)
+        try:
+            glossary_terms = [dict(r) for r in conn.execute(
+                "SELECT id, term_zh, term_vi, source_label, is_locked, created_at "
+                "FROM translation_glossary ORDER BY is_locked DESC, id"
+            ).fetchall()]
+        except Exception:
+            glossary_terms = []
         return jsonify({
             "ok": True,
             "rules": all_rules,
@@ -25875,6 +25883,7 @@ def api_admin_translation_rules_list():
             "active_count": len(rules),
             "rules_version": rv,
             "cache_stats": {r['status']: r['cnt'] for r in cache_stats},
+            "glossary_terms": glossary_terms,
         })
     finally:
         conn.close()
