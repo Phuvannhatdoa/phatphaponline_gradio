@@ -95,6 +95,25 @@
   </div>
 
   <div class="section">
+    <div class="section-title">Danh sách thuật ngữ đã chuẩn hóa <span id="term-count" style="color:#64748b;font-weight:400;font-size:13px;"></span></div>
+    <div style="font-size:12px;color:#94a3b8;margin-bottom:6px;">
+      Mỗi dòng là một thuật ngữ Hán đã có cách gọi Việt. Trạng thái cho biết thuật ngữ có đang được áp dụng khi dịch hay không.
+    </div>
+    <table id="term-table">
+      <thead>
+        <tr>
+          <th style="width:50px">STT</th>
+          <th style="width:160px">Chữ Hán gốc</th>
+          <th>Việt dịch</th>
+          <th style="width:170px">Trạng thái</th>
+          <th style="width:170px">Mã quy tắc</th>
+        </tr>
+      </thead>
+      <tbody id="term-tbody"></tbody>
+    </table>
+  </div>
+
+  <div class="section">
     <div class="section-title">Tất cả Rules <span id="active-count" style="color:#64748b;font-weight:400;font-size:13px;"></span></div>
     <table id="rules-table">
       <thead>
@@ -180,6 +199,45 @@ function matchTermsToDisplay(mt) {
   return String(mt);
 }
 
+// Bảng thuật ngữ đã chuẩn hóa: đọc từ các rule, theo đúng mẫu "Việt (漢字) là ..." của server.
+const TERM_RE = /^\s*([^()（）]+?)\s*[(（]([^()（）]+)[)）]\s*là\b/;
+const TERM_STATUS = {
+  active: ['✅ Đang áp dụng khi dịch', '#86efac'],
+  pending: ['🕒 Chờ Admin duyệt', '#fde68a'],
+  dismissed: ['⛔ Đã từ chối', '#fca5a5'],
+};
+function renderTermTable(rules) {
+  const tbody = document.getElementById('term-tbody');
+  const terms = rules || [];
+  const cnt = document.getElementById('term-count');
+  if (!terms.length) {
+    tbody.innerHTML = '<tr><td colspan="5" style="color:#94a3b8;">Chưa có thuật ngữ nào.</td></tr>';
+    cnt.textContent = '(0)';
+    return;
+  }
+  let n = 0;
+  tbody.innerHTML = terms.map(rule => {
+    n++;
+    const m = TERM_RE.exec(rule.rule_text || '');
+    const viet = m ? m[1].trim() : null;
+    const han = m ? m[2].trim() : '—';
+    const [label, color] = rule.is_active === 0 && rule.status === 'active'
+      ? ['⏸ Tạm tắt', '#cbd5e1']
+      : (TERM_STATUS[rule.status] || [rule.status, '#e5e7eb']);
+    const vietCell = viet
+      ? esc(viet)
+      : `<span style="color:#fca5a5">Chưa đúng mẫu — không được ép khi dịch</span><div style="font-size:12px;color:#94a3b8">${esc(rule.rule_text || '')}</div>`;
+    return `<tr>
+      <td style="color:#64748b">${n}</td>
+      <td style="font-size:16px">${esc(han)}</td>
+      <td>${vietCell}</td>
+      <td style="color:${color};font-weight:600;white-space:nowrap">${label}</td>
+      <td style="font-family:monospace;font-size:12px">${esc(rule.rule_code || '')}</td>
+    </tr>`;
+  }).join('');
+  cnt.textContent = `(${terms.length} dòng)`;
+}
+
 async function loadRules() {
   const token = localStorage.getItem('admin_session') || '';
   const r = await fetch('/daoanh/api/admin/translation-rules', {
@@ -187,6 +245,7 @@ async function loadRules() {
   });
   if (r.status === 403) { showMsg('Phiên admin hết hạn hoặc chưa đăng nhập. Hãy đăng nhập lại.', 'err'); return; }
   const d = await r.json();
+  renderTermTable(d.rules || []);
   document.getElementById('rv-display').textContent = 'v.' + (d.rules_version || '').slice(0, 8);
   const displayed = (d.rules || []).filter(rule => rule.status !== 'pending' && rule.status !== 'dismissed');
   document.getElementById('active-count').textContent = `(${displayed.length} rules, ${d.active_count} active)`;
