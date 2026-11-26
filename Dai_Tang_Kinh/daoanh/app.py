@@ -7813,6 +7813,11 @@ def api_monk_lineage_tree(dila_id):
                 nd['display_name'] = _t530_overlay_display_name_b(conn, pid, nd)
             else:
                 nd['display_name'] = _t412_resolve_display_name(conn, pid, nd)
+            # Task 2026-11-26: panel_label riêng cho panel "Pháp hệ…"/"Đời thứ
+            # N…" — tách khỏi primary (giữ nguyên cho cây/canvas). Áp dụng cho
+            # mọi view_name (quy tắc chỉ phụ thuộc authority_secondary + DILA
+            # alt_names, không phụ thuộc view đang xem).
+            _t530_attach_panel_label(conn, pid, nd['display_name'])
 
         # T138 — lọc cạnh rejected khỏi mạch chuẩn
         active_edges = [e for e in edges if not e.get('rejected')]
@@ -8335,6 +8340,87 @@ def _t530_dila_altname_4char_list(conn, person_id):
     return results
 
 
+# Task 2026-11-26 (Admin chốt) — panel "Pháp hệ · …" / "Đời thứ N - …" ở
+# places.html (mode=lineage) phải hiện tên 4 chữ (vd A001897 "Bách Trượng
+# Hoài Hải"), còn cây/canvas (_t86NodeLabel/_qlNodeLabel/TREE_LABEL) vẫn
+# giữ nguyên display_name.primary hiện có (vd "Hoài Hải" ở tab Cây DILA) —
+# 2 nơi phải TÁCH BẠCH, không dùng chung 1 field.
+#
+# Trước đây default route (/lineage-tree không trees=dila, /ancestor-path
+# không trees=dila) lấy primary từ TTL (_t412_resolve_display_name →
+# _t412_get_index() đọc nhãn chính TTL file, vd TS-Bach-Truong-Hoai-Hai.ttl)
+# — Admin KHÔNG muốn panel copy nhãn TTL (dù giá trị hiển thị trùng), muốn
+# tên 4 chữ panel được TÍNH LẠI thuần từ DILA alt_names + bảng phiên âm
+# Hán-Việt sẵn có (hanviet_fallback/CUSTOM_HANVIET), độc lập khỏi TTL.
+#
+# Quy tắc (tổng quát, không hard-code ID nào):
+#   0. name_zh dùng để so khớp LUÔN tra TRỰC TIẾP bảng `people` (DILA gốc)
+#      bằng person_id — KHÔNG nhận name_zh/authority_secondary từ dn/caller.
+#      Lý do (cùng bài học đã áp dụng ở _t530_dila_altname_4char cho case
+#      A015581): dn.authority_secondary ở nhánh mặc định (không trees=dila)
+#      có thể đã bị _t86_resolve_display_name() GHI ĐÈ bằng
+#      vn_person_authority.name_zh — với A001897 giá trị đó là '百丈懷海'
+#      (4 ký tự, chính TTL curator đã nhập), KHÔNG phải '懷海' (2 ký tự,
+#      people.name_zh gốc). Nếu tin theo dn.authority_secondary, quy tắc
+#      "đúng 2 ký tự Hán" ở bước 1 sẽ SAI NGAY ở nhánh mặc định (authority_secondary
+#      đã là 4 chữ) — panel_label sẽ rơi về None rồi fallback primary (vốn
+#      đã là nhãn TTL), tức "tính lại độc lập khỏi TTL" không có tác dụng ở
+#      đúng nhánh mà Admin muốn sửa. Tra trực tiếp `people` đảm bảo kết quả
+#      nhất quán ở CẢ 3 nhánh (dila/overlay/default).
+#   1. name_zh (từ bảng `people`) phải đúng 2 ký tự Hán. Không đúng 2 ký tự
+#      (rỗng, hoặc không phải Hán) → None, không áp dụng (giữ panel_label =
+#      primary y nguyên, không đoán).
+#   2. Tìm trong DILA alt_names (persName type="alternative" trong Buddhist_
+#      Studies_Person_Authority.xml, qua _t148_get_extra — CHỈ ĐỌC, không
+#      ghi gì) các biến thể đúng 4 ký tự Hán mà 2 ký tự CUỐI khớp CHÍNH XÁC
+#      name_zh (vd '百丈懷海' khớp '懷海' của A001897).
+#   3. Đúng 1 biến thể khớp → phiên âm Hán-Việt TỪNG KÝ TỰ của toàn bộ 4 ký
+#      tự (_t530_charwise_readonly — CHỈ ĐỌC _T530_CHAR_OVERRIDE/
+#      CUSTOM_HANVIET/hanviet_fallback đã nạp sẵn trong process, không gọi
+#      LLM, không ghi bảng missing_hanzi) — nếu đủ 4 từ (không thiếu âm chữ
+#      nào) thì panel_label = chuỗi phiên âm VỪA TÍNH (không copy nhãn TTL).
+#   4. 0 hoặc >=2 biến thể khớp (mơ hồ — vd A000490 "希運" có cả "斷際希運"
+#      và "黃檗希運" cùng khớp đúng 2 ký tự cuối), hoặc thiếu âm Hán-Việt cho
+#      1 ký tự nào → None, caller fallback panel_label = primary (không
+#      đoán, giữ nguyên hành vi cũ cho các case này).
+def _t530_panel_label_4char(conn, person_id):
+    row = conn.execute("SELECT name_zh FROM people WHERE id = ?", (person_id,)).fetchone()
+    if not row:
+        return None  # không có bản ghi DILA gốc — không suy đoán
+    name_zh = (row['name_zh'] or '').strip()
+    if len(name_zh) != 2 or not all('一' <= c <= '鿿' for c in name_zh):
+        return None  # không đúng dạng 2 ký tự Hán — không áp dụng, không đoán
+    try:
+        extra = _t148_get_extra(person_id) or {}
+    except Exception:
+        return None
+    alt_names = extra.get('alt_names') or []
+    candidates = [
+        s for s in alt_names
+        if isinstance(s, str) and len(s) == 4 and all('一' <= c <= '鿿' for c in s)
+        and s[-2:] == name_zh
+    ]
+    if len(candidates) != 1:
+        return None  # không có hoặc mơ hồ (>=2 biến thể cùng khớp) — không đoán
+    full_vi = _t530_charwise_readonly(candidates[0])
+    if not full_vi or len(full_vi.split()) != 4:
+        return None  # thiếu âm Hán-Việt cho 1+ ký tự — không đoán
+    return full_vi
+
+
+def _t530_attach_panel_label(conn, person_id, dn):
+    """Gắn display_name['panel_label'] — field RIÊNG cho panel 'Pháp hệ…'/
+    'Đời thứ N…' ở places.html (đọc bởi _t86NodeLabel/_qlNodeLabel khi
+    hiển thị panel, KHÔNG đọc bởi TREE_LABEL/canvas). KHÔNG đổi `primary`
+    (cây/canvas giữ nguyên hành vi cũ — tab Cây DILA vẫn 'Hoài Hải', mặc
+    định vẫn theo _t412_resolve_display_name như cũ). Không tính được 4
+    chữ (xem _t530_panel_label_4char) → panel_label = primary hiện có,
+    panel vẫn hiển thị được, chỉ không "nâng cấp" lên 4 chữ."""
+    label = _t530_panel_label_4char(conn, person_id)
+    dn['panel_label'] = label or dn.get('primary', '')
+    return dn
+
+
 # ── T5-b — Ancestor Path: BFS tìm đường ngắn nhất từ person lên root cụ thể ─────────
 @app.route('/daoanh/api/monk/<dila_id>/ancestor-path')
 def api_monk_ancestor_path(dila_id):
@@ -8448,6 +8534,9 @@ def api_monk_ancestor_path(dila_id):
                 info['display_name'] = _t530_overlay_display_name_b(conn, nid, info)
             else:
                 info['display_name'] = _t412_resolve_display_name(conn, nid, info)
+            # Task 2026-11-26: panel_label riêng cho panel "Pháp hệ…"/"Đời thứ
+            # N…" — xem chú thích đầy đủ tại _t530_attach_panel_label().
+            _t530_attach_panel_label(conn, nid, info['display_name'])
             path_nodes.append(info)
 
         return jsonify({
