@@ -20,6 +20,30 @@ class OpenRouterError(Exception):
     pass
 
 
+def list_trials(conn, limit=200, verdict=None):
+    """Đọc bảng openrouter_trial (mới nhất trước). Chỉ SELECT. Trả list dict.
+    verdict: lọc 'pass' | 'fail' | 'error' | 'skip' (None = tất cả)."""
+    limit = max(1, min(int(limit or 200), 1000))
+    sql = ("SELECT id, person_id, model, verdict, error_codes, error_text, draft_json, created_at "
+           "FROM openrouter_trial")
+    args = []
+    if verdict:
+        sql += " WHERE verdict = ?"
+        args.append(verdict)
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(limit)
+    rows = []
+    for r in conn.execute(sql, args).fetchall():
+        d = dict(r) if hasattr(r, 'keys') else dict(zip(
+            ['id', 'person_id', 'model', 'verdict', 'error_codes', 'error_text', 'draft_json', 'created_at'], r))
+        try:
+            d['error_codes'] = json.loads(d.get('error_codes') or '[]')
+        except (TypeError, ValueError):
+            d['error_codes'] = []
+        rows.append(d)
+    return rows
+
+
 def get_model():
     return os.environ.get('OPENROUTER_MODEL') or DEFAULT_MODEL
 

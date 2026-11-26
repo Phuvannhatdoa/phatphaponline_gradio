@@ -23803,6 +23803,25 @@ def _or_trial_person(conn, person_id):
     return {'verdict': verdict, 'codes': codes, 'model': model}
 
 
+@app.route('/daoanh/api/admin/openrouter-trial', methods=['GET'])
+def api_admin_openrouter_trial_list():
+    """GET — Danh sách kết quả phân loại thử OpenRouter (chỉ đọc)."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    import openrouter_client as _orc
+    verdict = (request.args.get('verdict') or '').strip() or None
+    conn = get_db_connection()
+    try:
+        conn.execute(_OR_TRIAL_DDL)
+        rows = _orc.list_trials(conn, limit=request.args.get('limit', 200), verdict=verdict)
+        counts = {r['verdict']: r['cnt'] for r in conn.execute(
+            "SELECT verdict, COUNT(*) AS cnt FROM openrouter_trial GROUP BY verdict").fetchall()}
+        return jsonify({"ok": True, "rows": rows, "counts": counts})
+    finally:
+        conn.close()
+
+
 @app.route('/daoanh/api/admin/openrouter-trial/<person_id>', methods=['POST'])
 def api_admin_openrouter_trial(person_id):
     """POST — Phân loại thử 1 Person bằng OpenRouter. KHÔNG ghi translation_cache."""
