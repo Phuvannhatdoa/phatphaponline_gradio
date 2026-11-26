@@ -23732,6 +23732,95 @@ def _t50_auto_resolve_waitlist(conn, person_id):
     conn.commit()
 
 
+# 2026-11-25: PHÂN LOẠI THỬ bằng OpenRouter (CLAUDE.md §22). Chỉ ghi bảng openrouter_trial,
+# KHÔNG ghi translation_cache / translation_runs, KHÔNG phải bản dịch chính thức (Codex).
+_OR_TRIAL_DDL = """CREATE TABLE IF NOT EXISTS openrouter_trial (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_id TEXT NOT NULL,
+    model TEXT,
+    verdict TEXT NOT NULL,
+    error_codes TEXT,
+    error_text TEXT,
+    draft_json TEXT,
+    created_at TEXT NOT NULL
+)"""
+
+
+def _or_trial_record(conn, person_id, model, verdict, codes, error_text, draft):
+    conn.execute(
+        "INSERT INTO openrouter_trial (person_id, model, verdict, error_codes, error_text, "
+        "draft_json, created_at) VALUES (?,?,?,?,?,?,?)",
+        (person_id, model, verdict, json.dumps(codes, ensure_ascii=False),
+         error_text or '', draft or '', datetime.now().isoformat()))
+
+
+def _or_trial_person(conn, person_id):
+    """Phân loại thử 1 Person bằng OpenRouter. Trả dict {verdict, codes, model, ...}."""
+    import openrouter_client as _orc
+    conn.execute(_OR_TRIAL_DDL)
+    extra = _t148_get_extra(person_id) or {}
+    p = conn.execute("SELECT id, name_zh, bio FROM people WHERE id = ?", (person_id,)).fetchone()
+    name_zh = (p['name_zh'] or '') if p else ''
+    bio_zh = (p['bio'] or '') if p else ''
+    if not extra and not bio_zh:
+        return {'verdict': 'skip', 'codes': ['no_source'], 'error': 'Không có dữ liệu nguồn'}
+
+    name_vi_map = _dila_person_name_vi_map(conn, extra)
+    person_name_lock = _dila_person_name_lock(extra, name_vi_map)
+    source_data, src_hash, _res_src, _name_lock_lines = _dila_person_source(
+        extra, name_zh, bio_zh, person_name_lock)
+    place_lock, _place_lines = _dila_place_lock(conn, _res_src)
+    lock = _t73_style_lock(conn, source_text=_res_src, prompt_label='dila_card',
+                           extra_hash=_name_lock_lines + _place_lines)
+
+    if _dila_qc_gaiji(_res_src):
+        _or_trial_record(conn, person_id, None, 'skip', ['gaiji_source'], '', '')
+        return {'verdict': 'skip', 'codes': ['gaiji_source']}
+
+    _appr = _dila_approved_in_source(conn, _res_src,
+                                     exclude_zh=set(person_name_lock or {}) | set(place_lock or {}))
+    prompt = _build_dila_card_prompt(source_data, lock, person_name_lock, place_lock,
+                                     approved_names_map=_appr)
+    try:
+        text, model = _orc.chat(prompt, timeout=300)
+    except _orc.OpenRouterError as e:
+        _or_trial_record(conn, person_id, _orc.get_model(), 'error', [str(e)], str(e), '')
+        return {'verdict': 'error', 'codes': [str(e)], 'error': str(e)}
+
+    pp = _dila_person_postprocess(source_data, person_name_lock, text)
+    codes = []
+    if pp is None:
+        codes.append('invalid_json')
+    else:
+        if pp['placeholder_errors']:
+            codes.append('placeholder_invalid')
+        issues = _dila_qc(json.dumps(pp['vi_dict'], ensure_ascii=False), _res_src,
+                          glossary=lock.get('glossary'), place_lock=place_lock,
+                          person_name_lock=person_name_lock)
+        codes += sorted({i['code'] for i in issues})
+    verdict = 'pass' if not codes else 'fail'
+    _or_trial_record(conn, person_id, model, verdict, codes, '; '.join(codes), text[:20000])
+    return {'verdict': verdict, 'codes': codes, 'model': model}
+
+
+@app.route('/daoanh/api/admin/openrouter-trial/<person_id>', methods=['POST'])
+def api_admin_openrouter_trial(person_id):
+    """POST — Phân loại thử 1 Person bằng OpenRouter. KHÔNG ghi translation_cache."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    conn = get_db_connection()
+    try:
+        out = _or_trial_person(conn, person_id)
+        conn.commit()
+        return jsonify({"ok": True, "person_id": person_id, **out})
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"ok": False, "error": str(e)}), 500
+    finally:
+        conn.close()
+
+
 def _t50_manual_try_begin():
     """2026-11-15 (bước 3): đăng ký 1 lượt gọi Codex THỦ CÔNG (nút tốp 20). Trả False khi
     worker tự động đang chạy/chờ quota — khi đó UI phải dừng, không được gọi thêm.
