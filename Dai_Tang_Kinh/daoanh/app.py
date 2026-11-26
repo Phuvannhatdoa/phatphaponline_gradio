@@ -7112,17 +7112,56 @@ def _t530_dila_altname_upgrade(conn, person_id, display_name):
         dn['alt_name_han'] = alt['han']
         dn['verification_status'] = 'dila_altname_rule_match'
     else:
-        name_zh = (dn.get('authority_secondary') or '').strip()
-        name_vi = (dn.get('authority_primary') or '').strip()
-        words = name_vi.split()
-        if (name_zh and len(words) > len(name_zh)
-                and all('一' <= c <= '鿿' for c in name_zh)):
-            tail_vi = ' '.join(words[-len(name_zh):])
-            cw = _t530_charwise_readonly(name_zh)
-            if cw and cw.strip().lower() == tail_vi.strip().lower():
-                dn['primary'] = tail_vi
-                dn['name_source'] = 'DILA'
-                dn['verification_status'] = 'dila_tail_trim_namevi_richer_than_namezh'
+        _t530_dila_tail_trim_readonly(dn)
+    return dn
+
+
+# Bug verify "node Cây DILA phải là tên chính DILA" (2026-11-26, Admin chốt
+# phương án 1): tách phần tail-trim read-only (không gọi LLM, không đoán,
+# chỉ so phiên âm Hán-Việt từng ký tự với _t530_charwise_readonly) ra khỏi
+# _t530_dila_altname_upgrade() để dùng lại CHO CẢ hàm đó (nhánh alt=None,
+# không đổi) VÀ cho _t530_dila_tree_primary_2char() dưới đây (node Cây DILA
+# — không gọi _t530_dila_altname_4char, không nâng alt 4 chữ). Sửa dn
+# IN-PLACE (giống hành vi cũ), trả True nếu đã cắt được, False nếu giữ
+# nguyên (không khớp hoặc thiếu âm Hán-Việt cho 1 ký tự nào — không đoán)."""
+def _t530_dila_tail_trim_readonly(dn):
+    name_zh = (dn.get('authority_secondary') or '').strip()
+    name_vi = (dn.get('authority_primary') or '').strip()
+    words = name_vi.split()
+    if (name_zh and len(words) > len(name_zh)
+            and all('一' <= c <= '鿿' for c in name_zh)):
+        tail_vi = ' '.join(words[-len(name_zh):])
+        cw = _t530_charwise_readonly(name_zh)
+        if cw and cw.strip().lower() == tail_vi.strip().lower():
+            dn['primary'] = tail_vi
+            dn['name_source'] = 'DILA'
+            dn['verification_status'] = 'dila_tail_trim_namevi_richer_than_namezh'
+            return True
+    return False
+
+
+# Bug verify "node Cây DILA phải là tên chính DILA" (2026-11-26, Admin chốt
+# phương án 1, thay cho hành vi _t530_dila_altname_upgrade() áp dụng cho tab
+# Cây DILA từ BUG-059): node TRÊN CÂY DILA (view_name=='dila' — canvas +
+# quicklist "Pháp hệ" bên trái dùng chung _t86_person_info/_t506 display_name)
+# phải hiện ĐÚNG tên chính DILA của ID — số từ tiếng Việt (people.name_vi)
+# bằng số ký tự Hán (people.name_zh). KHÔNG nâng lên alt_name 4 chữ (đó là
+# việc riêng của panel_label "Pháp hệ · …"/"Đời thứ N…", xem
+# _t530_attach_panel_label() — KHÔNG đổi, vẫn gọi _t530_dila_altname_4char
+# như cũ). Ví dụ: A001897 node phải là "Hoài Hải / 懷海" (không phải "Bách
+# Trượng Hoài Hải / 百丈懷海"); A003623 node phải là "Đạo Nhất / 道一" (không
+# phải "Mã Tổ Đạo Nhất / 馬祖道一"). Vẫn ép is_formal_name=True (để
+# _t86NodeLabel/_qlNodeLabel ở places.html tin display_name.primary, không
+# rơi về node.name_vi cấp node có thể lẫn marcus_reference — lý do ép xem
+# docstring _t530_dila_altname_upgrade) và vẫn chạy tail-trim read-only khi
+# people.name_vi "giàu" hơn people.name_zh (ca lẫn Marcus vào cột name_vi từ
+# ETL cũ, vd A015475/A010119) — CHỈ cắt khi phiên âm khớp đúng, không khớp
+# thì GIỮ NGUYÊN, không đoán. KHÔNG đổi cây overlay/mặc định — chỉ dùng ở các
+# call site view_name=='dila'.
+def _t530_dila_tree_primary_2char(conn, person_id, display_name):
+    dn = dict(display_name)
+    dn['is_formal_name'] = True
+    _t530_dila_tail_trim_readonly(dn)
     return dn
 
 
@@ -7807,7 +7846,13 @@ def api_monk_lineage_tree(dila_id):
             # node của overlay (v_tree_overlay, tính ở BFS phía trên). Tab Cây
             # DILA (view_name=='dila') KHÔNG đổi — vẫn thuần SQLite như cũ.
             if view_name == 'dila':
-                nd['display_name'] = _t530_dila_altname_upgrade(
+                # Bug verify "node Cây DILA phải là tên chính DILA" (2026-11-26,
+                # Admin chốt phương án 1): KHÔNG còn gọi _t530_dila_altname_upgrade()
+                # (hàm đó nâng alt_name 4 chữ — dùng cho panel_label, không cho node
+                # canvas). Dùng _t530_dila_tree_primary_2char() để node/center giữ
+                # đúng people.name_vi / people.name_zh (DILA gốc). panel_label vẫn
+                # được gắn riêng ở _t530_attach_panel_label() ngay dưới, không đổi.
+                nd['display_name'] = _t530_dila_tree_primary_2char(
                     conn, pid, _t506_dila_only_display_name(conn, pid, nd))
             elif view_name == 'overlay':
                 nd['display_name'] = _t530_overlay_display_name_b(conn, pid, nd)
@@ -8521,14 +8566,18 @@ def api_monk_ancestor_path(dila_id):
             # có). Tab Cây DILA (view_name=='dila') KHÔNG đổi.
             info = _t86_person_info(conn, nid)
             if view_name == 'dila':
-                # BUG-059 (2026-11-21): logic ép is_formal_name=True + nâng
-                # alt_name 4 chữ nay dùng chung _t530_dila_altname_upgrade()
-                # (cũng được api_monk_lineage_tree() gọi) — tránh lệch giữa
-                # quicklist này và node canvas/center. Lý do ép is_formal_name
-                # xem docstring hàm đó (_qlNodeLabel/_t86NodeLabel chỉ tin
-                # display_name.primary khi is_formal_name=true, nếu không sẽ
-                # rơi về n.name_vi cấp node — có thể lẫn marcus_reference).
-                info['display_name'] = _t530_dila_altname_upgrade(
+                # Bug verify "node Cây DILA phải là tên chính DILA" (2026-11-26,
+                # Admin chốt phương án 1 — thay cho _t530_dila_altname_upgrade()
+                # dùng từ BUG-059): quicklist "Pháp hệ" bên trái cũng là node Cây
+                # DILA, phải đồng bộ với canvas/center ở api_monk_lineage_tree() —
+                # dùng _t530_dila_tree_primary_2char() (KHÔNG nâng alt_name 4
+                # chữ). Panel_label ("Pháp hệ · …"/"Đời thứ N…") không đổi, vẫn
+                # gắn riêng ở _t530_attach_panel_label() ngay dưới. Lý do ép
+                # is_formal_name xem docstring _t530_dila_altname_upgrade
+                # (_qlNodeLabel/_t86NodeLabel chỉ tin display_name.primary khi
+                # is_formal_name=true, nếu không sẽ rơi về n.name_vi cấp node —
+                # có thể lẫn marcus_reference).
+                info['display_name'] = _t530_dila_tree_primary_2char(
                     conn, nid, _t506_dila_only_display_name(conn, nid, info))
             elif view_name == 'overlay':
                 info['display_name'] = _t530_overlay_display_name_b(conn, nid, info)
