@@ -6249,12 +6249,20 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
         // fetch /ancestor-spine (server đi bộ teacher-chain tới hết, lọc rejected, safety 80 hops)
         // → merge các node/edge chưa có vào st.nodes/st.edges → renderer vẽ trọn chuỗi.
         // break_reason: 'root' (hết thầy) | 'rejected' (mạch thiếu cạnh xác minh) | 'safety' (giới hạn hops).
+        // BUG (2026-11-26): spine phải theo ĐÚNG nguồn cây đang xem (Cây DILA/Marcus/TTL/overlay),
+        // không trộn cạnh 1 nguồn của nguồn khác. Trả chuỗi query tương ứng với _currentTreeSource.
+        function _lineageSpineTreeQuery() {
+            const src = (typeof window._currentTreeSource !== 'undefined') ? window._currentTreeSource : 'consensus';
+            if (src === 'overlay') return '&overlay=1';
+            if (src && src !== 'consensus') return '&trees=' + encodeURIComponent(src);
+            return '';
+        }
         async function _lineageMergeAncestorSpine(pid) {
             const st = _lineageState;
             if (!st || !st.d || !pid) return;
             let sp = null;
             try {
-                const r = await fetch('/daoanh/api/monk/' + encodeURIComponent(pid) + '/ancestor-spine?max_hops=80');
+                const r = await fetch('/daoanh/api/monk/' + encodeURIComponent(pid) + '/ancestor-spine?max_hops=80' + _lineageSpineTreeQuery());
                 sp = await r.json();
             } catch (e) { sp = null; }
             if (!sp || !sp.ok) { st._spine = { break_reason: 'error', ancestors: [], has_more_up: false }; return; }
@@ -6288,7 +6296,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             if (!st || st._ancFetching) return;
             st._ancFetching = true;
             try {
-                const r = await fetch('/daoanh/api/monk/' + encodeURIComponent(topId) + '/ancestor-spine?max_hops=1');
+                const r = await fetch('/daoanh/api/monk/' + encodeURIComponent(topId) + '/ancestor-spine?max_hops=1' + _lineageSpineTreeQuery());
                 const sp = await r.json();
                 if (!sp || !sp.ok) { st._spine = { break_reason: 'error', has_more_up: false }; return; }
                 const nm = st.nodes || (st.nodes = {});
