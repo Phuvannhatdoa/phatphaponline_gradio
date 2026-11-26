@@ -465,6 +465,12 @@
         <button class="t50-btn-run" id="ps-seq-start-btn" onclick="psSequentialTranslate()">▶ Dịch Tuần Tự</button>
         <span id="ps-seq-status" style="font-size:13px;color:var(--text);">—</span>
       </div>
+      <!-- 2026-11-25: PHÂN LOẠI THỬ bằng OpenRouter. Chỉ ghi bảng openrouter_trial,
+           KHÔNG phải bản dịch (CLAUDE.md §22). Vòng lặp y hệt Dịch Tuần Tự, chỉ đổi endpoint. -->
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+        <button class="t50-btn-run" id="ps-or-start-btn" onclick="psOpenRouterTrial()">🧪 Dịch OpenRouter (thử)</button>
+        <span id="ps-or-status" style="font-size:13px;color:var(--text);">—</span>
+      </div>
     </div>
   </div>
 
@@ -2299,6 +2305,74 @@ async function psSequentialTranslate() {
     msg + '. Đạt ' + done + ', lỗi ' + fail + '. Gọi notify_done.ps1 để báo Admin.');
   psLoadStats();
   psLoadList(false);
+}
+
+/* ── Dịch OpenRouter (thử) — 2026-11-25 ──
+   Cùng vòng lặp với psSequentialTranslate, chỉ khác: gọi /openrouter-trial thay vì /dila_translate,
+   và KHÔNG ghi bản dịch. Kết quả là phân loại pass/fail (bảng openrouter_trial). */
+let _psOrRunning = false;
+async function psOpenRouterTrial() {
+  if (_psOrRunning || _psSeqRunning || _psJobRunning) return;
+  const btn = document.getElementById('ps-or-start-btn');
+  const st = document.getElementById('ps-or-status');
+  const logEl = document.getElementById('ps-job-log');
+  document.getElementById('ps-job-panel').classList.add('visible');
+  _psOrRunning = true;
+  btn.disabled = true;
+  btn.textContent = '⏳ Đang nạp danh sách…';
+  let queue = [];
+  try {
+    let offset = 0;
+    while (true) {
+      const r = await fetch(API + '/daoanh/api/dila/persons?limit=200&offset=' + offset, { headers: { 'X-Session-Token': token() } });
+      const d = await r.json();
+      if (!d.ok || !d.items || !d.items.length) break;
+      for (const it of d.items) {
+        if (!it.dila_card_done && it.has_bio_zh) queue.push(it.id);
+      }
+      if (d.items.length < 200) break;
+      offset += 200;
+    }
+  } catch (e) {
+    st.textContent = 'Lỗi nạp danh sách: ' + e.message;
+    _psOrRunning = false;
+    btn.disabled = false;
+    btn.textContent = '🧪 Dịch OpenRouter (thử)';
+    return;
+  }
+  let pass = 0, fail = 0;
+  logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ▶ Dịch OpenRouter (thử, KHÔNG ghi bản dịch): ' + queue.length + ' ID';
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i];
+    btn.textContent = '🧪 ' + (i + 1) + '/' + queue.length + ' · ' + id;
+    st.textContent = 'Đang phân loại ' + id + ' · đạt ' + pass + ' · không đạt ' + fail;
+    try {
+      const r = await fetch(API + '/daoanh/api/admin/openrouter-trial/' + encodeURIComponent(id), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() }
+      });
+      const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+      if (d.ok && d.verdict === 'pass') {
+        pass++;
+        logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ✓ ' + id + ' (OpenRouter đạt)';
+      } else {
+        fail++;
+        const why = d.ok ? ((d.codes || []).join(', ') || d.verdict) : (d.error || ('HTTP ' + r.status));
+        logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ✗ ' + id + ': ' + why;
+      }
+    } catch (e) {
+      fail++;
+      logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ✗ ' + id + ': ' + e.message;
+    }
+    logEl.scrollTop = logEl.scrollHeight;
+    await new Promise(res => setTimeout(res, 500));
+  }
+  _psOrRunning = false;
+  btn.disabled = false;
+  btn.textContent = '🧪 Dịch OpenRouter (thử)';
+  st.textContent = 'Xong · đạt ' + pass + ' · không đạt ' + fail + ' (chỉ phân loại, không ghi bản dịch)';
+  logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ■ Dịch OpenRouter (thử) xong. Đạt ' + pass + ', không đạt ' + fail + '.';
+  logEl.scrollTop = logEl.scrollHeight;
 }
 
 function psJobComplete() {
