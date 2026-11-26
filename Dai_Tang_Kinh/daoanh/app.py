@@ -7070,7 +7070,37 @@ def _t530_dila_altname_upgrade(conn, person_id, display_name):
     `alt_name_han` ("龍潭崇信") đã có sẵn đúng, chỉ chưa gán vào field UI thật
     đang đọc. Gán `secondary = alt['han']` để Hán đi cùng cặp với Việt khi
     đã nâng — vẫn thuần nguồn DILA (alt_names), không đổi primary/alt_name_han,
-    không đổi guard chọn ứng viên của _t530_dila_altname_4char."""
+    không đổi guard chọn ứng viên của _t530_dila_altname_4char.
+
+    Bug verify A001897 (2026-11-26, Cây DILA — tiêu đề node 4 chữ lệch Hán 2
+    chữ, tái diễn dù BUG-057/059 đã chốt): `_t530_dila_altname_4char()` có
+    guard (comment "case A001897" ngay trong hàm đó) CHẶN ĐÚNG việc ghép
+    thêm địa danh khi `people.name_vi` đã "giàu" hơn `people.name_zh` (vd
+    name_vi='Bách Trượng Hoài Hải' 4 từ nhưng name_zh='懷海' 2 chữ — xác minh
+    DB 2026-11-26: đúng 4 person trong toàn bảng khớp mẫu này, và với cả 4,
+    name_vi trùng CHÍNH XÁC marcus_reference.label_vi — tức phần "giàu" đó
+    là tên Marcus (label_vi_source='curated_T51g'/'auto_hanviet_T51f') đã
+    lọt vào cột people.name_vi từ một lần ETL cũ, không phải tên DILA gốc).
+    Guard đó trả None đúng như thiết kế (không đoán, không ghép trùng), NHƯNG
+    vì trả None thì khối if-alt dưới đây không chạy, nên primary/secondary
+    vẫn giữ nguyên cặp LỆCH mà `_t506_dila_only_display_name()` đã gán thẳng
+    từ people.name_vi/name_zh (secondary='懷海' 2 chữ ĐÚNG người này, primary
+    'Bách Trượng Hoài Hải' 4 từ pha Marcus) — đây chính là triệu chứng Title
+    4 chữ / Hán 2 chữ báo cáo lại nhiều lần: các lần sửa trước (BUG-057,
+    BUG-059, A010427 2026-11-24) đều chỉ vá nhánh "alt khớp" (if alt:), chưa
+    ai vá nhánh "alt=None nhưng name_vi vẫn giàu hơn name_zh" này.
+
+    Fix (KHÔNG đụng DB, KHÔNG suy đoán chữ mới): khi alt=None, nếu số từ của
+    primary (authority_primary = people.name_vi gốc) nhiều hơn số ký tự Hán
+    của secondary (authority_secondary = people.name_zh gốc), thử lấy ĐOẠN
+    CUỐI của primary (đúng bằng số ký tự Hán) rồi so phiên âm charwise (cùng
+    bảng hanviet_fallback/CUSTOM_HANVIET/_T530_CHAR_OVERRIDE readonly đã dùng
+    ở _t530_charwise_readonly, không gọi LLM) với chính secondary. Khớp
+    CHÍNH XÁC thì cắt primary về đúng đoạn đó (không ghép gì thêm, chỉ lấy
+    lại phần đã có sẵn trong name_vi hiện tại mà bản thân nó khớp với Hán
+    hiện tại) để Title/Hán luôn là 1 cặp nhất quán trên tab Cây DILA. Không
+    khớp hoặc thiếu âm Hán-Việt cho 1 ký tự nào (vd '璨' trong A001601 —
+    không có trong hanviet_fallback) → bỏ qua, giữ nguyên như cũ (không đoán)."""
     dn = dict(display_name)
     dn['is_formal_name'] = True
     alt = _t530_dila_altname_4char(conn, person_id)
@@ -7081,6 +7111,18 @@ def _t530_dila_altname_upgrade(conn, person_id, display_name):
         dn['source_file'] = ''
         dn['alt_name_han'] = alt['han']
         dn['verification_status'] = 'dila_altname_rule_match'
+    else:
+        name_zh = (dn.get('authority_secondary') or '').strip()
+        name_vi = (dn.get('authority_primary') or '').strip()
+        words = name_vi.split()
+        if (name_zh and len(words) > len(name_zh)
+                and all('一' <= c <= '鿿' for c in name_zh)):
+            tail_vi = ' '.join(words[-len(name_zh):])
+            cw = _t530_charwise_readonly(name_zh)
+            if cw and cw.strip().lower() == tail_vi.strip().lower():
+                dn['primary'] = tail_vi
+                dn['name_source'] = 'DILA'
+                dn['verification_status'] = 'dila_tail_trim_namevi_richer_than_namezh'
     return dn
 
 
