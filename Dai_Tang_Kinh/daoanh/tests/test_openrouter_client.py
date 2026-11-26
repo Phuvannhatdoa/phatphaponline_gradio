@@ -70,5 +70,35 @@ class Chat(unittest.TestCase):
                 orc.chat('p', _opener=_opener_ok('   '))
 
 
+class ListTrials(unittest.TestCase):
+    def _db(self):
+        import sqlite3
+        c = sqlite3.connect(':memory:')
+        c.row_factory = sqlite3.Row
+        c.execute("CREATE TABLE openrouter_trial (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                  "person_id TEXT, model TEXT, verdict TEXT, error_codes TEXT, error_text TEXT, "
+                  "draft_json TEXT, created_at TEXT)")
+        c.execute("INSERT INTO openrouter_trial (person_id, model, verdict, error_codes, error_text, "
+                  "draft_json, created_at) VALUES ('A1','m','fail','[\"GLOSSARY_MISMATCH\"]','x','{}','2026-11-26T10:00')")
+        c.execute("INSERT INTO openrouter_trial (person_id, model, verdict, error_codes, error_text, "
+                  "draft_json, created_at) VALUES ('A2','m','pass','[]','','{}','2026-11-26T11:00')")
+        return c
+
+    def test_newest_first_and_codes_parsed(self):
+        rows = orc.list_trials(self._db())
+        self.assertEqual([r['person_id'] for r in rows], ['A2', 'A1'])
+        self.assertEqual(rows[1]['error_codes'], ['GLOSSARY_MISMATCH'])
+
+    def test_filter_by_verdict(self):
+        rows = orc.list_trials(self._db(), verdict='fail')
+        self.assertEqual([r['person_id'] for r in rows], ['A1'])
+
+    def test_bad_error_codes_json_is_empty_list(self):
+        c = self._db()
+        c.execute("UPDATE openrouter_trial SET error_codes='not-json' WHERE person_id='A1'")
+        rows = orc.list_trials(c, verdict='fail')
+        self.assertEqual(rows[0]['error_codes'], [])
+
+
 if __name__ == '__main__':
     unittest.main()

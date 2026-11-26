@@ -470,6 +470,22 @@
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
         <button class="t50-btn-run" id="ps-or-start-btn" onclick="psOpenRouterTrial()">🧪 Dịch OpenRouter (thử)</button>
         <span id="ps-or-status" style="font-size:13px;color:var(--text);">—</span>
+        <button class="t50-btn-run" onclick="orTrialLoad()" style="background:none;">↻ Tải bảng kết quả</button>
+        <select id="or-trial-filter" onchange="orTrialLoad()" style="font-size:13px;">
+          <option value="">Tất cả</option><option value="fail">Không đạt</option>
+          <option value="pass">Đạt</option><option value="error">Lỗi gọi</option><option value="skip">Bỏ qua</option>
+        </select>
+      </div>
+      <div id="or-trial-counts" style="font-size:12px;color:var(--text);margin-top:6px;"></div>
+      <div style="overflow-x:auto;margin-top:6px;">
+        <table style="width:100%;border-collapse:collapse;font-size:12px;">
+          <thead><tr style="text-align:left;border-bottom:1px solid #334155;">
+            <th style="padding:4px;">Thời điểm</th><th style="padding:4px;">Person</th>
+            <th style="padding:4px;">Model</th><th style="padding:4px;">Kết quả</th>
+            <th style="padding:4px;">Mã lỗi</th><th style="padding:4px;">Bản nháp (chỉ xem)</th>
+          </tr></thead>
+          <tbody id="or-trial-tbody"><tr><td colspan="6" style="padding:6px;color:#94a3b8;">Chưa tải.</td></tr></tbody>
+        </table>
       </div>
     </div>
   </div>
@@ -2373,6 +2389,56 @@ async function psOpenRouterTrial() {
   st.textContent = 'Xong · đạt ' + pass + ' · không đạt ' + fail + ' (chỉ phân loại, không ghi bản dịch)';
   logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ■ Dịch OpenRouter (thử) xong. Đạt ' + pass + ', không đạt ' + fail + '.';
   logEl.scrollTop = logEl.scrollHeight;
+  orTrialLoad();
+}
+
+/* ── Bảng kết quả phân loại thử OpenRouter (chỉ đọc bảng openrouter_trial) ── */
+const OR_VERDICT_LABEL = {
+  pass: ['✅ Đạt', '#86efac'], fail: ['⛔ Không đạt', '#fca5a5'],
+  error: ['⚠️ Lỗi gọi', '#fde68a'], skip: ['⏭ Bỏ qua', '#cbd5e1'],
+};
+function orEsc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+async function orTrialLoad() {
+  const tbody = document.getElementById('or-trial-tbody');
+  const cnt = document.getElementById('or-trial-counts');
+  const f = document.getElementById('or-trial-filter').value;
+  tbody.innerHTML = '<tr><td colspan="6" style="padding:6px;">Đang tải…</td></tr>';
+  let d;
+  try {
+    const url = API + '/daoanh/api/admin/openrouter-trial?limit=300' + (f ? '&verdict=' + encodeURIComponent(f) : '');
+    const r = await fetch(url, { headers: { 'X-Session-Token': token() } });
+    d = await r.json();
+  } catch (e) {
+    tbody.innerHTML = '<tr><td colspan="6" style="padding:6px;color:#fca5a5;">Lỗi tải: ' + orEsc(e.message) + '</td></tr>';
+    return;
+  }
+  if (!d.ok) {
+    tbody.innerHTML = '<tr><td colspan="6" style="padding:6px;color:#fca5a5;">' + orEsc(d.error || 'Lỗi') + '</td></tr>';
+    return;
+  }
+  const c = d.counts || {};
+  cnt.textContent = 'Tổng: pass ' + (c.pass || 0) + ' · fail ' + (c.fail || 0) +
+    ' · error ' + (c.error || 0) + ' · skip ' + (c.skip || 0) + '. Đây chỉ là phân loại thử, KHÔNG phải bản dịch.';
+  if (!d.rows.length) {
+    tbody.innerHTML = '<tr><td colspan="6" style="padding:6px;color:#94a3b8;">Chưa có kết quả.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = d.rows.map(row => {
+    const [label, color] = OR_VERDICT_LABEL[row.verdict] || [row.verdict, '#e5e7eb'];
+    const codes = (row.error_codes || []).map(orEsc).join(', ') || (row.error_text ? orEsc(row.error_text) : '—');
+    const draft = row.draft_json
+      ? '<details><summary style="cursor:pointer;">Xem nháp</summary><pre style="white-space:pre-wrap;max-height:240px;overflow:auto;font-size:11px;">' + orEsc(row.draft_json) + '</pre></details>'
+      : '—';
+    return '<tr style="border-bottom:1px solid #1e293b;vertical-align:top;">' +
+      '<td style="padding:4px;white-space:nowrap;">' + orEsc((row.created_at || '').replace('T', ' ').slice(0, 19)) + '</td>' +
+      '<td style="padding:4px;font-family:monospace;">' + orEsc(row.person_id) + '</td>' +
+      '<td style="padding:4px;font-size:11px;">' + orEsc(row.model || '—') + '</td>' +
+      '<td style="padding:4px;color:' + color + ';font-weight:600;white-space:nowrap;">' + label + '</td>' +
+      '<td style="padding:4px;">' + codes + '</td>' +
+      '<td style="padding:4px;">' + draft + '</td></tr>';
+  }).join('');
 }
 
 function psJobComplete() {
