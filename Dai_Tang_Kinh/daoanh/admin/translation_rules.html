@@ -211,7 +211,8 @@ function renderTermTable(rules, glossary) {
   const cnt = document.getElementById('term-count');
   const rows = [];
   // Nguồn 1: rule (translation_rules) — ép khi dịch nếu đúng mẫu và đang active
-  (rules || []).forEach(rule => {
+  // Chỉ rule loại "terminology" mới cần mẫu "Việt (漢字) là ..."; style/grammar/forbidden không thuộc bảng này.
+  (rules || []).filter(rule => rule.rule_type === 'terminology').forEach(rule => {
     const m = TERM_RE.exec(rule.rule_text || '');
     const [label, color] = rule.is_active === 0 && rule.status === 'active'
       ? ['⏸ Tạm tắt', '#cbd5e1']
