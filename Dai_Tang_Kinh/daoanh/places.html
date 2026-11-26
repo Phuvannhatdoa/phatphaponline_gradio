@@ -6230,7 +6230,12 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             // Prefer TTL verified formal name when available
             var base;
             if (n.display_name && n.display_name.is_formal_name && n.display_name.primary)
-                base = n.display_name.primary;
+                // Task 2026-11-26: panel (tiêu đề "Pháp hệ · …") đọc panel_label
+                // (tên 4 chữ tính từ DILA alt_names, KHÔNG copy nhãn TTL) nếu
+                // backend đã gắn; không có thì fallback về primary như cũ. Cây/
+                // canvas KHÔNG đọc hàm này cho nhãn node (xem TREE_LABEL — vẫn
+                // giữ nguyên primary), nên 2 nơi vẫn tách bạch.
+                base = n.display_name.panel_label || n.display_name.primary;
             else
                 base = _fmtPersonName(n.name_zh, n.name_vi) || n.id;
             // T507: CHỈ tab Cây TTL — đánh dấu nhân vật chưa có tên đầy đủ 4 chữ TTL.
@@ -6618,7 +6623,10 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
         function _qlNodeLabel(n) {
             if (!n) return '';
             var dn = n.display_name || {};
-            return (dn.is_formal_name && dn.primary) || n.name_vi || n.name_zh || n.id || '';
+            // Task 2026-11-26: quicklist "Đời thứ N - …" là panel, không phải
+            // canvas — đọc panel_label (4 chữ từ DILA alt_names) nếu có, fallback
+            // primary như cũ khi không tính được (xem _t530_attach_panel_label).
+            return (dn.is_formal_name && (dn.panel_label || dn.primary)) || n.name_vi || n.name_zh || n.id || '';
         }
 
         // Fetch ancestor-path rồi render quicklist. Abort fetch cũ nếu đang chạy.
