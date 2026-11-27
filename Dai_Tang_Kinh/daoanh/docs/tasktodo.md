@@ -344,6 +344,10 @@
 ## ACTIVE — In Progress
 
 
+### T531 — 2026-11-27 — OpenRouter dịch nháp + đánh dấu phiên âm chờ Admin xác minh
+> **[2026-11-27 · T531] Phê chuẩn kế hoạch 4 bước** 🔧 ĐANG LÀM (bước 0: plan + task xong, chưa sửa code). Task: `tasks/T531-openrouter-draft-flagged-terms.md`. Plan: `docs/plans/T531-openrouter-draft-flagged-terms.md`. Nội dung: OpenRouter dịch nháp, khớp glossary đã xác minh theo Hán chính xác, đánh highlight thuật ngữ chưa xác minh; Admin xác minh bằng lexicon/Phật Quang; lần dịch 2 không highlight từ đã xác minh. Không ghi translation_cache/translation_glossary; Pass chỉ do Admin. Worktree: `E:/claude-worktrees/t531-openrouter-draft-flagged` (nhánh `wt/t531-openrouter-draft-flagged`); ổ C bị khóa cho session nên worktree `wt_new` tạo ở `C:\Users\Nam Thien\.claude\worktrees\` không dùng được.
+
+
 ### T22 — 2026-10-05 — Sửa 1.440 event có năm thành lập BỊA ĐẶT (2 nguồn DILA)
 
 **Task:** `tasks/T22-nlp-fosi-zhi-founding-dates.md` (`in_progress`) ·
