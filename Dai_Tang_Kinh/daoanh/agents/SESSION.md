@@ -4,6 +4,60 @@ Cập nhật tự động sau mỗi phiên Build. Dùng để nối tiếp khôn
 
 ---
 
+## Phiên 2026-11-27 (T531 — QA thiết kế 5 vòng + tích hợp report + kế hoạch code)
+
+**Loại phiên:** QA thiết kế và cập nhật tài liệu. **Không** sửa code, không ghi DB, không gọi model, không chạy test, không commit.
+**Worktree:** `E:/claude-worktrees/t531-openrouter-draft-flagged` (HEAD `5124e98a`, có thay đổi chưa commit từ trước).
+**Người tham gia:** Claude (Orca, model `claude-opus-5-5`) và Codex coordinator. Trao đổi qua Orca, Admin không cần chuyển tay.
+
+### ✅ Đã hoàn thành
+1. **QA thiết kế 5 vòng giữa Claude và Codex**, đóng không còn bất đồng. Các tin Orca: `msg_ddeb78c24fad`, `msg_0697eb916fba`, `msg_30dcd661d621`, `msg_bd5f3a851489`, `msg_be83e4ebf19f`.
+2. **Admin phê chuẩn thiết kế** ("phe chuan de xuat nay"). Lời phê chuẩn do Codex chuyển qua tin `msg_29bdf85bdfe2`; Claude không trực tiếp thấy Admin gõ.
+   - B8 phương án 1: thuật ngữ chỉ hết highlight khi có bản ghi duyệt của Admin, kèm chứng cứ, phạm vi và thời điểm. Từ điển, `is_locked` và nguồn gốc LLM chỉ là chứng cứ hỗ trợ.
+   - B7: lịch sử quyết định bản nháp chỉ thêm dòng (append-only), gắn `draft_id` và hash.
+   - B9: cơ chế duyệt thuật ngữ riêng, phê chuẩn về nguyên tắc. Schema chờ H1.
+   - Pilot chỉ dùng `partial`/`unverified`, không dùng `full`.
+   - Phê chuẩn thiết kế **không** cho phép chạy pilot, ghi DB, migrate, gọi model hay triển khai code.
+3. **Cập nhật tài liệu** (chỉ 2 file, sửa theo anchor; trước khi sửa đã kiểm không có xung đột):
+   - `Dai_Tang_Kinh/daoanh/docs/plans/T531-openrouter-draft-flagged-terms.md`: nâng lên v3. Thêm bản ghi phê chuẩn; sửa S1 (§1, §2, §8, §11, §17 không còn coi `is_locked=1` là đã xác minh) và S2 (§7 bỏ `full`). Thêm quy tắc C1, C2, C5, C6, G1, G2, quy tắc rút duyệt. Thêm **§18** (sổ QA) và **§19** (kế hoạch code theo giai đoạn).
+   - `Dai_Tang_Kinh/daoanh/docs/plans/T531-qa-checklist.md`: cập nhật trạng thái; A#3 gắn C4; A#6 viết lại theo B9; A#8 gắn C1, C2; cập nhật B1, B4, B7, B8, B9; thêm **Nhóm C**. Các mục lệch cũ giữ nguyên.
+   - `app.py` không bị đụng tới (diff vẫn +213/-2 như trước phiên).
+
+### 🔴 Phát hiện QA, tất cả ĐANG MỞ, chưa sửa (chi tiết ở §18 đặc tả)
+- **C1:** highlight chỉ đánh lần đầu; không định vị được thì bỏ qua không báo (`or_draft_rules.py:69-86`).
+- **C2:** thuật ngữ nhiều âm không được đánh dấu; prompt bắt model chọn (`or_draft_rules.py:130-137`, `app.py:24541`).
+- **C3:** review ghép theo row id, không theo `draft_id`/hash (`app.py:24588`, `24638-24640`).
+- **C4:** model review lấy từ request (`app.py:24662`, `24598`).
+- **C5:** glossary khớp substring (`or_draft_rules.py:102-114`).
+- **C6:** review dùng quy tắc hiện hành thay vì snapshot của nháp (`app.py:24594`).
+- **C7:** lượt blocked/error không có bản ghi kiểm toán.
+- **G1–G4 (lỗ hổng thiết kế):** `decided_by` do server cấp; ID đoạn và reported review coverage; căn chỉnh Hán–Việt; dạng bản ghi kiểm toán.
+- Các mục lệch cũ trong checklist vẫn còn: A#6, 9, 12, 14–17, 19, 20, 22, 24 và Nhóm B.
+
+### ⏸️ Đang dở / chưa xác minh
+- **H1:** schema DB thật chưa đọc. Đang chặn DDL cho B7, B9 và bản ghi kiểm toán.
+- **H2:** dịch vụ đăng nhập `127.0.0.1:5001` có trả danh tính/role không. Đang chặn endpoint quyết định và UI.
+- **H3:** hook chặn lệnh đọc DB, chưa rõ nguyên nhân. Ngoài T531, không sửa hook.
+- **H4:** 54 test mới là tự kiểm (bundle r3), chưa chạy lại độc lập.
+- Ngoài kế hoạch code: B6 (phân loại thực thể), gold set cấp đoạn, quota OpenRouter.
+
+### 📋 Todo tiếp theo (theo §19 đặc tả; chưa giao coder)
+1. **GĐ0 (chỉ đọc):** xác minh H1, H2, H4. Chạy test cần Admin cho phép. Bị từ chối thì ghi nguyên văn lỗi, không lách.
+2. **GĐ1 (đề xuất làm trước; không cần DB hay auth):** `or_draft_rules.py` và `tests/test_or_draft_rules.py`. Gồm C1, C2, C5, CJK Ext (A#12), neo lỗi theo nguồn kèm hàm tách đoạn (A#16-17), `partial`/`unverified`, bỏ `codex_recommended`. **Chờ Admin duyệt giao coder.**
+3. GĐ2: `app.py`: C3, C4, C6, A#14. Test cô lập với model giả lập.
+4. GĐ3: provenance thật trong `openrouter_client.py` (A#20, A#21).
+5. GĐ4: tạo bảng B7, B9 và bản ghi kiểm toán. Cần H1; migrate trên DB thật phải duyệt riêng.
+6. GĐ5: endpoint quyết định/duyệt và UI. Cần H2; bằng chứng bằng click thật, ảnh chụp, log mạng.
+7. GĐ6: pilot (live), cần phê duyệt riêng.
+
+### ⚠️ Lưu ý cho phiên sau
+- Không coi 54 test tự kiểm là bằng chứng đạt.
+- Không khẳng định mọi bản nháp trong DB đều thiếu snapshot quy tắc: mới đọc một đường code, chưa kiểm dữ liệu.
+- Ứng viên do model đề xuất không phải phát hiện độc lập; T531 không có `full`; cổng Codex nằm ngoài điều kiện hoàn thành T531.
+- Trần QA mặc định từ nay là 5 vòng (Admin 2026-11-27).
+
+---
+
 ## Phiên 2026-10-09A (PTDA-RUNTIME-UNBLOCK-01 — Final QA Report)
 
 ### ✅ RUNTIME-UNBLOCK — Verdict: **QA_PASS**
