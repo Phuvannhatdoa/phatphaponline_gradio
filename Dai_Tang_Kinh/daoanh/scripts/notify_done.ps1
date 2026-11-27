@@ -17,21 +17,30 @@ param(
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 # Không truyền -Image: chọn ngẫu nhiên 1 file .png trong static\notify\mascots (thêm/bớt ảnh trong thư mục là đủ, không sửa code).
-# Không chọn lại ảnh của lần trước (nhớ trong %LOCALAPPDATA%\notify_done\last_mascot.txt, ngoài repo).
+# Ưu tiên ảnh chưa hiện trong chu kỳ hiện tại, nên ảnh mới thêm vào sẽ hiện trong vòng 1 chu kỳ.
+# Khi đã hiện hết thì bắt đầu chu kỳ mới, và không chọn lại ảnh vừa hiện.
+# Trạng thái lưu trong %LOCALAPPDATA%\notify_done\last_mascot.txt (ngoài repo), mỗi dòng 1 tên ảnh.
 # Thư mục rỗng hoặc không tồn tại thì dùng tieu_thien_avatar.png.
 if (-not $Image) {
   $mascotDir = Join-Path (Split-Path -Parent $here) "static\notify\mascots"
   $stateFile = Join-Path $env:LOCALAPPDATA "notify_done\last_mascot.txt"
   $pool = @(Get-ChildItem -LiteralPath $mascotDir -Filter *.png -File -ErrorAction SilentlyContinue)
-  $last = ""
-  try { if (Test-Path -LiteralPath $stateFile) { $last = (Get-Content -LiteralPath $stateFile -Raw).Trim() } } catch {}
-  $choices = @($pool | Where-Object { $_.Name -ne $last })
-  if ($choices.Count -eq 0) { $choices = $pool }
-  if ($choices.Count -gt 0) {
-    $Image = ($choices | Get-Random).FullName
+  $shown = @()
+  try { if (Test-Path -LiteralPath $stateFile) { $shown = @(Get-Content -LiteralPath $stateFile | Where-Object { $_ }) } } catch {}
+  $names = @($pool | ForEach-Object { $_.Name })
+  $unseen = @($names | Where-Object { $shown -notcontains $_ })
+  if ($unseen.Count -eq 0) {
+    $last = if ($shown.Count -gt 0) { $shown[-1] } else { "" }
+    $shown = @($last)
+    $unseen = @($names | Where-Object { $_ -ne $last })
+    if ($unseen.Count -eq 0) { $unseen = $names }
+  }
+  if ($unseen.Count -gt 0) {
+    $pick = $unseen | Get-Random
+    $Image = Join-Path $mascotDir $pick
     try {
       New-Item -ItemType Directory -Force -Path (Split-Path -Parent $stateFile) | Out-Null
-      Set-Content -LiteralPath $stateFile -Value (Split-Path -Leaf $Image) -Encoding UTF8
+      Set-Content -LiteralPath $stateFile -Value @($shown + $pick) -Encoding UTF8
     } catch {}
   }
   else { $Image = Join-Path $mascotDir "tieu_thien_avatar.png" }
