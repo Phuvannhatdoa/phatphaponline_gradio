@@ -4,25 +4,28 @@
 
   Dùng (RC hoặc Hermes gọi khi xong task):
     powershell -ExecutionPolicy Bypass -File scripts\notify_done.ps1 -Title "T404 Done" -Message "BUG-034 ô Search"
-  Tham số: -Title, -Message, -Image (mặc định: ngẫu nhiên trong static\notify\mascots), -Url (mở khi click phải), -NoSound
+  Tham số: -Title, -Message, -Image (mặc định: ngẫu nhiên trong -MascotDir), -MascotDir (mặc định thư mục Dropbox), -Url (mở khi click phải), -NoSound
 #>
 param(
   [string]$Title = "Task Done",
   [string]$Message = "",
   [string]$Image = "",
+  [string]$MascotDir = "C:\Dropbox\Google Drive 2014\Ico\Tieu Thien AI",
   [string]$Url = "http://127.0.0.1:8080/dashboard/dashboard_process.html",
   [switch]$NoSound,
   [switch]$Child
 )
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-# Không truyền -Image: chọn ngẫu nhiên 1 file .png trong static\notify\mascots (thêm/bớt ảnh trong thư mục là đủ, không sửa code).
+# Không truyền -Image: chọn ngẫu nhiên 1 file .png trong -MascotDir (thêm/bớt ảnh trong thư mục là đủ, không sửa code).
 # Ưu tiên ảnh chưa hiện trong chu kỳ hiện tại, nên ảnh mới thêm vào sẽ hiện trong vòng 1 chu kỳ.
 # Khi đã hiện hết thì bắt đầu chu kỳ mới, và không chọn lại ảnh vừa hiện.
 # Trạng thái lưu trong %LOCALAPPDATA%\notify_done\last_mascot.txt (ngoài repo), mỗi dòng 1 tên ảnh.
-# Thư mục rỗng hoặc không tồn tại thì dùng tieu_thien_avatar.png.
+# Thư mục rỗng hoặc không tồn tại thì dùng tieu_thien_avatar.png trong repo.
 if (-not $Image) {
-  $mascotDir = Join-Path (Split-Path -Parent $here) "static\notify\mascots"
+  # Lấy ảnh từ -MascotDir (mặc định: thư mục Dropbox). Không có thì dùng static\notify\mascots trong repo.
+  $repoMascots = Join-Path (Split-Path -Parent $here) "static\notify\mascots"
+  $mascotDir = if ($MascotDir -and (Test-Path -LiteralPath $MascotDir)) { $MascotDir } else { $repoMascots }
   $stateFile = Join-Path $env:LOCALAPPDATA "notify_done\last_mascot.txt"
   $pool = @(Get-ChildItem -LiteralPath $mascotDir -Filter *.png -File -ErrorAction SilentlyContinue)
   $shown = @()
@@ -43,7 +46,7 @@ if (-not $Image) {
       Set-Content -LiteralPath $stateFile -Value @($shown + $pick) -Encoding UTF8
     } catch {}
   }
-  else { $Image = Join-Path $mascotDir "tieu_thien_avatar.png" }
+  else { $Image = Join-Path $repoMascots "tieu_thien_avatar.png" }
 }
 
 # Lần gọi đầu: tự chạy lại ở tiến trình riêng (STA, ẩn cửa sổ console) rồi trả về ngay, không chặn agent.
