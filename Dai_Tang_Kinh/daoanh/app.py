@@ -7044,6 +7044,61 @@ def _t506_dila_only_display_name(conn, person_id, node=None):
     }
 
 
+# Bug verify "Cây Marcus node tên 4 chữ lệch Hán 2 chữ" (2026-11-27, ví dụ
+# A004015 "Nam Nhạc Hoài Nhượng" 4 từ cạnh Hán "懷讓" 2 ký tự) — cùng nguyên
+# nhân T506 từng vá cho tab Cây DILA: api_monk_lineage_tree()/
+# api_monk_ancestor_spine()/api_monk_ancestor_path() với view_name=='marcus'
+# đều rơi vào nhánh else dùng _t412_resolve_display_name() (tra TTL full-name
+# index qua _t412_get_index() TRƯỚC, vd rdfs:label@vi của
+# data/ttl/TS-Nam-Nhac-Hoai-Nhuong.ttl = "Nam Nhạc Hoài Nhượng") — đúng cho
+# tab Cây TTL nhưng SAI cho tab Cây Marcus: node/secondary (Hán) vẫn lấy từ
+# marcus_reference.label (2 ký tự, qua _t86_person_info) nên Việt/Hán lệch
+# số từ/ký tự trên cùng 1 node.
+#
+# Hàm này là bản tương đương _t506_dila_only_display_name() nhưng nguồn DUY
+# NHẤT là `marcus_reference` (label=Hán, label_vi=Việt), keyed theo
+# node_id=person_id — ĐÚNG quy ước node_id đã dùng xuyên suốt codebase cho
+# nguồn Marcus (_t86_person_info(), _t86_neighbors(): "mọi marcus node id đều
+# ánh xạ ngược... node id == person id trong dataset này"). Không tra TTL/
+# vn_person_authority/person_display_names — những nguồn đó cho ra tên 4 chữ
+# không khớp số ký tự Hán hiển thị cùng node. Không có row Marcus (person
+# không nằm trong marcus_reference) → fallback về node đã có sẵn (name_vi/
+# name_zh do _t86_person_info gắn), cuối cùng fallback person_id — không suy
+# đoán, không ghép thêm chữ.
+def _t506_marcus_only_display_name(conn, person_id, node=None):
+    """Tab Cây Marcus (lineage-tree?trees=marcus, và ancestor-spine/
+    ancestor-path cùng trees=marcus) CHỈ hiển thị tên có nguồn Marcus
+    (marcus_reference.label/label_vi), KHÔNG lấy tên từ TTL hay DILA
+    alt_names/vn_person_authority 4 chữ."""
+    node = node or {}
+    mrow = conn.execute(
+        "SELECT label, label_vi FROM marcus_reference WHERE node_id=?", (person_id,)
+    ).fetchone()
+    auth_zh = (mrow['label'] if mrow else None) or node.get('name_zh') or ''
+    # label_vi có thể == label (chưa có phiên âm riêng) — khi đó coi như
+    # không có tên Việt Marcus, giống guard trong _t86_person_info().
+    auth_vi = ''
+    if mrow and mrow['label_vi'] and mrow['label_vi'] != auth_zh:
+        auth_vi = mrow['label_vi']
+    if not auth_vi:
+        auth_vi = node.get('name_vi') or ''
+    primary = auth_vi or auth_zh or person_id
+    secondary = auth_zh if auth_vi and auth_zh != auth_vi else ''
+    return {
+        'primary': primary,
+        'secondary': secondary,
+        'authority_primary': auth_vi,
+        'authority_secondary': auth_zh,
+        'source_type': 'marcus',
+        'source_file': '',
+        'verification_status': 'marcus_raw',
+        'is_formal_name': False,
+        'name_source': 'MARCUS',
+        'ttl_candidates': [],
+        'ttl_conflict': [],
+    }
+
+
 # BUG-059 (2026-11-21): helper dùng chung cho MỌI route tab "Cây DILA" (trees=dila)
 # cần hiện tên 4 chữ từ SQLite — trước đây khối ép is_formal_name=True + nâng
 # alt_name 4 chữ (BUG-057, 2026-11-20) chỉ được viết inline trong
@@ -7162,6 +7217,77 @@ def _t530_dila_tree_primary_2char(conn, person_id, display_name):
     dn = dict(display_name)
     dn['is_formal_name'] = True
     _t530_dila_tail_trim_readonly(dn)
+    return dn
+
+
+# Bug verify "Cây Marcus node tên 4 chữ lệch Hán 2 chữ" (2026-11-27) — khảo
+# sát toàn bộ marcus_reference (18123 cặp label/label_vi khác nhau) chỉ ra
+# ĐÚNG 5 cặp lệch số từ Việt / số ký tự Hán, cả 2 HƯỚNG:
+#   - label 2 ký tự / label_vi 4 từ (như DILA: A001897 'Bách Trượng Hoài
+#     Hải'/'懷海' — label_vi "giàu" hơn label) → dùng lại
+#     _t530_dila_tail_trim_readonly (hàm đó chỉ đọc authority_primary/
+#     authority_secondary, không phân biệt nguồn, tái dùng được nguyên vẹn).
+#   - label 4 ký tự / label_vi 2 từ (NGƯỢC HƯỚNG, vd A003654 label='大醫道信'
+#     4 ký tự gồm thụy hiệu '大醫' (Đại Y) + pháp danh '道信', nhưng
+#     label_vi='Đạo Tín' 2 từ chỉ pháp danh — label "giàu" hơn label_vi) →
+#     cần hàm MỚI _t530_marcus_secondary_tail_trim_readonly() ngay dưới, vì
+#     _t530_dila_tail_trim_readonly chỉ xử lý hướng primary giàu hơn
+#     secondary, không xử lý hướng ngược.
+def _t530_marcus_secondary_tail_trim_readonly(dn):
+    """Bản ĐỐI XỨNG của _t530_dila_tail_trim_readonly() — khi
+    authority_secondary (Hán, marcus_reference.label) có NHIỀU ký tự hơn số
+    từ của authority_primary (Việt, marcus_reference.label_vi), thử lấy
+    ĐOẠN CUỐI của secondary (đúng bằng số từ Việt) rồi so phiên âm Hán-Việt
+    charwise (CHỈ ĐỌC _t530_charwise_readonly — cùng bảng hanviet_fallback/
+    CUSTOM_HANVIET/_T530_CHAR_OVERRIDE, không gọi LLM, không ghi
+    missing_hanzi) với chính primary. Khớp CHÍNH XÁC thì cắt `secondary` về
+    đúng đoạn đó (authority_secondary gốc giữ nguyên để audit/tooltip, cùng
+    quy ước với _t530_dila_tail_trim_readonly chỉ sửa `primary` không sửa
+    `authority_primary`).
+
+    Không khớp → KHÔNG đoán, giữ nguyên, để lộ mismatch thật. Case đã xác
+    minh (2026-11-27): A010413 marcus_reference.label='佛窟惟則' nhưng
+    label_vi='Hoài Nhượng' — đây là LỖI DỮ LIỆU MARCUS GỐC (label_vi bị gán
+    trùng với tên của A004015 "Hoài Nhượng", không liên quan '佛窟惟則' =
+    phiên âm đúng phải là 'Phật Quật Duy Tắc'); tail '惟則' charwise ra 'Duy
+    Tắc' ≠ 'Hoài Nhượng' nên hàm KHÔNG cắt, node A010413 vẫn hiện mismatch
+    (xem báo cáo — ngoài phạm vi sửa code hiển thị, KHÔNG sửa
+    marcus_reference). Sửa dn IN-PLACE, trả True nếu đã cắt được."""
+    name_zh = (dn.get('authority_secondary') or '').strip()
+    name_vi = (dn.get('authority_primary') or '').strip()
+    words = name_vi.split()
+    if (name_zh and words and len(name_zh) > len(words)
+            and all('一' <= c <= '鿿' for c in name_zh)):
+        tail_zh = name_zh[-len(words):]
+        cw = _t530_charwise_readonly(tail_zh)
+        if cw and cw.strip().lower() == name_vi.strip().lower():
+            dn['secondary'] = tail_zh
+            dn['name_source'] = 'MARCUS'
+            dn['verification_status'] = 'marcus_tail_trim_label_richer_than_label_vi'
+            return True
+    return False
+
+
+# node CHỈ dùng tên chính đúng số ký tự Hán: số từ Việt Line 1 = số ký tự
+# Hán Line 2 (cùng nguyên tắc _t530_dila_tree_primary_2char() ngay trên)
+# nhưng áp cho view_name=='marcus' thay vì 'dila'. Nhận display_name đã tính
+# bởi _t506_marcus_only_display_name() (marcus_reference, KHÔNG qua TTL/
+# vn_person_authority 4 chữ). Ép is_formal_name=True để
+# _t86NodeLabel/_qlNodeLabel ở places.html tin display_name.primary, không
+# rơi về node.name_vi cấp node (có thể lẫn tên TTL 4 chữ — lý do gốc của bug
+# này). KHÔNG có bước "nâng alt_name 4 chữ" — Marcus không có bảng alt_names
+# riêng như DILA (persName type="alternative"); chạy CẢ HAI hướng tail-trim
+# read-only ở trên (2 điều kiện words>chars / chars>words loại trừ nhau,
+# không xung đột khi gọi cả hai) — CHỈ cắt khi phiên âm Hán-Việt từng ký tự
+# khớp CHÍNH XÁC, không khớp thì GIỮ NGUYÊN (không đoán, không copy phiên âm
+# Marcus nếu số ký tự Hán không khớp — đúng yêu cầu an toàn của task). KHÔNG
+# đổi cây DILA/overlay/TTL/consensus mặc định — chỉ dùng ở các call site
+# view_name=='marcus'.
+def _t530_marcus_tree_primary_2char(conn, person_id, display_name):
+    dn = dict(display_name)
+    dn['is_formal_name'] = True
+    _t530_dila_tail_trim_readonly(dn)
+    _t530_marcus_secondary_tail_trim_readonly(dn)
     return dn
 
 
@@ -7854,6 +7980,13 @@ def api_monk_lineage_tree(dila_id):
                 # được gắn riêng ở _t530_attach_panel_label() ngay dưới, không đổi.
                 nd['display_name'] = _t530_dila_tree_primary_2char(
                     conn, pid, _t506_dila_only_display_name(conn, pid, nd))
+            elif view_name == 'marcus':
+                # Bug verify "Cây Marcus node tên 4 chữ lệch Hán 2 chữ" (2026-11-27):
+                # cùng nguyên tắc tab Cây DILA ngay trên nhưng nguồn Marcus
+                # (marcus_reference), KHÔNG tra TTL/vn_person_authority 4 chữ như
+                # nhánh else cũ (_t412_resolve_display_name) đã làm trước đây.
+                nd['display_name'] = _t530_marcus_tree_primary_2char(
+                    conn, pid, _t506_marcus_only_display_name(conn, pid, nd))
             elif view_name == 'overlay':
                 nd['display_name'] = _t530_overlay_display_name_b(conn, pid, nd)
             else:
@@ -8011,6 +8144,14 @@ def api_monk_ancestor_spine(dila_id):
             if _sp_view == 'dila':
                 dn = _t530_dila_tree_primary_2char(
                     conn, pid, _t506_dila_only_display_name(conn, pid, info))
+            elif _sp_view == 'marcus':
+                # Bug verify "Cây Marcus node tên 4 chữ lệch Hán 2 chữ" (2026-11-27)
+                # — đồng bộ với nhánh view_name=='marcus' của api_monk_lineage_tree()
+                # ngay trên (cùng lý do: nhánh else cũ ở đây gọi
+                # _t412_resolve_display_name(), tra TTL 4 chữ trước, lệch với Hán 2
+                # ký tự marcus_reference.label hiển thị cùng node).
+                dn = _t530_marcus_tree_primary_2char(
+                    conn, pid, _t506_marcus_only_display_name(conn, pid, info))
             elif _sp_view == 'overlay':
                 dn = _t530_overlay_display_name_b(conn, pid, info)
             else:
@@ -8609,6 +8750,12 @@ def api_monk_ancestor_path(dila_id):
                 # có thể lẫn marcus_reference).
                 info['display_name'] = _t530_dila_tree_primary_2char(
                     conn, nid, _t506_dila_only_display_name(conn, nid, info))
+            elif view_name == 'marcus':
+                # Bug verify "Cây Marcus node tên 4 chữ lệch Hán 2 chữ" (2026-11-27)
+                # — đồng bộ quicklist "Pháp hệ" với canvas/center ở
+                # api_monk_lineage_tree() (xem docstring _t530_marcus_tree_primary_2char).
+                info['display_name'] = _t530_marcus_tree_primary_2char(
+                    conn, nid, _t506_marcus_only_display_name(conn, nid, info))
             elif view_name == 'overlay':
                 info['display_name'] = _t530_overlay_display_name_b(conn, nid, info)
             else:
