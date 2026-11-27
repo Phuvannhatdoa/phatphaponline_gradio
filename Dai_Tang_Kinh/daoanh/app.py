@@ -7988,11 +7988,41 @@ def api_monk_ancestor_spine(dila_id):
         _sp_overlay = request.args.get('overlay', '0') == '1'
         _sp_view = 'overlay' if _sp_overlay else (_sp_trees[0] if _sp_trees else None)
 
+        # Bug verify "Cây DILA vẫn hiện tên 4 chữ trên node sau khi đi qua
+        # Ancestor Spine" (2026-11-27): khối chọn display_name ở trên (dùng để
+        # xác định thầy đi theo ĐÚNG view nguồn qua _t426_neighbors_view) chỉ
+        # sửa cạnh (edges), KHÔNG sửa tên hiển thị của node — 2 dòng
+        # `cur_person['display_name'] = _t412_resolve_display_name(...)` /
+        # `last_person['display_name'] = ...` dưới đây vẫn gọi thẳng resolver
+        # TTL-trước (tra TTL/vn_person_authority, có thể trả danh hiệu như
+        # "Tôn Giả …") bất kể _sp_view. Khi tab Cây DILA (trees=dila) mở rộng
+        # quá up=6 của /lineage-tree (nút "+1 đời" hoặc merge spine lúc tải
+        # trang), các node mới (vd A003654 Đạo Tín, A001361 Bồ Đề Đạt Ma) đi
+        # qua ĐÚNG đường này — nên node vẫn hiện tên 4 chữ dù
+        # /lineage-tree và /ancestor-path (đã sửa ở commit 01e1d283) đã đúng.
+        # Fix: cùng rẽ nhánh view_name như 2 endpoint kia (KHÔNG đổi cách chọn
+        # cạnh/thầy ở trên) — 'dila' dùng _t530_dila_tree_primary_2char (tên
+        # chính 2 chữ, số từ Việt = số ký tự Hán), 'overlay' dùng
+        # _t530_overlay_display_name_b, còn lại (None/marcus/ttl) giữ
+        # _t412_resolve_display_name như cũ. Gắn thêm panel_label để đồng bộ
+        # với node do /lineage-tree trả (tooltip/inspector dùng _t86NodeLabel
+        # đọc panel_label trước primary).
+        def _sp_resolve_display_name(pid, info):
+            if _sp_view == 'dila':
+                dn = _t530_dila_tree_primary_2char(
+                    conn, pid, _t506_dila_only_display_name(conn, pid, info))
+            elif _sp_view == 'overlay':
+                dn = _t530_overlay_display_name_b(conn, pid, info)
+            else:
+                dn = _t412_resolve_display_name(conn, pid, info)
+            _t530_attach_panel_label(conn, pid, dn)
+            return dn
+
         while hops < max_hops:
             cur_person = _t86_person_info(conn, cur)
             cur_person['conflicts'] = _t86_person_conflict(conn, cur)
             cur_person['origin_place'] = _t86_origin_place(conn, cur)
-            cur_person['display_name'] = _t412_resolve_display_name(conn, cur, cur_person)
+            cur_person['display_name'] = _sp_resolve_display_name(cur, cur_person)
             nodes.setdefault(cur, cur_person)
 
             if _sp_view:
@@ -8047,7 +8077,7 @@ def api_monk_ancestor_spine(dila_id):
         last_person = _t86_person_info(conn, cur)
         last_person['conflicts'] = _t86_person_conflict(conn, cur)
         last_person['origin_place'] = _t86_origin_place(conn, cur)
-        last_person['display_name'] = _t412_resolve_display_name(conn, cur, last_person)
+        last_person['display_name'] = _sp_resolve_display_name(cur, last_person)
         nodes.setdefault(cur, last_person)
 
         return jsonify({
