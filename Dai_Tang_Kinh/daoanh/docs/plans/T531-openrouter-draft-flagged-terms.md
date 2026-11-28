@@ -2,7 +2,7 @@
 
 Task: `tasks/T531-openrouter-draft-flagged-terms.md`.
 
-**Trạng thái đặc tả: BẢN v3 (2026-11-27). THIẾT KẾ ĐÃ ĐƯỢC ADMIN PHÊ CHUẨN; CHƯA TRIỂN KHAI.**
+**Trạng thái đặc tả: BẢN v5 (2026-11-28; v4 bị thay thế bởi bản ghi v5; v3 gốc 2026-11-27 giữ nguyên các mục khác). THIẾT KẾ ĐÃ ĐƯỢC ADMIN PHÊ CHUẨN; CHƯA TRIỂN KHAI.**
 Admin đã phê chuẩn đề xuất ban đầu (mục tiêu, Codex chỉ sau khi không còn highlight, UI dịch tuần tự và song ngữ). Bản v3 thay thế mọi mục trước nếu mâu thuẫn. Không có mục nào trong file này là bằng chứng code đạt.
 
 ### Bản ghi phê chuẩn thiết kế (2026-11-27)
@@ -14,6 +14,66 @@ Admin đã phê chuẩn đề xuất ban đầu (mục tiêu, Codex chỉ sau kh
   4. **Phạm vi pilot:** bước kiểm giới hạn chạy xong thì `partial`; bước kiểm lỗi hoặc không chạy thì `unverified`. **Không** dùng `full`.
 - **Ngoài phạm vi phê chuẩn:** chạy pilot, ghi DB, migrate, gọi model, triển khai code. Mỗi việc này cần phê duyệt riêng.
 
+### Bản ghi v5 (2026-11-28): chính sách runtime OpenRouter Free-only (thay thế bản v4)
+- **Nguồn:** Admin chỉ đạo qua Orca (tin dispatch "T531: chính sách OpenRouter Free-only cho runtime"). Chỉ cập nhật tài liệu; không đổi code, cấu hình runtime, DB, test, lệnh gọi model hay phiên OpenCode.
+- **Bản v4 bị thay thế.** Đề xuất `gpt-5.4-mini-2026-03-17` và mức suy luận `medium`/`high` không còn hiệu lực. **T531 không dùng OpenAI API.** Mọi lệnh gọi model trong ứng dụng đi qua OpenRouter, chỉ dùng model miễn phí đã ghim.
+- **Codex và Claude Code** là công cụ trả phí, mỗi bên 20 đơn vị đặt lại sau 5 giờ (theo người dùng cung cấp, chưa xác minh). Chúng dùng cho QA mã và đặc tả, **không** dùng cho suy luận runtime của ứng dụng.
+- **Model kiểm nghĩa (QA nghĩa, thay Ling):** `nvidia/nemotron-3.5-lightning:free`, qua OpenRouter, ghim ID đầy đủ, không fallback. Vai trò: chỉ nêu lỗi có bằng chứng neo vào đoạn nguồn. **Không** xác minh thuật ngữ, **không** gỡ highlight, **không** cấp PASS.
+- **Model nháp:** giữ `baidu/ernie-5.5-flash-preview:free` (ghim ID, không fallback). Không có quyết định Admin khác về model nháp trong spec.
+- **Cấm `openrouter/free` trong đường pilot và production.** Lý do: nó chọn ngẫu nhiên giữa các model miễn phí thay đổi, nên không có provenance cố định. Chỉ cho phép dùng như công cụ thăm dò thủ công, gắn nhãn rõ "thăm dò", và đầu ra không bao giờ mang provenance của T531.
+- **Preflight chỉ đọc, bắt buộc trước mỗi lượt chạy thật:** kiểm model có trong catalog OpenRouter và còn miễn phí; kiểm hạn mức của tài khoản OpenRouter. Model vắng mặt, hoặc không kiểm được, thì trạng thái là **BLOCKED**. **Không tự động thay model.**
+- **Hạn mức OpenRouter tách biệt** với đơn vị Codex và Claude Code. Không ghi con số hạn mức OpenRouter là sự thật nếu chưa có bằng chứng từ tài khoản.
+- **Mức suy luận:** không được quy định trong spec v5. Nếu adapter gửi tham số này, giá trị gửi đi phải ghi trong provenance.
+- **Ràng buộc không đổi:** model kiểm nghĩa chỉ nêu lỗi có bằng chứng neo vào đoạn nguồn. Chất lượng vẫn phải đánh giá bằng gold set độc lập và người duyệt có thẩm quyền.
+- **Chênh lệch spec–code còn lại:** `REVIEW_MODELS` vẫn ghim Ling; endpoint vẫn nhận tên model từ request (xem checklist mục 3 và C4). Chưa sửa.
+
+### Bản ghi v6 (2026-11-28): pool OpenRouter Free và cổng quota trước pilot
+- **Nguồn:** Admin chỉ đạo qua Orca (tin dispatch "T531: pool OpenRouter Free và cổng quota 1000 trước pilot"). Chỉ cập nhật tài liệu. Không gọi API tài khoản, không gọi model, không lộ khóa; không đổi phạm vi GĐ1 đang chạy.
+- **Pool là registry ứng viên đã duyệt, không phải định tuyến hay fallback tự động.** Mỗi lượt được lưu chỉ ghim đúng một model ID yêu cầu.
+- **Ứng viên ban đầu:**
+  - Nháp: `baidu/ernie-5.5-flash-preview:free`.
+  - Kiểm nghĩa chính: `nvidia/nemotron-3.5-lightning:free`.
+  - Leo thang / nghiên cứu: `nvidia/nemotron-3-ultra:free`, chỉ được dùng sau khi một benchmark có kiểm soát duyệt prompt và vai trò của nó.
+- **`openrouter/free` bị cấm trong pilot và production.**
+- **Cổng quota trước pilot (bắt buộc, chỉ đọc):** một yêu cầu metadata khóa API có xác thực, chỉ đọc. Chỉ ghi các trường an toàn: `free_model_daily_requests.limit`, `used`, `remaining`, và thời điểm reset/chính sách UTC nếu API trả về. **Không bao giờ ghi hay hiển thị khóa API.**
+  - Con số 1000 request/ngày là **chưa xác minh** cho đến khi `limit` trả về đúng 1000.
+  - Thiếu, lỗi, hoặc không rõ kết quả: **BLOCKED**.
+  - Ngân sách pilot cấu hình phải ≤ `remaining` đã xác minh, trừ phần dự trữ cho retry. **Không hard-code 1000.** Nếu trả về 50 hoặc số khác, phải hiển thị đúng số đó.
+- **Khả dụng của model miễn phí** phải được kiểm tra cho từng model ghim tại thời điểm mỗi lượt chạy. **Không thay model khác một cách im lặng.**
+- **Ranh giới bằng chứng cho ERNIE:** khả năng tiếng Trung khiến ERNIE là ứng viên nháp hợp lý. Tuy nhiên hiện chưa có bằng chứng nào xác lập độ chính xác với Hán văn cổ điển và Phật học. Mọi tuyên bố về chất lượng dịch phải dựa trên một bộ gold set nhỏ do chuyên gia duyệt.
+- **Chỉ dẫn GĐ2 được bổ sung (bản nháp, chưa gửi):** xem mục 19, GĐ2, phần "Bổ sung v6".
+
+### Bản ghi v7 (2026-11-28): hai chế độ runtime pilot_free và production_paid
+- **Nguồn:** Admin chỉ đạo qua Orca (tin dispatch "T531: ghi hai chế độ pilot_free và production_paid"). Chỉ cập nhật tài liệu. Không đổi code, DB, test, cấu hình runtime, quota, lệnh gọi OpenRouter hay tác vụ OpenCode.
+
+**Chế độ `pilot_free`** (mặc định cho đến khi có phê duyệt khác):
+- Kiểm: hợp đồng nguồn, giao diện, provenance, các model OpenRouter Free đã ghim, xử lý lỗi và trạng thái BLOCKED, và một bộ gold set nhỏ.
+- **Không** phát sinh chi phí model trả phí. **Không** chạy batch.
+- **Không** được coi kết quả smoke là bằng chứng chất lượng dịch thương mại.
+
+**Chế độ `production_paid`** (chỉ là kế hoạch; cần phê duyệt riêng, sau này):
+- Dịch lại thương mại bằng khóa API trả phí và một model đã chọn sau benchmark.
+- Tạo **artifact và lượt chạy mới, bất biến**. **Không bao giờ ghi đè** artifact của pilot.
+- Mọi lượt ghi: provider, model và phiên bản, hash prompt, quy tắc, glossary và nguồn, usage và chi phí nếu có, và liên kết phê duyệt.
+
+**Bản ghi v8 (đính chính v7, theo chỉ đạo Admin "T531: đính chính Codex là dịch chính vòng 2/3"):** bản v7 mô tả Codex chỉ là QA ngoại tuyến là **quá rộng** và được thay bằng ba cấu phần tách biệt dưới đây. Thiết kế đã duyệt giữ Codex là bước dịch/tinh chỉnh chính ở **vòng 2/3**, sau nháp vòng 1 của OpenRouter và sau khi Admin quyết định thuật ngữ.
+
+1. **`pilot_free` (tự động ở runtime):** chỉ OpenRouter Free. Nháp vòng 1 bằng ERNIE đã ghim; kiểm nghĩa bằng Nemotron đã ghim. **Không được** gọi Codex tự động từ GUI hoặc backend.
+2. **Codex vòng 2/3 (bước do người vận hành kích hoạt, theo từng ID):**
+   - Chỉ chạy **sau khi** các quyết định thuật ngữ liên quan đã có.
+   - **Không** là endpoint GUI tự động và **không** là batch worker trong pilot này.
+   - Tạo một **bản nháp/phiên bản mới, bất biến**, lưu hash nguồn, nháp, quy tắc và glossary, cùng tham chiếu người vận hành, phiên và lượt chạy.
+   - Kết quả ở trạng thái **chờ Admin duyệt**. Codex **không** tự PASS, **không** xóa highlight B9, và **không** thay quy trình duyệt đã được phê duyệt.
+   - Dùng hạn mức đăng ký của Codex, không phải OpenRouter, không phải khóa API.
+3. **`production_paid` (profile riêng, sau này):** luồng dịch lại trả phí bằng khóa API và batch, được phê duyệt riêng. **Không** được nhầm với luồng Codex đăng ký ở mục 2.
+
+**Vai trò Claude Code và Codex trong `pilot_free` (QA ngoại tuyến, không thay thế mục 2):**
+- Là tác nhân kỹ thuật và QA ngoại tuyến, dùng hạn mức đăng ký của chính họ. **Không** phải endpoint dịch lúc chạy và **không** phải nguồn xác minh thuật ngữ hay PASS.
+- **Được phép:** rà soát độc lập mã và diff, bằng chứng; rà soát đối nghịch ca kiểm thử và prompt; so sánh một tập mẫu nhỏ với rubric hoặc gold set do chuyên gia duyệt; phân loại cờ và soạn câu hỏi có bằng chứng gửi Admin.
+- **Không được:** xóa highlight, duyệt B7/B9, hay tự chọn model runtime.
+- **Không được** gọi hai bên này từ GUI hoặc backend, và **không** lưu lời của họ như bản nháp chính thức nếu chưa có hợp đồng provenance riêng.
+- **Khoảng cách hiện tại:** chưa có hợp đồng thao tác an toàn, giao diện hay provenance cho bước Codex vòng 2/3 (mục 2). Không mã hóa, không gọi Codex, không thay đổi tác vụ OpenCode hay cấu hình model lúc này.
+
 ## 1. Mục tiêu
 - OpenRouter tạo **bản nháp** để Admin đọc và xác minh. Nháp không phải bản dịch chính thức và không tự quyết tên riêng.
 - Mọi thuật ngữ chưa xác minh phải **hiển thị rõ** trong nháp (`[?…]`). Không che, không tự sinh phiên âm làm như đã đúng.
@@ -24,11 +84,11 @@ Admin đã phê chuẩn đề xuất ban đầu (mục tiêu, Codex chỉ sau kh
 | Bên | Làm | Không làm |
 |---|---|---|
 | ERNIE (`baidu/ernie-5.5-flash-preview:free`, ghim ID) | Dịch nháp từ nguyên văn Hán, kèm danh sách thuật ngữ model nhận thấy | Quyết định thuật ngữ; ghi glossary; Pass |
-| Ling (`inclusionai/ling-3.2-flash:free`, ghim ID, không fallback) | Kiểm nghĩa độc lập: đối chiếu nguyên văn với nháp, nêu lỗi kèm đoạn trích | Dịch lại; Pass; là căn cứ duy nhất |
+| QA kiểm nghĩa `nvidia/nemotron-3.5-lightning:free` qua OpenRouter (ghim ID, không fallback, không `openrouter/free`) | Đối chiếu nguyên văn với nháp, nêu lỗi có neo vào đoạn nguồn kèm đoạn trích | Xác minh thuật ngữ; gỡ highlight; cấp PASS; dịch lại; là căn cứ duy nhất |
 | Code (không dùng model) | Kiểm nguồn, đóng băng glossary và quy tắc, tra thuật ngữ đã xác minh, quét thuật ngữ độc lập (§7), neo lỗi (§6), ghi `openrouter_draft` | Dùng `codex_*` hay bản do LLM sinh làm căn cứ |
 | Admin | Xác minh từng thuật ngữ highlight bằng cách tạo bản ghi duyệt B9 (§15b); quyết định trên bản nháp (§5, B7) | — |
 
-Gemma và Nemotron không dùng làm người đánh giá. `openrouter/free` không dùng (chọn model ngẫu nhiên).
+Gemma không dùng. Nemotron (`nvidia/nemotron-3.5-lightning:free`) là người kiểm nghĩa theo bản v5, do Admin quyết định; quyết định này thay thế nguyên tắc cũ loại Nemotron khỏi pilot. `openrouter/free` bị cấm trong đường pilot và production (xem bản ghi v5 ở đầu file). Ling không còn là người kiểm nghĩa từ bản v4.
 
 ## 3. Chính sách phiên âm và thuật ngữ
 - **Đã xác minh** cần bằng chứng duyệt cho đúng thực thể (Hán, loại thực thể, ngữ cảnh). Khớp theo **Hán chính xác**, không khớp lỏng.
@@ -60,7 +120,7 @@ Hai trục độc lập:
 
 **A. Trạng thái xử lý** (của một lượt chạy):
 - `blocked`: nguồn bị chặn theo §4. Không gọi model.
-- `error`: lỗi kỹ thuật (lỗi provider, nháp không parse được, Ling không trả kết quả hợp lệ). Không có nháp hợp lệ để Admin duyệt.
+- `error`: lỗi kỹ thuật (lỗi provider, nháp không parse được, QA kiểm nghĩa không trả kết quả hợp lệ). Không có nháp hợp lệ để Admin duyệt.
 - `awaiting_admin`: đã có nháp hợp lệ và các bước kiểm (§6–§8) đã chạy xong. Đây là đích duy nhất của lượt chạy thành công, kể cả khi còn lỗi hay thuật ngữ highlight.
 
 **B. Quyết định Admin** (gắn với một bản nháp, `draft_id` + hash nội dung nháp):
@@ -76,7 +136,7 @@ Quy tắc:
 - Không có nhãn "Pass" trong T531. Pass thuộc luồng chính thức phía sau.
 
 ## 6. Neo lỗi
-Mỗi lỗi do Ling nêu gồm:
+Mỗi lỗi do QA kiểm nghĩa nêu gồm:
 - `source_quote`: đoạn Hán trích từ nguyên văn (bắt buộc).
 - `source_segment_id` và `occurrence`: ID đoạn nguồn và chỉ số lần xuất hiện của `source_quote` trong đoạn đó (hoặc offset ký tự). Bắt buộc vì một trích dẫn có thể lặp.
 - `draft_quote`: đoạn Việt trong nháp, tùy chọn. Lỗi bỏ sót có thể không có `draft_quote`.
@@ -88,9 +148,9 @@ Quy tắc:
 - Bất kỳ lỗi nào, kể cả `unverified`, đều làm bản nháp không được coi là sạch.
 
 **Đoạn nguồn và độ phủ review (QA G2, K7):**
-- Code tách nguồn thành đoạn có ID ổn định **trước** bước dịch, và gửi kèm ID cho cả ERNIE lẫn Ling.
-- Ling trả kết quả cho từng đoạn. Thiếu đoạn nào thì ghi `reported_review_coverage=partial` và hiển thị đoạn thiếu.
-- Đây chỉ là bằng chứng cấu trúc (Ling có báo về đoạn đó), không chứng minh Ling đã kiểm thật về nghĩa. Chất lượng phải đánh giá bằng gold set độc lập.
+- Code tách nguồn thành đoạn có ID ổn định **trước** bước dịch, và gửi kèm ID cho cả ERNIE lẫn QA kiểm nghĩa.
+- QA kiểm nghĩa trả kết quả cho từng đoạn. Thiếu đoạn nào thì ghi `reported_review_coverage=partial` và hiển thị đoạn thiếu.
+- Đây chỉ là bằng chứng cấu trúc (QA kiểm nghĩa có báo về đoạn đó), không chứng minh QA đã kiểm thật về nghĩa. Chất lượng phải đánh giá bằng gold set độc lập.
 - `source_quote` xuất hiện đúng 1 lần trong đoạn thì code tự suy ra `occurrence`. Xuất hiện nhiều lần mà thiếu hoặc sai `occurrence` thì gán `anchor_status=unverified`.
 
 ## 7. Mức kiểm thuật ngữ: `term_coverage`
@@ -108,7 +168,7 @@ Quy tắc:
    - snapshot glossary (chỉ là chứng cứ hỗ trợ, không phải căn cứ);
    - **snapshot nội dung** quy tắc `active`, không chỉ hash (QA C6).
 3. ERNIE dịch nháp, trả JSON; parse, kiểm tra thuật ngữ theo §3.
-4. Ling kiểm nghĩa, đối chiếu nguyên văn độc lập, trả lỗi có neo (§6). **Review dùng snapshot quy tắc bất biến của đúng bản nháp được tham chiếu (QA C6).** Quy tắc hiện hành thay đổi thì tự nó không phải lỗi. Thiếu snapshot hoặc snapshot sai hash thì ghi `error`. Không dựng lại snapshot thiếu từ quy tắc hiện hành rồi coi là lịch sử: phải xác minh nguồn và hash lúc tạo nháp, hoặc tạo lượt mới. Chấm theo quy tắc mới là một lượt đánh giá riêng, có ID riêng, không ghi đè lượt cũ. Bản ghi review mang `draft_id` và `draft_hash`, và chỉ được ghép với nháp khớp cả hai (QA C3).
+4. QA kiểm nghĩa (`nvidia/nemotron-3.5-lightning:free` qua OpenRouter, ghim ID), đối chiếu nguyên văn độc lập, trả lỗi có neo (§6). **Review dùng snapshot quy tắc bất biến của đúng bản nháp được tham chiếu (QA C6).** Quy tắc hiện hành thay đổi thì tự nó không phải lỗi. Thiếu snapshot hoặc snapshot sai hash thì ghi `error`. Không dựng lại snapshot thiếu từ quy tắc hiện hành rồi coi là lịch sử: phải xác minh nguồn và hash lúc tạo nháp, hoặc tạo lượt mới. Chấm theo quy tắc mới là một lượt đánh giá riêng, có ID riêng, không ghi đè lượt cũ. Bản ghi review mang `draft_id` và `draft_hash`, và chỉ được ghép với nháp khớp cả hai (QA C3).
 5. Code tra thuật ngữ giới hạn (§7), ghi `term_coverage` (`partial` hoặc `unverified`).
 6. Tổng hợp: lỗi có neo, thuật ngữ highlight, `unlocated_flags`, `term_coverage`, `reported_review_coverage`, điểm chưa rõ, provenance (§10).
 7. Trạng thái `awaiting_admin` với `decision=pending_review`, hoặc `error`/`blocked` nếu không hoàn tất.
@@ -119,6 +179,7 @@ Quy tắc:
 - Codex nằm ngoài T531. T531 không gọi Codex và không có nút Dịch Codex.
 - Cờ `codex_recommended` không còn là phần của hợp đồng đầu ra T531. Nếu còn trong code, nó chỉ là thông tin tạm, không được dùng làm kết luận đạt.
 - **Cổng Codex không thuộc điều kiện hoàn thành T531.** Đây là giai đoạn sau (mục 17). Thiếu cổng này không làm T531 chưa đạt.
+- **Đính chính v8:** Codex là bước dịch/tinh chỉnh chính ở vòng 2/3 (mục 17), do người vận hành kích hoạt theo từng ID, không là endpoint tự động trong `pilot_free`. Câu "Codex nằm ngoài T531" ở trên chỉ có nghĩa là Codex không nằm trong điều kiện hoàn thành GĐ1/pilot tự động.
 - Điều kiện cổng của giai đoạn sau sẽ do giai đoạn đó định nghĩa và duyệt riêng. T531 không xuất `full` (§7). Mọi nhắc đến `full` hay giai đoạn sau trong tài liệu cũ **không** có nghĩa Codex là điều kiện hoàn thành T531.
 - Review model chỉ được chọn trong `REVIEW_MODELS` đã ghim. Endpoint không nhận model tùy ý từ request (QA C4).
 
@@ -144,7 +205,8 @@ Quy tắc:
 
 ## 13. Pilot và quota (không đổi so với đặc tả trước)
 - Số lượt cơ sở: 3 ID × 2 vòng × 2 model = 12 lượt. Retry tính riêng.
-- Quota OpenRouter: UNKNOWN. Cần bằng chứng số request/ngày và số còn lại.
+- Quota OpenRouter: **CHƯA XÁC MINH** (cổng trước pilot theo bản v6). Con số 1000 request/ngày là lời khai chưa được kiểm, chỉ được coi là đúng khi metadata trả về `limit` = 1000. Hạn mức này tách biệt với đơn vị Codex và Claude Code.
+- Preflight chỉ đọc trước mỗi lượt chạy thật: model có trong catalog và còn miễn phí; hạn mức tài khoản. Vắng mặt hoặc không kiểm được thì BLOCKED, không tự thay model (bản v5).
 - Điều kiện dừng: hết quota, lỗi lặp lại từ provider, hoặc kết quả không parse quá ngưỡng định sẵn.
 - Đánh giá chỉ trên tập đã duyệt riêng, không dùng tập chỉnh prompt. Pilot chạy xong chưa đồng nghĩa dịch đạt.
 - **Trạng thái: WAITING.** Chưa có phê duyệt chạy model, chưa có quota, chưa tìm thấy gold set cấp đoạn trong các nguồn đã kiểm, provenance chưa đủ.
@@ -199,6 +261,8 @@ Chưa chốt: tên bảng, khóa, quan hệ với `translation_glossary`. QA khu
 - Nút quyết định (`approved_draft` / `rejected_draft`) chỉ hiện ở trạng thái `awaiting_admin`.
 
 ## 17. Giai đoạn sau: Codex dựa trên nháp (đề xuất, ngoài T531)
+- **Thiết kế chi tiết (đề xuất, chờ Codex QA):** `docs/plans/T531-CODEX-ROUND23-DESIGN.md`.
+- **Bản v8 (đính chính):** đây là bước Codex vòng 2/3, do người vận hành kích hoạt theo từng ID sau khi các quyết định thuật ngữ đã có. Không phải endpoint tự động và không phải batch worker trong `pilot_free`. Đầu ra là bản mới bất biến, ở trạng thái chờ Admin duyệt. Không tự PASS, không xóa highlight B9, không thay quy trình duyệt. Hiện **chưa có** hợp đồng thao tác an toàn, giao diện hay provenance cho bước này.
 - Admin xác minh các thuật ngữ đang highlight (tạo bản ghi duyệt B9 qua tab xác minh), rồi bấm dịch bằng Codex.
 - Codex là bộ dịch chính thức (CLAUDE.md §22). Nháp chỉ là ngữ cảnh; Codex không nhận phiên âm chưa xác minh như sự thật.
 - Đầu vào: nguồn Hán, quy tắc active, các thuật ngữ có bản ghi duyệt B9 còn hiệu lực (không dùng `is_locked=1` làm căn cứ), nháp chỉ để tham khảo cấu trúc câu.
@@ -265,6 +329,11 @@ Ranh giới chung:
   - C6: lưu snapshot nội dung quy tắc trong payload nháp mới (JSON trong cột `draft` hiện có); review dùng snapshot đó; thiếu hoặc sai hash thì `error`;
   - A#14: tách `processing_status` (`blocked`/`error`/`awaiting_admin`) trong payload.
 - Chấp nhận: ca C3, C4, C6 ở §18; nguồn gaiji cho `blocked` và không gọi mock; hash nội dung `translation_cache`/`translation_glossary` không đổi trong DB test.
+- Bổ sung v6 (preflight mock, không gọi live; chỉ chỉ dẫn, chưa gửi cho coder):
+  - Preflight đọc metadata quota được nhập qua hàm thuần (dữ liệu giả, không gọi API).
+  - Chấp nhận mock: `limit` = 1000 được chấp nhận như metadata quan sát được; `limit` = 50 hoặc số khác được hiển thị đúng; thiếu, lỗi, hoặc không rõ → BLOCKED; ngân sách pilot > `remaining` → BLOCKED; không có khóa API trong báo cáo hay log (kiểm tra bằng test quét đầu ra).
+  - Model không nằm trong pool ghim hoặc là `openrouter/free` → 400 trước khi tạo dòng nháp/đánh giá.
+  - Không gọi catalog/tài khoản thật trong GĐ2.
 - Phụ thuộc: H1 nếu cần biết kiểu cột thật; nếu chưa có H1 thì chỉ dùng cột hiện có trong DDL của `app.py`.
 
 **Giai đoạn 3. Provenance thật (test cô lập)**
