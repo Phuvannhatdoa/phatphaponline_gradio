@@ -15,9 +15,11 @@ if (-not (Test-Path $pyw)) { throw "pythonw not found: $pyw - edit `$pyw in this
 if (-not (Test-Path (Join-Path $Root 'app.py'))) { throw "app.py not found in $Root" }
 
 $services = @(
-    @{ Script = 'server.py';        Log = 'server_local' },
-    @{ Script = 'app.py';           Log = 'app_local' },
-    @{ Script = 'local_gateway.py'; Log = 'gateway_local' }
+    @{ Script = 'server.py';        Args = 'server.py';                 Log = 'server_local' },
+    @{ Script = 'app.py';           Args = 'app.py';                    Log = 'app_local' },
+    @{ Script = 'local_gateway.py'; Args = 'local_gateway.py';          Log = 'gateway_local' },
+    # Dashboard lives in the parent folder (Dai_Tang_Kinh\dashboard), not in daoanh
+    @{ Script = 'serve.py --port 8090'; Args = 'serve.py --port 8090'; Log = 'dashboard_local'; Dir = (Join-Path (Split-Path -Parent $Root) 'dashboard') }
 )
 
 # 1) Stop old python processes running these scripts
@@ -37,9 +39,10 @@ Start-Sleep -Seconds 1
 foreach ($s in $services) {
     $out = Join-Path $Root ($s.Log + '.log')
     $err = Join-Path $Root ($s.Log + '.err')
-    Start-Process -FilePath $pyw -ArgumentList $s.Script -WorkingDirectory $Root `
+    $dir = if ($s.Dir) { $s.Dir } else { $Root }
+    Start-Process -FilePath $pyw -ArgumentList $s.Args -WorkingDirectory $dir `
         -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err | Out-Null
     Write-Host ("Started hidden: {0}" -f $s.Script)
 }
 
-Write-Host "Done. Ports: 5000 (app), 5001 (server), 8080 (gateway)."
+Write-Host "Done. Ports: 5000 (app), 5001 (server), 8080 (gateway), 8090 (dashboard)."
