@@ -12215,7 +12215,9 @@ import signal as _t50_sig
 # cha nên không bị Ctrl+C của terminal cha kéo theo nữa.
 _T50_POPEN_KW = {}
 if _sys.platform == 'win32':
-    _T50_POPEN_KW['creationflags'] = _t50_sp.CREATE_NEW_PROCESS_GROUP
+    # CREATE_NO_WINDOW: không bung cửa sổ console cho job python.exe (fix popup).
+    _T50_POPEN_KW['creationflags'] = (_t50_sp.CREATE_NEW_PROCESS_GROUP
+                                      | getattr(_t50_sp, 'CREATE_NO_WINDOW', 0))
 
 _T50_STATUS_FILE = os.path.join(os.path.dirname(__file__), 'data', 't50_job_status.json')
 _T50_LOG_FILE    = os.path.join(os.path.dirname(__file__), 'data', 't50_job.log')
@@ -12683,7 +12685,8 @@ def t181_check_update():
         import subprocess
         r = subprocess.run(
             ['git', '-C', _T181_XML_ROOT, 'fetch', '--dry-run'],
-            capture_output=True, text=True, timeout=30
+            capture_output=True, text=True, timeout=30,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)  # không bung cửa sổ console trên Windows
         )
         has_updates = bool(r.stdout.strip() or r.stderr.strip())
         xml_count = sum(1 for _ in __import__('pathlib').Path(_T181_XML_ROOT).rglob('*.xml'))
@@ -15886,9 +15889,10 @@ def api_harvester(source):
     if os.path.exists(script_path):
         try:
             # Run in background
-            subprocess.Popen(['python3', script_path], 
+            subprocess.Popen(['python3', script_path],
                            stdout=open(os.path.join(DATA_DIR, f'{source.lower()}_harvester.log'), 'w'),
-                           stderr=subprocess.STDOUT)
+                           stderr=subprocess.STDOUT,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             result['status'] = 'started'
             result['message'] = f'{source} harvester started'
         except Exception as e:
@@ -17494,7 +17498,8 @@ def api_progress_dashboard():
             import subprocess
             run = subprocess.run([_sys.executable, script_path], cwd=BASE_DIR,
                                  capture_output=True, text=True, encoding='utf-8',
-                                 errors='replace', timeout=60)
+                                 errors='replace', timeout=60,
+                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             if run.returncode != 0:
                 return jsonify({'success': False, 'error': run.stderr[-500:] or 'Script lỗi'}), 500
         except Exception as e:
@@ -17618,7 +17623,8 @@ def api_compliance_dashboard():
             import subprocess
             run = subprocess.run([_sys.executable, script_path], cwd=BASE_DIR,
                                  capture_output=True, text=True, encoding='utf-8',
-                                 errors='replace', timeout=60)
+                                 errors='replace', timeout=60,
+                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except Exception as e:
             return jsonify({'success': False, 'error': f'Không chạy được script: {e}'}), 500
         # rc 0 = đạt; rc 1 = có contract fail (báo cáo vẫn được ghi) → KHÔNG phải lỗi server.
@@ -18240,7 +18246,8 @@ def admin_ttl_etl_run():
             cmd.append('--apply')
         result = subprocess.run(
             cmd, capture_output=True, text=True, timeout=120,
-            cwd=os.path.dirname(os.path.abspath(__file__))
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
         )
         return jsonify({'ok': True, 'output': result.stdout, 'stderr': result.stderr, 'apply': apply_mode})
     except subprocess.TimeoutExpired:
@@ -18717,7 +18724,8 @@ def ai_transliterate_run():
                 conn.execute("DELETE FROM ai_person_name")
                 conn.commit()
                 conn.close()
-            subprocess.run(cmd, cwd=os.path.dirname(os.path.abspath(__file__)))
+            subprocess.run(cmd, cwd=os.path.dirname(os.path.abspath(__file__)),
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except Exception as e:
             import traceback; traceback.print_exc()
         finally:
@@ -30278,7 +30286,8 @@ def admin_run_etl_gen():
         result = _sp.run(
             ['python', script],
             capture_output=True, text=True, timeout=120,
-            cwd=_os.path.dirname(__file__)
+            cwd=_os.path.dirname(__file__),
+            creationflags=getattr(_sp, 'CREATE_NO_WINDOW', 0)  # không bung console (fix popup)
         )
         if result.returncode != 0:
             return jsonify({"ok": False, "error": result.stderr[-500:]}), 500
