@@ -745,52 +745,6 @@ async function load() {
   document.getElementById('pager').innerHTML = '';
 }
 
-function renderRows(items) {
-  const body = document.getElementById('body');
-  if (!items.length) { body.innerHTML = '<tr><td colspan="6" style="color:var(--muted);text-align:center;padding:18px">Không có dòng nào</td></tr>'; return; }
-  body.innerHTML = items.map(it => {
-    const status = it.approved
-      ? '<span class="badge ok">Đã chấp thuận</span><div class="mono">' + esc(it.editor) + ' · ' + esc(it.approved_at) + '</div>'
-      : '<span class="badge wait">Chờ duyệt</span>';
-    const btn = it.approved
-      ? '<button class="btn" disabled>✓ Đã lưu</button>'
-      : '<button class="btn ok" onclick="approve(this)">Chấp thuận</button>';
-    const input = '<input class="name" value="' + esc(it.gemini_vi) + '" data-cur="' + esc(it.gemini_vi) + '">';
-    return '<tr data-id="' + esc(it.dila_id) + '">' +
-      '<td class="mono">' + esc(it.dila_id) + '</td>' +
-      '<td><div class="han">' + esc(it.name_zh) + '</div><div class="note">' + esc(it.source_note) + '</div></td>' +
-      '<td>' + input + '<div class="mono">' + esc(it.gemini_model) + ' · ' + esc(it.gemini_at) + '</div></td>' +
-      '<td>' + esc(it.approved ? it.approved_name_vi : it.current_vi) + '<div class="mono">' + esc(it.vn_status) + '</div></td>' +
-      '<td>' + status + '</td>' +
-      '<td>' + btn + '</td>' +
-      '</tr>';
-  }).join('');
-}
-
-async function approve(btn) {
-  const tr = btn.closest('tr');
-  const id = tr.dataset.id;
-  const name = tr.querySelector('input.name').value.trim();
-  if (!name) { alert('Tên Việt không được rỗng'); return; }
-  btn.disabled = true; btn.textContent = '…';
-  try {
-    const r = await fetch(API + '/daoanh/api/admin/gemini-progress/approve', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
-      body: JSON.stringify({ dila_id: id, name_vi: name })
-    });
-    const d = await r.json();
-    if (!d.ok) throw new Error(d.error || 'Không lưu được');
-    btn.textContent = '✓ Đã lưu';
-    btn.className = 'btn';
-    btn.disabled = true;
-    load();
-  } catch (e) {
-    btn.disabled = false; btn.textContent = 'Chấp thuận';
-    alert('Lỗi: ' + e.message);
-  }
-}
-
 function renderPager() {
   const p = document.getElementById('pager');
   if (pages <= 1) { p.innerHTML = ''; return; }
@@ -2342,6 +2296,14 @@ async function psOpenRouterTrial() {
     while (true) {
       const r = await fetch(API + '/daoanh/api/dila/persons?limit=200&offset=' + offset, { headers: { 'X-Session-Token': token() } });
       const d = await r.json();
+      if (isUnauthorizedResp(d) || r.status === 401 || r.status === 403) {
+        st.textContent = SESSION_EXPIRED_MSG;
+        _psOrRunning = false;
+        btn.disabled = false;
+        btn.textContent = '🧪 Dịch OpenRouter (thử)';
+        goToLoginExpired();
+        return;
+      }
       if (!d.ok || !d.items || !d.items.length) break;
       for (const it of d.items) {
         if (!it.dila_card_done && it.has_bio_zh) queue.push(it.id);
@@ -2368,6 +2330,16 @@ async function psOpenRouterTrial() {
         headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() }
       });
       const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+      if (isUnauthorizedResp(d) || r.status === 401 || r.status === 403) {
+        // Phiên hết hạn/không hợp lệ: dừng vòng lặp, không đếm các ID còn lại là lỗi mạng.
+        _psOrRunning = false;
+        btn.disabled = false;
+        btn.textContent = '🧪 Dịch OpenRouter (thử)';
+        st.textContent = SESSION_EXPIRED_MSG;
+        logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ✗ ' + id + ': ' + SESSION_EXPIRED_MSG;
+        goToLoginExpired();
+        return;
+      }
       if (d.ok && d.verdict === 'pass') {
         pass++;
         logEl.textContent += '\n[' + new Date().toLocaleTimeString('vi-VN') + '] ✓ ' + id + ' (OpenRouter đạt)';
@@ -2412,6 +2384,11 @@ async function orTrialLoad() {
     d = await r.json();
   } catch (e) {
     tbody.innerHTML = '<tr><td colspan="6" style="padding:6px;color:#fca5a5;">Lỗi tải: ' + orEsc(e.message) + '</td></tr>';
+    return;
+  }
+  if (isUnauthorizedResp(d)) {
+    tbody.innerHTML = '<tr><td colspan="6" style="padding:6px;color:#fca5a5;">' + orEsc(SESSION_EXPIRED_MSG) + '</td></tr>';
+    goToLoginExpired();
     return;
   }
   if (!d.ok) {
