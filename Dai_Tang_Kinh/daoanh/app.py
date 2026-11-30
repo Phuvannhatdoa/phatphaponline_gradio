@@ -29882,20 +29882,33 @@ def api_daitang_qa():
 # Thiếu is_admin=true ⇒ 403 (đóng kín: auth cũ không trả is_admin cũng bị chặn).
 # ══════════════════════════════════════════════════════════════════════
 
+def _t50_admin_emails():
+    """Danh sách email admin: data/admin_emails.txt (cùng nguồn với server.py). Thiếu file ⇒ rỗng ⇒ từ chối."""
+    path = os.path.join(DATA_DIR, 'admin_emails.txt')
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            return {ln.strip().lower() for ln in f if ln.strip()}
+    except OSError:
+        return set()
+
+
 def _t531_admin_identity(token):
-    """Trả (status, email). status: 'ok' | 'unauthorized' | 'forbidden'."""
+    """Trả (status, email). status: 'ok' | 'unauthorized' | 'forbidden'.
+    Phiên kiểm qua auth cây chính (5001), cùng cách với verify_session; quyền admin
+    kiểm bằng data/admin_emails.txt vì auth 5001 không trả is_admin."""
     if not token:
         return 'unauthorized', None
     try:
-        d = requests.post('http://127.0.0.1:5101/api/login/check',
+        d = requests.post('http://127.0.0.1:5001/api/login/check',
                           json={'session_token': token}, timeout=5).json()
     except Exception:
         return 'unauthorized', None
     if not d.get('valid') or not d.get('email'):
         return 'unauthorized', None
-    if d.get('is_admin') is not True:
+    email = str(d['email']).strip()
+    if email.lower() not in _t50_admin_emails():
         return 'forbidden', None
-    return 'ok', d['email']
+    return 'ok', email
 
 
 def _t531_admin_gate():
