@@ -24580,8 +24580,8 @@ def _or_trial_record(conn, person_id, model, verdict, codes, error_text, draft):
          error_text or '', draft or '', datetime.now().isoformat()))
 
 
-def _or_trial_person(conn, person_id):
-    """Phân loại thử 1 Person bằng OpenRouter. Trả dict {verdict, codes, model, ...}."""
+def _or_trial_person_legacy(conn, person_id):
+    """LUỒNG CŨ (dịch cả thẻ + QC pass/fail). Giữ để đối chiếu, route không gọi nữa (T531)."""
     import openrouter_client as _orc
     conn.execute(_OR_TRIAL_DDL)
     extra = _t148_get_extra(person_id) or {}
@@ -24627,6 +24627,240 @@ def _or_trial_person(conn, person_id):
     verdict = 'pass' if not codes else 'fail'
     _or_trial_record(conn, person_id, model, verdict, codes, '; '.join(codes), text[:20000])
     return {'verdict': verdict, 'codes': codes, 'model': model}
+
+
+# T531 bước 2: DỊCH NHÁP bằng OpenRouter (vai phiên dịch viên Phật học Hán–Việt).
+# OpenRouter chỉ dịch nháp và đề xuất phiên âm thuật ngữ. Thuật ngữ chưa có trong glossary
+# đã xác minh (is_locked=1) được đánh dấu [?…] để Admin xác minh. KHÔNG ghi
+# translation_cache / translation_glossary. Bản nháp ghi vào openrouter_draft (source='t531_draft').
+_OPENROUTER_DRAFT_DDL = """CREATE TABLE IF NOT EXISTS openrouter_draft (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_id TEXT NOT NULL,
+    han TEXT,
+    draft TEXT NOT NULL,
+    model TEXT,
+    created_at TEXT NOT NULL,
+    source TEXT
+)"""
+
+
+def _or_trial_person(conn, person_id):
+    """T531: dịch nháp 1 Person (tuần tự, 1 ID mỗi lần). Trả dict có status/person_id/name_zh."""
+    import openrouter_client as _orc
+    import or_draft_rules as _ord
+    conn.execute(_OPENROUTER_DRAFT_DDL)
+    extra = _t148_get_extra(person_id) or {}
+    p = conn.execute("SELECT id, name_zh, bio FROM people WHERE id = ?", (person_id,)).fetchone()
+    name_zh = (p['name_zh'] or '') if p else ''
+    bio_zh = (p['bio'] or '') if p else ''
+    base = {'person_id': person_id, 'name_zh': name_zh}
+    if not extra and not bio_zh:
+        return {**base, 'status': 'skip', 'reason': 'no_source'}
+
+    name_vi_map = _dila_person_name_vi_map(conn, extra)
+    person_name_lock = _dila_person_name_lock(extra, name_vi_map)
+    _sd, _h, _res_src, _nl = _dila_person_source(extra, name_zh, bio_zh, person_name_lock)
+    if _dila_qc_gaiji(_res_src):
+        return {**base, 'status': 'skip', 'reason': 'gaiji_source'}
+    # T531 bước 1: ký tự hiếm (CJK Ext / PUA) có thể là dị thể → không gửi model, chờ Admin xác nhận.
+    rare = _ord.source_rare_chars(_res_src)
+    if rare:
+        return {**base, 'status': 'skip', 'reason': 'rare_char_source', 'rare_chars': rare}
+
+    # Chỉ glossary ĐÃ XÁC MINH (is_locked=1) mới được coi là căn cứ.
+    grows = conn.execute("SELECT term_zh, term_vi FROM translation_glossary WHERE is_locked = 1").fetchall()
+    hits = _ord.find_glossary_hits(_res_src, [(r['term_zh'], r['term_vi']) for r in grows])
+    # Quy tắc dịch: cùng bộ translation_rules status='active' mà Codex dùng (t167_gateway).
+    import t167_gateway as _t167_g
+    rrows = conn.execute("SELECT rule_code, rule_type, description, rule_text FROM translation_rules "
+                         "WHERE status='active' ORDER BY priority, rule_code").fetchall()
+    rules_text = _t167_g.rules_block([dict(r) for r in rrows])
+    prompt = _ord.build_prompt(_res_src, hits, rules_text=rules_text)
+    try:
+        text, model = _orc.chat(prompt, timeout=300, model=_ord.DRAFT_MODEL)
+    except _orc.OpenRouterError as e:
+        return {**base, 'status': 'error', 'reason': str(e)}
+
+    parsed = _ord.parse_model_output(text, _res_src)
+    if not parsed['ok']:
+        conn.execute(
+            "INSERT INTO openrouter_draft (person_id, han, draft, model, created_at, source) "
+            "VALUES (?,?,?,?,?,?)",
+            (person_id, _res_src, json.dumps({'status': 'invalid_output', 'error': parsed['error'],
+                                              'raw': (text or '')[:20000]}, ensure_ascii=False),
+             model, datetime.now().isoformat(), 't531_draft'))
+        return {**base, 'status': 'invalid_output', 'reason': parsed['error'], 'model': model}
+
+    proposed = dict(parsed['terms'])
+    cls = _ord.classify_terms(list(proposed) + list(hits), hits)
+    flags = [(h, proposed[h]) for h in cls['flag'] if h in proposed]
+    highlighted, n_hl = _ord.highlight_draft(parsed['draft'], flags)
+    payload = {'status': 'ok', 'draft_highlighted': highlighted, 'draft_raw': parsed['draft'],
+               'verified': cls['verified'], 'ambiguous': {k: v for k, v in cls['ambiguous'].items()},
+               'flags': [{'han': h, 'vi': v} for h, v in flags], 'highlight_applied': n_hl,
+               'provenance': _ord.provenance(prompt, _ord.DRAFT_MODEL, _res_src, rules_text,
+                                             [(r['term_zh'], r['term_vi']) for r in grows])}
+    cur = conn.execute(
+        "INSERT INTO openrouter_draft (person_id, han, draft, model, created_at, source) "
+        "VALUES (?,?,?,?,?,?)",
+        (person_id, _res_src, json.dumps(payload, ensure_ascii=False), model,
+         datetime.now().isoformat(), 't531_draft'))
+    return {**base, 'status': 'ok', 'model': model, 'draft_id': cur.lastrowid,
+            'highlighted_text': highlighted, 'flag_count': len(flags),
+            'verified': cls['verified'], 'ambiguous': cls['ambiguous'],
+            'flags': payload['flags'], 'highlight_applied': n_hl}
+
+
+def _or_rules_text(conn):
+    """Bộ quy tắc dịch active (cùng bộ với Codex) dạng khối văn bản cho prompt."""
+    import t167_gateway as _t167_g
+    rrows = conn.execute("SELECT rule_code, rule_type, description, rule_text FROM translation_rules "
+                         "WHERE status='active' ORDER BY priority, rule_code").fetchall()
+    return _t167_g.rules_block([dict(r) for r in rrows])
+
+
+def _or_latest_draft(conn, person_id):
+    """Bản nháp T531 mới nhất của person (source='t531_draft'), hoặc None."""
+    row = conn.execute(
+        "SELECT id, han, draft, model, created_at FROM openrouter_draft "
+        "WHERE person_id = ? AND source = 't531_draft' ORDER BY id DESC LIMIT 1",
+        (person_id,)).fetchone()
+    if not row:
+        return None
+    try:
+        payload = json.loads(row['draft'])
+    except (TypeError, ValueError):
+        payload = {'status': 'invalid_output'}
+    return {'id': row['id'], 'han': row['han'], 'payload': payload, 'model': row['model']}
+
+
+def _or_review_person(conn, person_id, review_model=None):
+    """T531: model ĐÁNH GIÁ (không dịch) bản nháp mới nhất. Thử lần lượt REVIEW_MODELS.
+    Ghi kết quả vào openrouter_draft (source='t531_review'). Trả dict có 'status' theo review_gate."""
+    import openrouter_client as _orc
+    import or_draft_rules as _ord
+    conn.execute(_OPENROUTER_DRAFT_DDL)
+    d = _or_latest_draft(conn, person_id)
+    if not d:
+        return {'person_id': person_id, 'status': 'no_draft'}
+    payload = d['payload']
+    if payload.get('status') != 'ok':
+        return {'person_id': person_id, 'status': 'not_ready_draft', 'draft_id': d['id']}
+    rules_text = _or_rules_text(conn)
+    verified = payload.get('verified') or {}
+    prompt = _ord.build_review_prompt(d['han'], payload.get('draft_raw', ''),
+                                      rules_text=rules_text, verified_hits={k: v for k, v in verified.items()})
+    models = [review_model] if review_model else list(_ord.REVIEW_MODELS)
+    text, used, last_err = None, None, None
+    for m in models:
+        try:
+            text, used = _orc.chat(prompt, timeout=300, model=m)
+            break
+        except _orc.OpenRouterError as e:
+            last_err = str(e)
+    if text is None:
+        return {'person_id': person_id, 'status': 'review_error', 'draft_id': d['id'],
+                'reason': last_err}
+    parsed = _ord.parse_review(text, payload.get('draft_raw', ''), source_text=d['han'])
+    # Kiểm cơ học: thuật ngữ đã xác minh phải có đúng âm trong nháp; thiếu thì chặn, không cần LLM.
+    missing = _ord.check_verified_used(payload.get('draft_raw', ''), verified)
+    if missing and parsed.get('ok'):
+        extra = [{'text': m, 'quote': '', 'anchored': False} for m in missing]
+        parsed = {**parsed, 'ready': False, 'issues': list(parsed.get('issues', [])) + extra}
+    review = parsed if parsed.get('ok') else None
+    gate = _ord.review_gate(payload, review)
+    record = {'draft_id': d['id'], 'review_model': used, 'ok': parsed.get('ok', False),
+              'ready': parsed.get('ready', False), 'issues': parsed.get('issues', []),
+              'error': parsed.get('error'), 'gate': gate,
+              'provenance': _ord.provenance(prompt, used, d['han'], rules_text, list(verified.items()))}
+    conn.execute(
+        "INSERT INTO openrouter_draft (person_id, han, draft, model, created_at, source) "
+        "VALUES (?,?,?,?,?,?)",
+        (person_id, d['han'], json.dumps(record, ensure_ascii=False), used,
+         datetime.now().isoformat(), 't531_review'))
+    return {'person_id': person_id, 'status': gate, 'draft_id': d['id'],
+            'review': record, 'codex_recommended': gate == 'recommend_codex'}
+
+
+def _or_draft_queue(conn):
+    """Hàng đợi tab 'Chờ đánh giá': mỗi ID một dòng, trạng thái theo review_gate."""
+    import or_draft_rules as _ord
+    pids = [r[0] for r in conn.execute(
+        "SELECT DISTINCT person_id FROM openrouter_draft WHERE source='t531_draft'").fetchall()]
+    items = []
+    for pid in pids:
+        d = _or_latest_draft(conn, pid)
+        rv = conn.execute(
+            "SELECT draft FROM openrouter_draft WHERE person_id=? AND source='t531_review' "
+            "AND id > ? ORDER BY id DESC LIMIT 1", (pid, d['id'])).fetchone()
+        review = None
+        if rv:
+            rec = json.loads(rv[0])
+            review = {'ok': rec.get('ok'), 'ready': rec.get('ready'), 'issues': rec.get('issues', [])}
+        payload = d['payload']
+        gate = _ord.review_gate(payload, review)
+        items.append({'person_id': pid, 'draft_id': d['id'], 'status': gate,
+                      'flag_count': len(payload.get('flags') or []),
+                      'ambiguous_count': len(payload.get('ambiguous') or {}),
+                      'review': review})
+    return items
+
+
+@app.route('/daoanh/api/admin/openrouter-review/<person_id>', methods=['POST'])
+def api_admin_openrouter_review(person_id):
+    """POST — model đánh giá bản nháp T531. Không ghi translation_cache/glossary, không gọi Codex."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    conn = get_db_connection()
+    try:
+        out = _or_review_person(conn, person_id, (request.get_json(silent=True) or {}).get('model'))
+        conn.commit()
+        return jsonify({"ok": True, **out})
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"ok": False, "error": str(e)}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/openrouter-draft-queue', methods=['GET'])
+def api_admin_openrouter_draft_queue():
+    """GET — hàng đợi tab Chờ đánh giá (chỉ đọc)."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    conn = get_db_connection()
+    try:
+        conn.execute(_OPENROUTER_DRAFT_DDL)
+        return jsonify({"ok": True, "items": _or_draft_queue(conn)})
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/openrouter-draft/<person_id>', methods=['GET'])
+def api_admin_openrouter_draft_get(person_id):
+    """GET — bản nháp OpenRouter đã lưu của 1 Person, mới nhất trước (chỉ đọc, không gọi model)."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    conn = get_db_connection()
+    try:
+        conn.execute(_OPENROUTER_DRAFT_DDL)
+        rows = conn.execute(
+            "SELECT id, han, draft, model, created_at, source FROM openrouter_draft "
+            "WHERE person_id = ? ORDER BY id DESC LIMIT 5", (person_id,)).fetchall()
+        items = []
+        for r in rows:
+            try:
+                payload = json.loads(r['draft'] or '{}')
+            except (TypeError, ValueError):
+                payload = {'status': 'unreadable', 'raw': r['draft']}
+            items.append({'id': r['id'], 'han': r['han'], 'model': r['model'],
+                          'created_at': r['created_at'], 'source': r['source'], 'payload': payload})
+        return jsonify({"ok": True, "person_id": person_id, "items": items})
+    finally:
+        conn.close()
 
 
 @app.route('/daoanh/api/admin/openrouter-trial', methods=['GET'])
@@ -30813,4 +31047,5 @@ if __name__ == '__main__':
     import os as _os
     _port = int(_os.environ.get('APP_PORT', 5000))
     app.run(host='127.0.0.1', port=_port, debug=False, threaded=True, use_reloader=False)
+
 
