@@ -1779,6 +1779,7 @@ async function dtLookup() {
 
     out.replaceChildren(root);
     dtCurrentId = p.id;
+    try { const u = new URL(location.href); u.searchParams.set('dtid', p.id); history.replaceState(null, '', u.toString()); } catch (e) { /* URL không đổi được: bỏ qua */ }
     dtUpdateRunButton();
     dtLoadDraft(p.id);
     dtLoadApprovalBlock(p.id);
@@ -2156,6 +2157,15 @@ document.getElementById('dt-ap-reject').addEventListener('click', () => dtDecide
 dtS1Init();
 dtUpdateRunButton();
 document.getElementById('dt-run-btn').addEventListener('click', dtRunDraft);
+/* F5: nếu URL có ?dtid=<ID> thì tra cứu lại ID đó (chỉ GET) để nạp lại bản nháp và S3. */
+(function dtRestoreFromUrl() {
+  let id = '';
+  try { id = new URLSearchParams(location.search).get('dtid') || ''; } catch (e) { id = ''; }
+  if (!id) return;
+  const inp = document.getElementById('dt-lookup-input');
+  if (inp) inp.value = id;
+  dtLookup();
+})();
 
 /* Gọi deep-link SAU KHI toàn bộ const/let của các tab đã được khởi tạo (tránh TDZ). */
 openTabFromLocation();
