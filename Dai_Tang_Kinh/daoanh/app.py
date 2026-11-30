@@ -6,6 +6,7 @@ import os
 import json
 import hashlib
 from datetime import datetime
+from person_name_writer import set_person_name_vi, NameViConflict
 import requests
 import urllib.parse
 import shutil
@@ -24,6 +25,25 @@ except ImportError:
 ANTHROPIC_KEY = os.environ.get('ANTHROPIC_KEY', '')
 GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '')
 
+# 2026-11-14: dự án đã chuyển sang Codex (cổng dịch chung T167). Mọi đường gọi
+# Gemini/Groq còn sót trong luồng chạy thật đọc cờ này để tắt — KHÔNG xoá code.
+# Đặt LEGACY_LLM_DISABLED=0 trong env để bật lại khi cần rollback khẩn cấp.
+LEGACY_LLM_DISABLED = os.environ.get('LEGACY_LLM_DISABLED', '1') != '0'
+
+# 2026-11-14 (T167 Codex/Groq split): ĐƯỜNG DỊCH (passage/place/person/cbdb/
+# translate_context/T85) đã khóa cứng vào Codex ở scripts/t167_gateway.py —
+# KHÔNG đọc cờ này, không có cách nào bật Groq lại cho đường dịch qua cờ.
+# Cờ LEGACY_GROQ_FEATURES chỉ điều khiển CÁC CHỨC NĂNG KHÁC (tóm tắt, giải
+# thích, dịch mượt, gợi ý AKA, hỏi đáp /daoanh/api/daitang/qa) — độc lập với
+# LEGACY_LLM_DISABLED ở trên: đặt =1 để các hàm này gọi Groq như trước khi có
+# cờ, dù LEGACY_LLM_DISABLED vẫn giữ nguyên giá trị mặc định '1'. Mặc định
+# '0' = TẮT (Admin sẽ quyết bật sau khi dịch xong toàn bộ bằng Codex).
+LEGACY_GROQ_FEATURES = os.environ.get('LEGACY_GROQ_FEATURES', '0') == '1'
+# 2026-11-16 (Admin): giai đoạn test chất lượng dịch dùng Codex cho TẤT CẢ đường dịch
+# (kể cả CBETA /api/translate vốn gọi Claude). Đường Claude cũ vẫn giữ nguyên code,
+# chỉ bật khi đặt LEGACY_CLAUDE_TRANSLATE=1. Mặc định '0' = TẮT.
+LEGACY_CLAUDE_TRANSLATE = os.environ.get('LEGACY_CLAUDE_TRANSLATE', '0') == '1'
+
 # Hán-Việt normalization module (local, no API)
 import sys as _sys
 _scripts_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'scripts')
@@ -36,6 +56,19 @@ _hanviet_glossary = None
 _app_dir = os.path.dirname(os.path.abspath(__file__))
 if _app_dir not in _sys.path:
     _sys.path.insert(0, _app_dir)
+# T167 bước 5: cổng dịch chung (scripts/t167_gateway.py). Đường Google dự phòng đã bỏ (Admin 2026-11-12).
+try:
+    import t167_gateway as _t167  # noqa: E402
+    _T167_APP_OK = True
+except Exception:
+    _t167 = None
+    _T167_APP_OK = False
+
+
+def _t167_groq_key():
+    """Khóa Groq cho cổng: llm_config.json trước (cùng nguồn với các hàm khác), rồi env."""
+    return (_llm_config_read().get('groq_key') or GROQ_KEY or '')
+
 from style_constitution import (  # noqa: E402
     source_hash as _t165_source_hash,
     select_rules as _t165_select_rules,
@@ -57,6 +90,11 @@ from style_constitution import (  # noqa: E402
     is_draft_translation as _t166_is_draft,
     identity_lock_policy as _t166_identity_lock_policy,
 )
+from pending_name_placeholder import collect_placeholders as _pn_collect, pending_gate as _pn_gate  # noqa: E402
+from pending_name_resolver import open_slots as _pn_open_slots, resolve_pending_names as _pn_resolve, list_pending_groups as _pn_list_groups  # noqa: E402
+from dila_quality_checks import check_output as _dila_qc, source_gaiji as _dila_qc_gaiji  # noqa: E402
+from dila_name_prompt import candidate_hanzi as _dila_cand_hanzi, render_approved_block as _dila_approved_block  # noqa: E402
+from pending_name_resolver import approved_names as _pn_approved_names  # noqa: E402
 from canonical_lock import (  # noqa: E402
     post_check_translation as _t166_post_check_translation,
     # T165-P8.3: entity alignment pilot gate — reuse P8.1 contract
@@ -64,6 +102,25 @@ from canonical_lock import (  # noqa: E402
     build_entity_prompt_instruction as _p8_build_entity_prompt_instruction,
     parse_entity_xml as _p8_parse_entity_xml,
     check_entity_assertions as _p8_check_entity_assertions,
+    # QA fix (T-person-approve, 2026-11-18): canonical_lock._query_all_sources
+    # nguồn #6 (name_vi_map.final+approved, level 1.0) chỉ nhận cvi khi
+    # is_valid_vi(cvi) — xem canonical_lock.py:995. api_admin_save_person_name_vi
+    # phải kiểm đúng điều kiện này trước khi báo approved=True.
+    is_valid_vi as _t166_is_valid_vi,
+    # [Phương án A, Admin chốt 2026-11-18] QUYẾT ĐỊNH CUỐI "approved=true" +
+    # badge xanh "Đã duyệt" KHÔNG còn theo điều kiện tường minh tay
+    # (`canonical_lock.can_lock_name_vi_map_row` — nay chỉ dùng NỘI BỘ trong
+    # `canonical_lock.guard_locks_name` để sinh lý do nhanh, không còn import
+    # trực tiếp ở app.py) — mà gọi CHÍNH `build_canonical_lock` (guard thật)
+    # để xem có thật sự khoá được đúng (name_zh, name_vi) này không. Dùng
+    # CHUNG ở endpoint ghi (api_admin_save_person_name_vi) VÀ resolver badge
+    # (_t360_resolve_person_name_vi_source) để 2 nơi LUÔN khớp nhau.
+    guard_locks_name as _t_person_approve_guard_locks,
+    # [T-person-approve, chặn mất khoá người khác, Admin chốt 2026-11-18]
+    # Trước khi ghi name_vi_map, mô phỏng thật việc ghi trong SAVEPOINT rồi
+    # ROLLBACK để biết có làm người KHÁC (đang LOCKED, dùng chung name_zh)
+    # mất khoá không — nếu có, CHẶN ghi hẳn (không write), trả 409.
+    simulate_write_lock_impact as _t_person_approve_simulate_impact,
 )
 
 # [T200] vn_person_authority.dila_id KHÔNG unique (33 nhóm 2–3 dòng) ⇒ mọi tra cứu theo
@@ -1271,6 +1328,327 @@ def api_admin_nexus_translate_status():
         })
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
+
+# ── T514 việc 3+4 — tab "Dịch Nexus T514" mở rộng: search 4 cột + validator ──
+# CHỈ ĐỌC DB. Lựa chọn "Chọn bản này" của admin chỉ ghi vào file staging
+# JSONL trên đĩa (_T514_SELECTED_PATH), KHÔNG UPDATE/INSERT/DELETE bất kỳ
+# bảng nào của lineage.db.
+_T514_VN_TRANSLATE_ROOT = os.path.join(
+    os.path.dirname(__file__), 'data', 'dila_import', 'biographies.2024-01', 'vn_translate'
+)
+_T514_VN_TRANSLATE_CODEX_ROOT = os.path.join(
+    os.path.dirname(__file__), 'data', 'dila_import', 'biographies.2024-01', 'vn_translate_codex'
+)
+_T514_VN_BIO_NEXUS_DIR = os.path.join(
+    os.path.dirname(__file__), 'data', 'dila_import', 'biographies.2024-01', 'vn_bio_nexus'
+)
+_T514_SELECTED_PATH = os.path.join(
+    os.path.dirname(__file__), 'data', 'dila_import', 'biographies.2024-01', 'vn_translate',
+    '_admin_selected.jsonl'
+)
+
+
+def _t514_scan_jsonl_for_nexus_ids(root_dir, book, nexus_ids):
+    """Quét TOÀN BỘ batch_*.jsonl của 1 sách trong root_dir, trả về
+    {nexus_id: text_vi} CHỈ cho các nexus_id được yêu cầu (nexus_ids là set
+    nhỏ — kết quả 1 trang tìm kiếm, tối đa 50). Đọc file theo từng dòng
+    (generator), không load cả thư mục vào RAM. Dòng SAU trong file (nếu có
+    dịch lại) đè dòng TRƯỚC cho cùng nexus_id (ưu tiên bản mới nhất)."""
+    found = {}
+    needed = set(nexus_ids)
+    book_dir = os.path.join(root_dir, book)
+    if not needed or not os.path.isdir(book_dir):
+        return found
+    for fname in sorted(f for f in os.listdir(book_dir) if f.startswith('batch_') and f.endswith('.jsonl')):
+        fpath = os.path.join(book_dir, fname)
+        try:
+            with open(fpath, 'r', encoding='utf-8') as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except Exception:
+                        continue
+                    nid = obj.get('nexus_id')
+                    if nid in needed and obj.get('text_vi'):
+                        found[nid] = obj['text_vi']
+        except OSError:
+            continue
+    return found
+
+
+def _t514_lookup_claude_text(book, nexus_ids):
+    """Đọc data/.../vn_bio_nexus/<book>.vi.xml bằng iterparse (streaming theo
+    phần tử <nexus>, KHÔNG dựng DOM / load cả file vào RAM) để lấy text_vi
+    (bản dịch Claude) khớp đúng theo thuộc tính id= (nexus_id), rồi clear()
+    từng phần tử ngay sau khi đọc xong để giữ bộ nhớ thấp."""
+    import xml.etree.ElementTree as _t514_ET
+    found = {}
+    needed = set(nexus_ids)
+    xml_path = os.path.join(_T514_VN_BIO_NEXUS_DIR, f'{book}.vi.xml')
+    if not needed or not os.path.isfile(xml_path):
+        return found
+    try:
+        context = _t514_ET.iterparse(xml_path, events=('end',))
+        for event, elem in context:
+            if elem.tag == 'nexus':
+                nid = elem.get('id')
+                if nid in needed:
+                    text_vi_el = elem.find('text_vi')
+                    if text_vi_el is not None and text_vi_el.text:
+                        found[nid] = text_vi_el.text.strip()
+                elem.clear()
+    except Exception:
+        pass
+    return found
+
+
+def _t514_read_active_rules(conn):
+    """SELECT thực từ translation_rules WHERE status='active' — KHÔNG hard-code
+    số lượng hay nội dung rule trong code."""
+    rows = conn.execute(
+        "SELECT rule_code, rule_type, description, rule_text FROM translation_rules "
+        "WHERE status='active' ORDER BY priority, rule_code"
+    ).fetchall()
+    return [dict(r) if not isinstance(r, dict) else r for r in
+            [{'rule_code': r[0], 'rule_type': r[1], 'description': r[2], 'rule_text': r[3]} for r in rows]]
+
+
+# Ký tự Hán (CJK Unified Ideographs + mở rộng thường gặp) — dùng để phát hiện
+# bản dịch còn sót chữ Hán chưa dịch (không dùng để loại bỏ ký tự Hán-Việt
+# hợp lệ, vì tiếng Việt không dùng CJK).
+_T514_CJK_RE = re.compile(r'[一-鿿㐀-䶿豈-﫿]')
+# CHỈ dùng dấu MACRON/CARON trên nguyên âm La-tinh — hoàn toàn không tồn tại
+# trong tiếng Việt — để phát hiện phiên âm pinyin còn sót (vi phạm rule
+# NO_PINYIN). KHÔNG đưa dấu sắc/huyền (á à...) vào vì đó là dấu thanh tiếng
+# Việt hợp lệ (bug thực tế phát hiện khi chạy pilot T514: "Cầu-na-bạt-đà"
+# hợp lệ bị báo nhầm là pinyin do quy tắc cũ gộp chung với dấu sắc/huyền).
+_T514_PINYIN_TONE_RE = re.compile(r'[āēīōūǖĀĒĪŌŪǕǎěǐǒǔǚǍĚǐǑǔǚ]')
+
+
+def _t514_validate_translation(text_zh, text_vi, active_rules):
+    """
+    Áp dụng các kiểm tra TỰ ĐỘNG được (proxy khách quan cho các rule_type có
+    thể máy kiểm tra: 'forbidden', 'structure', 'grammar'), dựa trên danh
+    sách active_rules đọc THẬT từ DB (không hard-code nội dung rule).
+    Rule thuộc rule_type 'style'/'terminology'/'gate'/'provenance' là đánh
+    giá học thuật/thủ công, không thể máy tự động hoá hoàn toàn -> được liệt
+    kê là 'not_machine_checkable', KHÔNG được coi là 'pass' giả, chỉ không
+    tính vào điều kiện chặn tự động.
+    Trả về dict: {passed, n_rules_active, n_checked, n_not_checkable, checks:[...]}
+    """
+    checks = []
+    text_vi = (text_vi or '').strip()
+    text_zh = (text_zh or '').strip()
+
+    def add(code, ok, note):
+        checks.append({'rule_code': code, 'passed': ok, 'note': note})
+
+    has_empty = len(text_vi) == 0
+    add('_EMPTY_CHECK', not has_empty, 'Bản dịch trống' if has_empty else 'Có nội dung')
+
+    has_cjk = bool(_T514_CJK_RE.search(text_vi))
+    add('_NO_CJK_LEFTOVER', not has_cjk,
+        'Còn sót chữ Hán chưa dịch' if has_cjk else 'Không còn chữ Hán')
+
+    has_pinyin_tone = bool(_T514_PINYIN_TONE_RE.search(text_vi))
+    add('NO_PINYIN', not has_pinyin_tone,
+        'Phát hiện dấu thanh pinyin (không phải dấu tiếng Việt)' if has_pinyin_tone
+        else 'Không phát hiện pinyin')
+
+    has_bracket_note = ('[' in text_vi) or (']' in text_vi)
+    add('NO_ADDITION', not has_bracket_note,
+        'Có dấu ngoặc vuông [] — khả năng tự thêm chú thích ngoài nguyên bản'
+        if has_bracket_note else 'Không có chú thích thêm dạng []')
+
+    # Tỉ lệ độ dài: cảnh báo nếu bản dịch quá ngắn/quá dài bất thường so với
+    # nguyên bản (proxy cho RULE-001/RULE-002 "trung thành nội dung, không bỏ
+    # sót"). Ngưỡng rộng vì Hán văn cô đọng hơn tiếng Việt khi dịch ra.
+    len_ok = True
+    if text_zh and not has_empty:
+        ratio = len(text_vi) / max(len(text_zh), 1)
+        len_ok = 0.4 <= ratio <= 6.0
+    add('_LENGTH_RATIO', len_ok,
+        'Tỉ lệ độ dài bản dịch/nguyên bản bất thường (có thể thiếu hoặc thêm nội dung)'
+        if not len_ok else 'Tỉ lệ độ dài hợp lý')
+
+    machine_checkable_codes = {'_EMPTY_CHECK', '_NO_CJK_LEFTOVER', 'NO_PINYIN', 'NO_ADDITION', '_LENGTH_RATIO'}
+    n_not_checkable = sum(1 for r in active_rules if r['rule_code'] not in machine_checkable_codes)
+    passed = all(c['passed'] for c in checks)
+
+    return {
+        'passed': passed,
+        'n_rules_active': len(active_rules),
+        'n_checked_machine': len(checks),
+        'n_not_machine_checkable': n_not_checkable,
+        'checks': checks,
+    }
+
+
+@app.route('/daoanh/api/admin/nexus-translate-search')
+def api_admin_nexus_translate_search():
+    """
+    GET /daoanh/api/admin/nexus-translate-search?q=...&book=...&page=1
+    T514 việc 3 — tìm nexus theo nexus_id, tên Hán/Việt (qua people), hoặc từ
+    khoá trong text_zh. Tối đa 50 kết quả/trang. CHỈ ĐỌC DB.
+    Mỗi kết quả trả 4 cột: text_zh (DB), gemini (JSONL việc 2), claude
+    (vn_bio_nexus/*.vi.xml streaming), codex (JSONL việc 5) — cột nào chưa có
+    bản dịch trả None, FE hiển thị 'chưa có bản …'. Mỗi bản có nội dung đã
+    được validator (việc 4) chạy qua, kèm 'can_select' = đã pass hết kiểm tra
+    máy tự động hay chưa (đọc rule đang active thật từ DB, không hard-code).
+    """
+    q = (request.args.get('q') or '').strip()
+    book_filter = (request.args.get('book') or '').strip()
+    try:
+        page = max(1, int(request.args.get('page', 1)))
+    except ValueError:
+        page = 1
+    limit = 50
+    offset = (page - 1) * limit
+
+    if not q and not book_filter:
+        return jsonify({"ok": False, "error": "Cần tham số q (từ khoá/nexus_id/tên) hoặc book"}), 400
+
+    conn = get_db_connection()
+    try:
+        conn.row_factory = sqlite3.Row
+        where = []
+        params = []
+        if q:
+            like = f'%{q}%'
+            where.append(
+                "(n.nexus_id LIKE ? OR n.text_zh LIKE ? OR p.name_zh LIKE ? OR p.name_vi LIKE ?)"
+            )
+            params.extend([like, like, like, like])
+        if book_filter:
+            where.append("n.book = ?")
+            params.append(book_filter)
+        where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+
+        sql = f"""
+            SELECT DISTINCT n.nexus_id, n.book, n.text_zh, n.seq
+            FROM dila_bio_nexus n
+            LEFT JOIN dila_bio_nexus_person np ON np.nexus_id = n.nexus_id
+            LEFT JOIN people p ON p.id = np.person_id
+            {where_sql}
+            ORDER BY n.book, n.seq
+            LIMIT ? OFFSET ?
+        """
+        rows = conn.execute(sql, params + [limit, offset]).fetchall()
+
+        count_sql = f"""
+            SELECT COUNT(DISTINCT n.nexus_id)
+            FROM dila_bio_nexus n
+            LEFT JOIN dila_bio_nexus_person np ON np.nexus_id = n.nexus_id
+            LEFT JOIN people p ON p.id = np.person_id
+            {where_sql}
+        """
+        total = conn.execute(count_sql, params).fetchone()[0]
+
+        active_rules = _t514_read_active_rules(conn)
+
+        # Nhóm theo book để quét JSONL/XML 1 lần cho mỗi sách trong trang này.
+        by_book = {}
+        for r in rows:
+            by_book.setdefault(r['book'], []).append(r['nexus_id'])
+
+        gemini_map, codex_map, claude_map = {}, {}, {}
+        for book, ids in by_book.items():
+            gemini_map.update(_t514_scan_jsonl_for_nexus_ids(_T514_VN_TRANSLATE_ROOT, book, ids))
+            codex_map.update(_t514_scan_jsonl_for_nexus_ids(_T514_VN_TRANSLATE_CODEX_ROOT, book, ids))
+            claude_map.update(_t514_lookup_claude_text(book, ids))
+
+        items = []
+        for r in rows:
+            nid = r['nexus_id']
+            text_zh = r['text_zh']
+            cols = {}
+            for col_name, text_vi in (
+                ('gemini', gemini_map.get(nid)),
+                ('claude', claude_map.get(nid)),
+                ('codex', codex_map.get(nid)),
+            ):
+                if text_vi:
+                    v = _t514_validate_translation(text_zh, text_vi, active_rules)
+                    cols[col_name] = {'text_vi': text_vi, 'validation': v}
+                else:
+                    cols[col_name] = None
+            items.append({
+                'nexus_id': nid,
+                'book': r['book'],
+                'seq': r['seq'],
+                'text_zh': text_zh,
+                'gemini': cols['gemini'],
+                'claude': cols['claude'],
+                'codex': cols['codex'],
+            })
+
+        return jsonify({
+            'ok': True, 'q': q, 'book': book_filter, 'page': page, 'limit': limit,
+            'total': total, 'n_rules_active': len(active_rules), 'items': items,
+        })
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/nexus-translate-select', methods=['POST'])
+def api_admin_nexus_translate_select():
+    """
+    POST /daoanh/api/admin/nexus-translate-select
+    body: {nexus_id, book, source (gemini|claude|codex), text_vi}
+    T514 việc 3+4 — admin bấm "Chọn bản này". Validator (việc 4) chạy LẠI ở
+    server (không tin kết quả FE gửi lên) trước khi cho phép ghi. Chỉ ghi
+    staging JSONL (_T514_SELECTED_PATH), TUYỆT ĐỐI KHÔNG UPDATE/INSERT/DELETE
+    bảng dila_bio_nexus_vi hay bất kỳ bảng DB nào.
+    """
+    data = request.get_json(silent=True) or {}
+    nexus_id = (data.get('nexus_id') or '').strip()
+    book = (data.get('book') or '').strip()
+    source = (data.get('source') or '').strip()
+    text_vi = (data.get('text_vi') or '').strip()
+    if not nexus_id or source not in ('gemini', 'claude', 'codex') or not text_vi:
+        return jsonify({"ok": False, "error": "Thiếu nexus_id/source hợp lệ/text_vi"}), 400
+
+    conn = get_db_connection()
+    try:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT text_zh, book FROM dila_bio_nexus WHERE nexus_id = ?", (nexus_id,)
+        ).fetchone()
+        if not row:
+            return jsonify({"ok": False, "error": f"Không tìm thấy nexus_id {nexus_id} trong DB"}), 404
+        text_zh = row['text_zh']
+        active_rules = _t514_read_active_rules(conn)
+        validation = _t514_validate_translation(text_zh, text_vi, active_rules)
+        if not validation['passed']:
+            return jsonify({
+                "ok": False, "error": "Bản dịch chưa qua quy tắc (validator việc 4), không thể chọn.",
+                "validation": validation,
+            }), 422
+
+        record = {
+            'nexus_id': nexus_id,
+            'book': row['book'],
+            'source': source,
+            'text_vi': text_vi,
+            'validation': validation,
+            'selected_by': request.remote_addr,
+            'selected_at': datetime.utcnow().isoformat() + 'Z',
+        }
+        os.makedirs(os.path.dirname(_T514_SELECTED_PATH), exist_ok=True)
+        with open(_T514_SELECTED_PATH, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(record, ensure_ascii=False) + '\n')
+
+        return jsonify({"ok": True, "nexus_id": nexus_id, "source": source, "validation": validation})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+    finally:
+        conn.close()
+
 
 @app.route('/daoanh/api/admin/missing-hanzi/override', methods=['POST'])
 def api_admin_missing_hanzi_override():
@@ -3138,64 +3516,52 @@ def translate_context():
         rv = lock['rules_version']
     finally:
         conn.close()
-    prompt = _t73_build_style_prompt(text, lock, label='đoạn văn')
     meta = {"llm_provider": "", "style": style, "source_lang": source_lang,
             "target_lang": target_lang, "rules_version": rv}
-    # Try Groq first
-    try:
-        resp = requests.post('https://api.groq.com/openai/v1/chat/completions',
-            headers={'Authorization': f'Bearer {GROQ_KEY}', 'Content-Type': 'application/json'},
-            json={'model': GROQ_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
-                  'temperature': 0.1, 'max_tokens': 2048},
-            timeout=15)
-        result = resp.json()
-        if result.get('choices'):
-            text_vi = result['choices'][0]['message']['content']
-            if text_vi:
-                text_vi = clean_gemini_output(text_vi)
-                meta["llm_provider"] = GROQ_MODEL
-                return jsonify({"success": True, "text_vi": text_vi, "meta": meta})
-    except Exception:
-        pass
-    # Fallback: translators (Google)
-    try:
-        import translators as ts
-        text_vi = ts.translate_text(text[:3000], to_language='vi', translator='google')
-        if text_vi:
-            text_vi = clean_gemini_output(text_vi)
-            meta["llm_provider"] = "google-translate"
-            return jsonify({"success": True, "text_vi": text_vi, "meta": meta})
-    except Exception:
-        pass
-    # Fallback: deep-translator
-    try:
-        from deep_translator import GoogleTranslator
-        text_vi = GoogleTranslator(source='zh-CN', target='vi').translate(text)
-        if text_vi:
-            text_vi = clean_gemini_output(text_vi)
-            meta["llm_provider"] = "google-translate"
-            return jsonify({"success": True, "text_vi": text_vi, "meta": meta})
-    except Exception:
-        pass
-    meta["llm_provider"] = "fallback"
-    return jsonify({"success": True, "text_vi": text, "meta": meta})
+    # T167 bước 5: dịch qua cổng; chỉ trả bản đạt PASS. Không còn đường Google dự phòng.
+    if not _T167_APP_OK:
+        return jsonify({"success": False, "error": "Cổng dịch T167 không khả dụng", "meta": meta}), 503
+    # Admin 2026-11-12: dùng Codex thay Groq.
+    res = _t167.translate_unit('passage', text, 'ui:translate_context', 'codex',
+                               timeout=180)
+    prov = res['provenance']
+    meta["llm_provider"] = prov['model_id']
+    meta["rules_version"] = prov['rules_version']
+    if res['ok'] and res['write_allowed']:
+        return jsonify({"success": True, "text_vi": res['text_vi'], "meta": meta})
+    status = res['validation']['status'] if res['validation'] else 'ERROR'
+    err = res['error'] or f'Cổng không đạt ({status})'
+    return jsonify({"success": False, "error": err, "status": status, "meta": meta})
 
 
 def _call_gemini(prompt, timeout=15):
-    """Shared helper: call Groq LLM, return text or None."""
+    """Helper dùng chung cho tóm tắt/giải thích/dịch mượt/gợi ý AKA (KHÔNG phải đường
+    dịch T167 nên không qua cổng kiểm tra quy tắc, và KHÔNG dùng Codex).
+    2026-11-14 (T167 Codex/Groq split): điều khiển bằng cờ LEGACY_GROQ_FEATURES
+    (mặc định TẮT — trả None, giữ hành vi hiện tại). Gọi Groq TRỰC TIẾP qua HTTP
+    (không qua t167_gateway) để tách hẳn khỏi đường dịch — adapter groq của
+    t167_gateway chỉ dùng cho translate_unit/translate_prompt và luôn bị chặn cứng.
+    Trả text hoặc None."""
+    if (not LEGACY_GROQ_FEATURES) or LEGACY_LLM_DISABLED:
+        return None
+    cfg = _llm_config_read()
+    key = cfg.get('groq_key') or GROQ_KEY
+    model = cfg.get('groq_model') or GROQ_MODEL
+    if not key:
+        return None
     try:
-        resp = requests.post('https://api.groq.com/openai/v1/chat/completions',
-            headers={'Authorization': f'Bearer {GROQ_KEY}', 'Content-Type': 'application/json'},
-            json={'model': GROQ_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
+        resp = requests.post(
+            GROQ_URL,
+            headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
+            json={'model': model, 'messages': [{'role': 'user', 'content': prompt}],
                   'temperature': 0.1, 'max_tokens': 2048},
             timeout=timeout)
-        result = resp.json()
-        if result.get('choices'):
-            text = result['choices'][0]['message']['content']
-            if text:
-                return text
+        data = resp.json()
     except Exception:
-        pass
+        return None
+    if data.get('choices'):
+        text = (data['choices'][0]['message'].get('content') or '').strip()
+        return text or None
     return None
 
 
@@ -3614,8 +3980,11 @@ def translate_gemini_cbeta():
 
         # 4) Stage 1: Translate/dịch thô with lexicon-enhanced prompt (use llm_input for focus)
         prompt_raw = make_cbeta_prompt(llm_input, name_map, ref)
-        text_vi_raw = _call_gemini(prompt_raw, timeout=15)
-        provider_raw = 'gemini-3.6-flash'
+        # 2026-11-16: CBETA dịch bằng Codex (cổng T167, validate theo quy tắc Hán-Việt).
+        text_vi_raw, _m_raw, _e_raw = _t167_codex_text(
+            prompt_raw, 'passage', f'cbeta:{ref}', timeout=120,
+            validator=(lambda t, _src=llm_input: _t167.validate(_src, t)) if _T167_APP_OK else None)
+        provider_raw = 'codex'
 
         if not text_vi_raw:
             try:
@@ -3644,7 +4013,8 @@ def translate_gemini_cbeta():
 Hãy tóm tắt lại thành một đoạn 3–5 câu tiếng Việt mạch lạc, rõ ràng, hướng tới độc giả phổ thông.
 Giữ nguyên các tên Hán-Việt (như chùa, người, địa danh).
 Chỉ tường thuật khách quan, không thêm bình luận."""
-            text_vi_clean = _call_gemini(summary_prompt, timeout=10)
+            text_vi_clean, _m_sum, _e_sum = _t167_codex_text(
+                summary_prompt, 'passage', f'cbeta_summary:{ref}', timeout=120)
             if text_vi_clean:
                 text_vi_clean = hanviet_normalize(text_vi_clean, _hanviet_glossary)
             else:
@@ -5393,6 +5763,28 @@ def api_translate_passage():
         if not han_text:
             return jsonify({'ok': False, 'error': f'Không có nội dung hán văn cho {ref_code}'}), 404
 
+        # 2026-11-16 (Admin): dịch bằng Codex qua cổng T167. Đường Claude bên dưới chỉ chạy
+        # khi LEGACY_CLAUDE_TRANSLATE=1 (code giữ nguyên để thử nghiệm sau này).
+        if not LEGACY_CLAUDE_TRANSLATE:
+            if not _T167_APP_OK:
+                return jsonify({'ok': False, 'error': 'Cổng dịch T167 không khả dụng'}), 503
+            cres = _t167.translate_unit('passage', han_text, f'passage:{ref_code}', 'codex',
+                                        timeout=120)
+            if not cres['ok'] or not cres['text_vi'] or (cres.get('validation') or {}).get('status') == 'FAIL':
+                st = (cres.get('validation') or {}).get('status', 'ERROR')
+                return jsonify({'ok': False, 'error': f'Codex không đạt ({st}) — chưa lưu',
+                                'detail': cres.get('error')}), 502
+            vi_text = cres['text_vi'].strip()
+            conn2 = get_db_connection()
+            try:
+                conn2.execute(
+                    "UPDATE cbeta_ref_passages SET vi_summary_clean = ? WHERE ref_code = ?",
+                    (vi_text, ref_code))
+                conn2.commit()
+            finally:
+                conn2.close()
+            return jsonify({'ok': True, 'vi_text': vi_text, 'cached': False, 'provider': 'codex'})
+
         if not ANTHROPIC_KEY or _anthropic_sdk is None:
             return jsonify({'ok': False, 'error': 'ANTHROPIC_KEY chưa cấu hình hoặc module anthropic chưa cài — set env var và install package'}), 503
 
@@ -6073,7 +6465,11 @@ def _t148_get_extra(pid):
 
 def _t86_person_info(conn, pid):
     """Tên/niên hiệu/tông phái/môn phái cho một node lineage.
-    Ưu tiên marcus_reference → people (DILA) → ttl_persons (T186 danh tăng VN local)."""
+    Ưu tiên marcus_reference → people (DILA) → vn_person_authority (danh tăng
+    VN local / slug TTL_LOCAL, T379 — bảng 'ttl_persons' cũ (T186) không tồn
+    tại trong data/lineage.db thật nên fallback luôn OperationalError; đổi
+    sang vn_person_authority có dữ liệu thật, xem docs/design/
+    T379-lineage-edge-consensus-ns-design.md §3)."""
     marc = conn.execute(
         "SELECT label, label_vi, birth_year, death_year FROM marcus_reference WHERE node_id = ?",
         (pid,)
@@ -6081,21 +6477,18 @@ def _t86_person_info(conn, pid):
     person = conn.execute(
         "SELECT name_zh, name_vi, dynasty, sect, bio FROM people WHERE id = ?", (pid,)
     ).fetchone()
-    # T186: fallback sang ttl_persons nếu không có trong DILA
+    # T379 (thay T186): fallback sang vn_person_authority nếu không có trong DILA
     ttl_person = None
     if not person:
-        try:
-            ttl_person = conn.execute(
-                "SELECT name_vi, name_zh, note FROM ttl_persons WHERE id = ?", (pid,)
-            ).fetchone()
-        except sqlite3.OperationalError as e:
-            if 'no such table' not in str(e).lower():
-                raise
-            # ttl_persons table doesn't exist - ignore silently
-            pass
+        ttl_person = conn.execute(
+            "SELECT name_vi, name_zh, dharma_title, biographical_note_vi "
+            "FROM vn_person_authority WHERE id = ?",
+            (pid,)
+        ).fetchone()
     zh = (marc['label'] if marc and marc['label'] else None) \
         or (person['name_zh'] if person else None) \
-        or (ttl_person['name_zh'] if ttl_person else None) or pid
+        or (ttl_person['name_zh'] if ttl_person else None) \
+        or (ttl_person['dharma_title'] if ttl_person else None) or pid
     vi = None
     if marc and marc['label_vi'] and marc['label_vi'] != zh:
         vi = marc['label_vi']
@@ -6104,7 +6497,9 @@ def _t86_person_info(conn, pid):
     elif ttl_person and ttl_person['name_vi']:
         vi = ttl_person['name_vi']
     vi = vi or zh
-    # source_type giúp UI hiển thị badge "Danh tăng VN – TTL local"
+    # source_type giúp UI hiển thị badge "Danh tăng VN – TTL local" (giữ đúng
+    # tên giá trị 'ttl_local' có từ T186 — chỉ đổi nguồn fallback, không đổi
+    # contract field này cho frontend)
     source_type = 'ttl_local' if ttl_person else 'dila'
     return {
         "id": pid,
@@ -6115,7 +6510,7 @@ def _t86_person_info(conn, pid):
         "birth_year": (marc['birth_year'] if marc else None),
         "death_year": (marc['death_year'] if marc else None),
         "bio": (person['bio'] if person else None) or
-               (ttl_person['note'] if ttl_person else None) or None,
+               (ttl_person['biographical_note_vi'] if ttl_person else None) or None,
         "source_type": source_type,
     }
 
@@ -6649,6 +7044,301 @@ def _t506_dila_only_display_name(conn, person_id, node=None):
     }
 
 
+# Bug verify "Cây Marcus node tên 4 chữ lệch Hán 2 chữ" (2026-11-27, ví dụ
+# A004015 "Nam Nhạc Hoài Nhượng" 4 từ cạnh Hán "懷讓" 2 ký tự) — cùng nguyên
+# nhân T506 từng vá cho tab Cây DILA: api_monk_lineage_tree()/
+# api_monk_ancestor_spine()/api_monk_ancestor_path() với view_name=='marcus'
+# đều rơi vào nhánh else dùng _t412_resolve_display_name() (tra TTL full-name
+# index qua _t412_get_index() TRƯỚC, vd rdfs:label@vi của
+# data/ttl/TS-Nam-Nhac-Hoai-Nhuong.ttl = "Nam Nhạc Hoài Nhượng") — đúng cho
+# tab Cây TTL nhưng SAI cho tab Cây Marcus: node/secondary (Hán) vẫn lấy từ
+# marcus_reference.label (2 ký tự, qua _t86_person_info) nên Việt/Hán lệch
+# số từ/ký tự trên cùng 1 node.
+#
+# Hàm này là bản tương đương _t506_dila_only_display_name() nhưng nguồn DUY
+# NHẤT là `marcus_reference` (label=Hán, label_vi=Việt), keyed theo
+# node_id=person_id — ĐÚNG quy ước node_id đã dùng xuyên suốt codebase cho
+# nguồn Marcus (_t86_person_info(), _t86_neighbors(): "mọi marcus node id đều
+# ánh xạ ngược... node id == person id trong dataset này"). Không tra TTL/
+# vn_person_authority/person_display_names — những nguồn đó cho ra tên 4 chữ
+# không khớp số ký tự Hán hiển thị cùng node. Không có row Marcus (person
+# không nằm trong marcus_reference) → fallback về node đã có sẵn (name_vi/
+# name_zh do _t86_person_info gắn), cuối cùng fallback person_id — không suy
+# đoán, không ghép thêm chữ.
+def _t506_marcus_only_display_name(conn, person_id, node=None):
+    """Tab Cây Marcus (lineage-tree?trees=marcus, và ancestor-spine/
+    ancestor-path cùng trees=marcus) CHỈ hiển thị tên có nguồn Marcus
+    (marcus_reference.label/label_vi), KHÔNG lấy tên từ TTL hay DILA
+    alt_names/vn_person_authority 4 chữ."""
+    node = node or {}
+    mrow = conn.execute(
+        "SELECT label, label_vi FROM marcus_reference WHERE node_id=?", (person_id,)
+    ).fetchone()
+    auth_zh = (mrow['label'] if mrow else None) or node.get('name_zh') or ''
+    # label_vi có thể == label (chưa có phiên âm riêng) — khi đó coi như
+    # không có tên Việt Marcus, giống guard trong _t86_person_info().
+    auth_vi = ''
+    if mrow and mrow['label_vi'] and mrow['label_vi'] != auth_zh:
+        auth_vi = mrow['label_vi']
+    if not auth_vi:
+        auth_vi = node.get('name_vi') or ''
+    primary = auth_vi or auth_zh or person_id
+    secondary = auth_zh if auth_vi and auth_zh != auth_vi else ''
+    return {
+        'primary': primary,
+        'secondary': secondary,
+        'authority_primary': auth_vi,
+        'authority_secondary': auth_zh,
+        'source_type': 'marcus',
+        'source_file': '',
+        'verification_status': 'marcus_raw',
+        'is_formal_name': False,
+        'name_source': 'MARCUS',
+        'ttl_candidates': [],
+        'ttl_conflict': [],
+    }
+
+
+# BUG-059 (2026-11-21): helper dùng chung cho MỌI route tab "Cây DILA" (trees=dila)
+# cần hiện tên 4 chữ từ SQLite — trước đây khối ép is_formal_name=True + nâng
+# alt_name 4 chữ (BUG-057, 2026-11-20) chỉ được viết inline trong
+# api_monk_ancestor_path() (quicklist "Pháp hệ" bên trái), KHÔNG áp dụng cho
+# api_monk_lineage_tree() (node trên canvas + node "center" dùng cho tiêu đề
+# panel "Pháp hệ · <tên>" trên Home) — khiến panel Home vẫn rơi về
+# node.name_vi cấp trên (có thể bị marcus_reference đè, vd A003666 hiện
+# "行思 (Hành Tư)" 2 chữ thay vì "Thanh Nguyên Hành Tư" 4 chữ dù đang xem tab
+# Cây DILA). Tách thành 1 hàm dùng chung để 2 route không lệch nhau nữa.
+def _t530_dila_altname_upgrade(conn, person_id, display_name):
+    """Nhận display_name đã tính bởi _t506_dila_only_display_name() (luôn có
+    is_formal_name=False theo thiết kế gốc cho node đồ thị) — ép
+    is_formal_name=True để UI (_t86NodeLabel/_qlNodeLabel ở places.html) luôn
+    tin display_name.primary (nguồn SQLite people.name_vi), không rơi về
+    field name_vi cấp node (có thể lẫn marcus_reference). Sau đó thử nâng tên
+    2 chữ lên 4 chữ bằng alt_names DILA đúng quy tắc đã chốt (_t530_dila_altname_4char).
+    KHÔNG ghi DB, chỉ tính lại dict trả về.
+
+    Bug verify A010427 (2026-11-24): khi `alt` khớp, trước đây chỉ nâng
+    `primary` (Việt, 4 từ) lên mà KHÔNG nâng `secondary` (Hán) theo — node
+    trên canvas (TREE_LABEL() ở places.html:6920 đọc `dn.secondary`, KHÔNG
+    đọc `alt_name_han`) vẫn hiện Hán 2 chữ cũ (`崇信`) cạnh Việt 4 chữ mới
+    (`Long Đàm Sùng Tín`), lệch cặp Hán/Việt trên cùng 1 node — dù
+    `alt_name_han` ("龍潭崇信") đã có sẵn đúng, chỉ chưa gán vào field UI thật
+    đang đọc. Gán `secondary = alt['han']` để Hán đi cùng cặp với Việt khi
+    đã nâng — vẫn thuần nguồn DILA (alt_names), không đổi primary/alt_name_han,
+    không đổi guard chọn ứng viên của _t530_dila_altname_4char.
+
+    Bug verify A001897 (2026-11-26, Cây DILA — tiêu đề node 4 chữ lệch Hán 2
+    chữ, tái diễn dù BUG-057/059 đã chốt): `_t530_dila_altname_4char()` có
+    guard (comment "case A001897" ngay trong hàm đó) CHẶN ĐÚNG việc ghép
+    thêm địa danh khi `people.name_vi` đã "giàu" hơn `people.name_zh` (vd
+    name_vi='Bách Trượng Hoài Hải' 4 từ nhưng name_zh='懷海' 2 chữ — xác minh
+    DB 2026-11-26: đúng 4 person trong toàn bảng khớp mẫu này, và với cả 4,
+    name_vi trùng CHÍNH XÁC marcus_reference.label_vi — tức phần "giàu" đó
+    là tên Marcus (label_vi_source='curated_T51g'/'auto_hanviet_T51f') đã
+    lọt vào cột people.name_vi từ một lần ETL cũ, không phải tên DILA gốc).
+    Guard đó trả None đúng như thiết kế (không đoán, không ghép trùng), NHƯNG
+    vì trả None thì khối if-alt dưới đây không chạy, nên primary/secondary
+    vẫn giữ nguyên cặp LỆCH mà `_t506_dila_only_display_name()` đã gán thẳng
+    từ people.name_vi/name_zh (secondary='懷海' 2 chữ ĐÚNG người này, primary
+    'Bách Trượng Hoài Hải' 4 từ pha Marcus) — đây chính là triệu chứng Title
+    4 chữ / Hán 2 chữ báo cáo lại nhiều lần: các lần sửa trước (BUG-057,
+    BUG-059, A010427 2026-11-24) đều chỉ vá nhánh "alt khớp" (if alt:), chưa
+    ai vá nhánh "alt=None nhưng name_vi vẫn giàu hơn name_zh" này.
+
+    Fix (KHÔNG đụng DB, KHÔNG suy đoán chữ mới): khi alt=None, nếu số từ của
+    primary (authority_primary = people.name_vi gốc) nhiều hơn số ký tự Hán
+    của secondary (authority_secondary = people.name_zh gốc), thử lấy ĐOẠN
+    CUỐI của primary (đúng bằng số ký tự Hán) rồi so phiên âm charwise (cùng
+    bảng hanviet_fallback/CUSTOM_HANVIET/_T530_CHAR_OVERRIDE readonly đã dùng
+    ở _t530_charwise_readonly, không gọi LLM) với chính secondary. Khớp
+    CHÍNH XÁC thì cắt primary về đúng đoạn đó (không ghép gì thêm, chỉ lấy
+    lại phần đã có sẵn trong name_vi hiện tại mà bản thân nó khớp với Hán
+    hiện tại) để Title/Hán luôn là 1 cặp nhất quán trên tab Cây DILA. Không
+    khớp hoặc thiếu âm Hán-Việt cho 1 ký tự nào (vd '璨' trong A001601 —
+    không có trong hanviet_fallback) → bỏ qua, giữ nguyên như cũ (không đoán)."""
+    dn = dict(display_name)
+    dn['is_formal_name'] = True
+    alt = _t530_dila_altname_4char(conn, person_id)
+    if alt:
+        dn['primary'] = alt['full_vi']
+        dn['secondary'] = alt['han']
+        dn['name_source'] = 'DILA_ALTNAME'
+        dn['source_file'] = ''
+        dn['alt_name_han'] = alt['han']
+        dn['verification_status'] = 'dila_altname_rule_match'
+    else:
+        _t530_dila_tail_trim_readonly(dn)
+    return dn
+
+
+# Bug verify "node Cây DILA phải là tên chính DILA" (2026-11-26, Admin chốt
+# phương án 1): tách phần tail-trim read-only (không gọi LLM, không đoán,
+# chỉ so phiên âm Hán-Việt từng ký tự với _t530_charwise_readonly) ra khỏi
+# _t530_dila_altname_upgrade() để dùng lại CHO CẢ hàm đó (nhánh alt=None,
+# không đổi) VÀ cho _t530_dila_tree_primary_2char() dưới đây (node Cây DILA
+# — không gọi _t530_dila_altname_4char, không nâng alt 4 chữ). Sửa dn
+# IN-PLACE (giống hành vi cũ), trả True nếu đã cắt được, False nếu giữ
+# nguyên (không khớp hoặc thiếu âm Hán-Việt cho 1 ký tự nào — không đoán)."""
+def _t530_dila_tail_trim_readonly(dn):
+    name_zh = (dn.get('authority_secondary') or '').strip()
+    name_vi = (dn.get('authority_primary') or '').strip()
+    words = name_vi.split()
+    if (name_zh and len(words) > len(name_zh)
+            and all('一' <= c <= '鿿' for c in name_zh)):
+        tail_vi = ' '.join(words[-len(name_zh):])
+        cw = _t530_charwise_readonly(name_zh)
+        if cw and cw.strip().lower() == tail_vi.strip().lower():
+            dn['primary'] = tail_vi
+            dn['name_source'] = 'DILA'
+            dn['verification_status'] = 'dila_tail_trim_namevi_richer_than_namezh'
+            return True
+    return False
+
+
+# Bug verify "node Cây DILA phải là tên chính DILA" (2026-11-26, Admin chốt
+# phương án 1, thay cho hành vi _t530_dila_altname_upgrade() áp dụng cho tab
+# Cây DILA từ BUG-059): node TRÊN CÂY DILA (view_name=='dila' — canvas +
+# quicklist "Pháp hệ" bên trái dùng chung _t86_person_info/_t506 display_name)
+# phải hiện ĐÚNG tên chính DILA của ID — số từ tiếng Việt (people.name_vi)
+# bằng số ký tự Hán (people.name_zh). KHÔNG nâng lên alt_name 4 chữ (đó là
+# việc riêng của panel_label "Pháp hệ · …"/"Đời thứ N…", xem
+# _t530_attach_panel_label() — KHÔNG đổi, vẫn gọi _t530_dila_altname_4char
+# như cũ). Ví dụ: A001897 node phải là "Hoài Hải / 懷海" (không phải "Bách
+# Trượng Hoài Hải / 百丈懷海"); A003623 node phải là "Đạo Nhất / 道一" (không
+# phải "Mã Tổ Đạo Nhất / 馬祖道一"). Vẫn ép is_formal_name=True (để
+# _t86NodeLabel/_qlNodeLabel ở places.html tin display_name.primary, không
+# rơi về node.name_vi cấp node có thể lẫn marcus_reference — lý do ép xem
+# docstring _t530_dila_altname_upgrade) và vẫn chạy tail-trim read-only khi
+# people.name_vi "giàu" hơn people.name_zh (ca lẫn Marcus vào cột name_vi từ
+# ETL cũ, vd A015475/A010119) — CHỈ cắt khi phiên âm khớp đúng, không khớp
+# thì GIỮ NGUYÊN, không đoán. KHÔNG đổi cây overlay/mặc định — chỉ dùng ở các
+# call site view_name=='dila'.
+def _t530_dila_tree_primary_2char(conn, person_id, display_name):
+    dn = dict(display_name)
+    dn['is_formal_name'] = True
+    _t530_dila_tail_trim_readonly(dn)
+    return dn
+
+
+# Bug verify "Cây Marcus node tên 4 chữ lệch Hán 2 chữ" (2026-11-27) — khảo
+# sát toàn bộ marcus_reference (18123 cặp label/label_vi khác nhau) chỉ ra
+# ĐÚNG 5 cặp lệch số từ Việt / số ký tự Hán, cả 2 HƯỚNG:
+#   - label 2 ký tự / label_vi 4 từ (như DILA: A001897 'Bách Trượng Hoài
+#     Hải'/'懷海' — label_vi "giàu" hơn label) → dùng lại
+#     _t530_dila_tail_trim_readonly (hàm đó chỉ đọc authority_primary/
+#     authority_secondary, không phân biệt nguồn, tái dùng được nguyên vẹn).
+#   - label 4 ký tự / label_vi 2 từ (NGƯỢC HƯỚNG, vd A003654 label='大醫道信'
+#     4 ký tự gồm thụy hiệu '大醫' (Đại Y) + pháp danh '道信', nhưng
+#     label_vi='Đạo Tín' 2 từ chỉ pháp danh — label "giàu" hơn label_vi) →
+#     cần hàm MỚI _t530_marcus_secondary_tail_trim_readonly() ngay dưới, vì
+#     _t530_dila_tail_trim_readonly chỉ xử lý hướng primary giàu hơn
+#     secondary, không xử lý hướng ngược.
+def _t530_marcus_secondary_tail_trim_readonly(dn):
+    """Bản ĐỐI XỨNG của _t530_dila_tail_trim_readonly() — khi
+    authority_secondary (Hán, marcus_reference.label) có NHIỀU ký tự hơn số
+    từ của authority_primary (Việt, marcus_reference.label_vi), thử lấy
+    ĐOẠN CUỐI của secondary (đúng bằng số từ Việt) rồi so phiên âm Hán-Việt
+    charwise (CHỈ ĐỌC _t530_charwise_readonly — cùng bảng hanviet_fallback/
+    CUSTOM_HANVIET/_T530_CHAR_OVERRIDE, không gọi LLM, không ghi
+    missing_hanzi) với chính primary. Khớp CHÍNH XÁC thì cắt `secondary` về
+    đúng đoạn đó (authority_secondary gốc giữ nguyên để audit/tooltip, cùng
+    quy ước với _t530_dila_tail_trim_readonly chỉ sửa `primary` không sửa
+    `authority_primary`).
+
+    Không khớp → KHÔNG đoán, giữ nguyên, để lộ mismatch thật. Case đã xác
+    minh (2026-11-27): A010413 marcus_reference.label='佛窟惟則' nhưng
+    label_vi='Hoài Nhượng' — đây là LỖI DỮ LIỆU MARCUS GỐC (label_vi bị gán
+    trùng với tên của A004015 "Hoài Nhượng", không liên quan '佛窟惟則' =
+    phiên âm đúng phải là 'Phật Quật Duy Tắc'); tail '惟則' charwise ra 'Duy
+    Tắc' ≠ 'Hoài Nhượng' nên hàm KHÔNG cắt, node A010413 vẫn hiện mismatch
+    (xem báo cáo — ngoài phạm vi sửa code hiển thị, KHÔNG sửa
+    marcus_reference). Sửa dn IN-PLACE, trả True nếu đã cắt được."""
+    name_zh = (dn.get('authority_secondary') or '').strip()
+    name_vi = (dn.get('authority_primary') or '').strip()
+    words = name_vi.split()
+    if (name_zh and words and len(name_zh) > len(words)
+            and all('一' <= c <= '鿿' for c in name_zh)):
+        tail_zh = name_zh[-len(words):]
+        cw = _t530_charwise_readonly(tail_zh)
+        if cw and cw.strip().lower() == name_vi.strip().lower():
+            dn['secondary'] = tail_zh
+            dn['name_source'] = 'MARCUS'
+            dn['verification_status'] = 'marcus_tail_trim_label_richer_than_label_vi'
+            return True
+    return False
+
+
+# node CHỈ dùng tên chính đúng số ký tự Hán: số từ Việt Line 1 = số ký tự
+# Hán Line 2 (cùng nguyên tắc _t530_dila_tree_primary_2char() ngay trên)
+# nhưng áp cho view_name=='marcus' thay vì 'dila'. Nhận display_name đã tính
+# bởi _t506_marcus_only_display_name() (marcus_reference, KHÔNG qua TTL/
+# vn_person_authority 4 chữ). Ép is_formal_name=True để
+# _t86NodeLabel/_qlNodeLabel ở places.html tin display_name.primary, không
+# rơi về node.name_vi cấp node (có thể lẫn tên TTL 4 chữ — lý do gốc của bug
+# này). KHÔNG có bước "nâng alt_name 4 chữ" — Marcus không có bảng alt_names
+# riêng như DILA (persName type="alternative"); chạy CẢ HAI hướng tail-trim
+# read-only ở trên (2 điều kiện words>chars / chars>words loại trừ nhau,
+# không xung đột khi gọi cả hai) — CHỈ cắt khi phiên âm Hán-Việt từng ký tự
+# khớp CHÍNH XÁC, không khớp thì GIỮ NGUYÊN (không đoán, không copy phiên âm
+# Marcus nếu số ký tự Hán không khớp — đúng yêu cầu an toàn của task). KHÔNG
+# đổi cây DILA/overlay/TTL/consensus mặc định — chỉ dùng ở các call site
+# view_name=='marcus'.
+def _t530_marcus_tree_primary_2char(conn, person_id, display_name):
+    dn = dict(display_name)
+    dn['is_formal_name'] = True
+    _t530_dila_tail_trim_readonly(dn)
+    _t530_marcus_secondary_tail_trim_readonly(dn)
+    return dn
+
+
+# BUG-059 Phiên 5 (2026-11-21, Admin chốt Phương án B) — CHỈ cho tab "Chồng cây"
+# (view_name=='overlay'), KHÔNG áp cho tab Cây DILA (tab đó giữ nguyên
+# _t530_dila_altname_upgrade() thuần SQLite như Phiên 2-4).
+# Nguyên tắc Admin: "ID luôn có tên 4 chữ" — thứ tự ưu tiên:
+#   1. SQLite DILA (people.name_vi, nâng 4 chữ bằng alt_names qua
+#      _t530_dila_altname_upgrade) — nếu kết quả ĐÃ CÓ ĐỦ 4 từ (so bằng
+#      đếm từ, không đếm ký tự Hán — tên Việt "Bồ Tát Long Thọ" tính 4 từ)
+#      → dùng ngay, không tra TTL.
+#   2. Nếu SQLite không ra đủ 4 từ (name_vi gốc <4 từ VÀ _t530 không tìm
+#      được alt_name khớp) → tra TTL/person_display_names/vn_person_authority
+#      qua _t412_resolve_display_name() — nếu TTL có tên ĐỦ 4 từ (vd "Bồ Tát
+#      Long Thọ", "Tôn Giả A Nan" — đây là lý do chọn Phương án B: giữ được
+#      danh hiệu TTL curator đã thêm mà DILA alt_names không ghi dạng này)
+#      → dùng tên TTL, ép is_formal_name=True.
+#   3. Nếu CẢ 2 nguồn đều không có tên đủ 4 từ → dùng tên hiện có trong DB
+#      (name_vi, giữ nguyên số từ thật có) — đánh dấu riêng
+#      (name_source='NO_4CHAR_EITHER') để lộ ra trong báo cáo/debug, KHÔNG
+#      coi là lỗi ẩn.
+def _t530_overlay_display_name_b(conn, person_id, info):
+    dila_dn = _t530_dila_altname_upgrade(
+        conn, person_id, _t506_dila_only_display_name(conn, person_id, info))
+    dila_primary = (dila_dn.get('primary') or '').strip()
+    if dila_primary and len(dila_primary.split()) == 4:
+        dn = dict(dila_dn)
+        dn.setdefault('name_source', 'DILA')
+        dn['b_tier'] = 'dila'
+        return dn
+
+    ttl_dn = _t412_resolve_display_name(conn, person_id, info)
+    ttl_primary = (ttl_dn.get('primary') or '').strip()
+    if ttl_primary and len(ttl_primary.split()) == 4:
+        dn = dict(ttl_dn)
+        dn['is_formal_name'] = True
+        dn.setdefault('name_source', 'TTL')
+        dn['b_tier'] = 'ttl_fallback'
+        return dn
+
+    # Tier 3 — không nguồn nào có đủ 4 từ: giữ tên DB hiện có, đánh dấu rõ.
+    fallback_primary = dila_primary or ttl_primary or person_id
+    dn = dict(dila_dn)
+    dn['primary'] = fallback_primary
+    dn['is_formal_name'] = False
+    dn['name_source'] = 'NO_4CHAR_EITHER'
+    dn['verification_status'] = 'no_4char_either_source'
+    dn['b_tier'] = 'none'
+    return dn
+
+
 def _t86_origin_place(conn, person_id):
     """Nguồn địa lý cho 'Xem trên bản đồ' — person_origin_link (sinh tại/籍貫).
 
@@ -6713,6 +7403,9 @@ def _t360_classify_name_vi_source(raw_source, confidence):
         'auto_generated': 'ZQ tự động',
         'DILA': 'DILA chính thức',
         'places': 'DILA chính thức',
+        # T-person-approve (2026-11-18): Admin duyệt trực tiếp trên person.html —
+        # ghi name_vi_map.name_vi_final + approved_by (xem _t360_resolve_person_name_vi_source).
+        'person_approved': 'Đã duyệt',
     }
     label = label_map.get(raw_source, raw_source or 'Không rõ nguồn')
     if confidence is None:
@@ -6759,12 +7452,74 @@ def _t360_resolve_place_name_vi_source(detail):
 def _t360_resolve_person_name_vi_source(conn, person_id):
     """T360 — Xác định nguồn/độ tin cậy THẬT của people.name_vi.
     Thứ tự ưu tiên (đọc trực tiếp DB, không hard-code theo ID):
+      0) name_vi_map (name_vi_final + approved_by THẬT, dila_id=person_id) — đây
+         là nguồn LOCK cao nhất trong canonical_lock.SOURCE_LEVELS
+         ('name_vi_map.final+approved' = 1.0); Admin có thể tạo nguồn này trực
+         tiếp từ person.html (T-person-approve, 2026-11-18) hoặc namevimap.html.
       1) person_display_names (verification_status thật — hiện có rất ít record)
       2) vn_person_authority (status thật — dila_id khớp person_id)
       3) Fallback theo quy tắc đã ghi trong CLAUDE.md: mọi name_vi còn lại trong
          `people` đều do ZQ phiên âm tự động, confidence 0.5 (KHÔNG phải DILA).
     Bọc try/except theo CLAUDE.md: các bảng authority có thể thiếu trên VPS.
     """
+    try:
+        # [T-person-approve RUI RO 1, 2026-11-18] canonical_lock._query_all_sources
+        # (nguon #6, canonical_lock.py:989-998) chi LOCK duoc dong name_vi_map khi
+        # `name_zh IN (han_runs)` khop — tuc BAT BUOC name_zh phai co gia tri thuc.
+        # Truoc fix, dieu kien o day CHI doc approved_by/name_vi_final theo dila_id,
+        # khong doi hoi name_zh => badge co the bao "Da duyet"/xanh dù guard khong
+        # bao gio khoa duoc dong do (name_zh rong/NULL khong bao gio khop IN (...)).
+        # Them dieu kien name_zh de badge luon phan anh dung kha nang khoa cua guard.
+        #
+        # [QA fix, 2026-11-18] canonical_lock._query_all_sources nguồn #6 CŨNG
+        # yêu cầu is_valid_vi(name_vi_final) (canonical_lock.py:995) — tên Việt
+        # không dấu (ví dụ "Tri Khai") không bao giờ LOCK được dù có name_zh.
+        #
+        # [Phương án A, Admin chốt 2026-11-18] Nhãn/màu CHỈ xanh "Đã duyệt" khi
+        # `guard_locks_name` (gọi CHÍNH build_canonical_lock — guard thật)
+        # xác nhận khoá được ĐÚNG (name_zh, name_vi) của dòng name_vi_map này.
+        # Dùng CHUNG hàm với endpoint ghi `api_admin_save_person_name_vi` để 2
+        # nơi LUÔN khớp nhau — badge khi tải lại trang khớp kết quả lúc lưu.
+        row = conn.execute(
+            "SELECT approved_by, name_vi_final, name_zh FROM name_vi_map "
+            "WHERE dila_id = ? AND name_vi_final IS NOT NULL AND name_vi_final != '' "
+            "  AND approved_by IS NOT NULL AND approved_by != '' "
+            "ORDER BY approved_at DESC LIMIT 1",
+            (person_id,)
+        ).fetchone()
+        if row:
+            prow_zh = conn.execute(
+                "SELECT name_zh FROM people WHERE id = ?", (person_id,)
+            ).fetchone()
+            people_name_zh = prow_zh['name_zh'] if prow_zh else None
+            # [Phương án A, bắt bằng QA4 C03] Tham số ĐẦU (name_zh) phải là
+            # Hán danh GỐC của người này (`people_name_zh`), KHÔNG phải
+            # `row['name_zh']` (name_zh THỰC TẾ còn trên dòng name_vi_map —
+            # có thể lệch do nhánh fallback UNIQUE). `row['name_zh']` chỉ
+            # dùng làm `written_zh` để sinh lý do nhanh khi không locked.
+            locked, _reason, _conflicts = _t_person_approve_guard_locks(
+                conn, people_name_zh, row['name_vi_final'], written_zh=row['name_zh'])
+            if locked:
+                label, color = _t360_classify_name_vi_source('person_approved', 1.0)
+                return label, 1.0, color
+            # [QA7 fix, 2026-11-19, Admin chốt mục C] Có dòng name_vi_map ĐÃ
+            # DUYỆT của CHÍNH người này (approved_by thật) nhưng guard không
+            # khoá được (CONFLICT với 1 nguồn khác, name_zh lệch gốc, hoặc
+            # name_vi không hợp lệ) — trả đúng vàng "Đã lưu, chưa khóa guard"
+            # (0.7) GIỐNG CHÍNH XÁC badge lúc lưu (api_admin_save_person_name_vi,
+            # ~app.py:24467-24469), KHÔNG rơi tiếp xuống person_display_names/
+            # vn_person_authority (trước đây rơi xuống đó có thể trả XANH sai —
+            # ca C09, xem giới hạn đã ghi ở PHUONG_AN_A_GUARD_THAT_REPORT.md §4.1
+            # — hoặc trả XÁM "ZQ tự động" sai ở fallback cuối, cả 2 đều SAI vì
+            # người này ĐÃ LƯU qua person.html, không phải chưa có dữ liệu).
+            # Trả trực tiếp (không qua _t360_classify_name_vi_source) vì
+            # confidence 0.7 < 0.8 sẽ bị hàm đó tự xếp màu xám theo ngưỡng
+            # chung — phải khớp ĐÚNG cặp (0.7, 'yellow') hard-code ở endpoint
+            # ghi để nhãn lúc lưu == nhãn lúc tải lại ở MỌI ca (yêu cầu D).
+            return "Đã lưu, chưa khóa guard", 0.7, "yellow"
+    except Exception:
+        pass
+
     try:
         row = conn.execute(
             "SELECT verification_status, source_type FROM person_display_names "
@@ -6790,12 +7545,28 @@ def _t360_resolve_person_name_vi_source(conn, person_id):
 
     try:
         row = conn.execute(
-            "SELECT status FROM vn_person_authority WHERE dila_id = ? "
+            "SELECT status, name_vi FROM vn_person_authority WHERE dila_id = ? "
             "ORDER BY created_at DESC LIMIT 1",
             (person_id,)
         ).fetchone()
         if row:
             status = row['status'] or 'pending'
+            # [QA7 fix, 2026-11-19, Admin chốt mục C] 'verified' CHỈ được coi
+            # là xanh (0.95) khi vn_person_authority.name_vi TRÙNG ĐÚNG
+            # people.name_vi đang hiển thị. Nếu lệch (ví dụ dòng
+            # vn_person_authority 'verified' khoá 1 tên KHÁC — đã có nhánh ưu
+            # tiên 0 ở trên trả riêng cho ca người này tự lưu tên khác chưa
+            # khoá được; nhánh này xử lý tình huống còn lại nơi 'verified' tồn
+            # tại nhưng không khớp giá trị đang hiển thị) — hạ xuống mức
+            # 'pending' để KHÔNG báo xanh sai cho 1 giá trị không phải cái
+            # 'verified' xác nhận.
+            if status == 'verified':
+                prow_vi = conn.execute(
+                    "SELECT name_vi FROM people WHERE id = ?", (person_id,)
+                ).fetchone()
+                people_name_vi_now = (prow_vi['name_vi'] if prow_vi else None) or ''
+                if (row['name_vi'] or '') != people_name_vi_now:
+                    status = 'pending'
             conf_map = {
                 'verified': 0.95,
                 'auto_ttl': 0.8,
@@ -6928,20 +7699,14 @@ def api_monk_lineage_tree(dila_id):
 
     conn = get_db_connection()
     try:
-        # T186: Center có thể là DILA person hoặc danh tăng VN (ttl_persons)
+        # T379 (thay T186): Center có thể là DILA person hoặc danh tăng VN
+        # (vn_person_authority, slug TTL_LOCAL) — bảng 'ttl_persons' cũ không
+        # tồn tại trong data/lineage.db thật, đổi fallback sang vn_person_authority
+        # (xem docs/design/T379-lineage-edge-consensus-ns-design.md §3, đồng bộ
+        # với _t86_person_info()).
         exists = conn.execute("SELECT 1 FROM people WHERE id=?", (dila_id,)).fetchone()
         if not exists:
-            # T381 follow-up fix (2026-10-14): bảng ttl_persons không tồn tại trong
-            # DB thực tế (data/lineage.db) -> sqlite3.OperationalError "no such table"
-            # nếu không bắt riêng sẽ rơi xuống except Exception chung ở cuối hàm và
-            # trả 500 kèm message lộ chi tiết nội bộ. Bắt đúng lỗi "no such table" ở
-            # đây, trả 404 rõ ràng, không lộ stack trace.
-            try:
-                exists = conn.execute("SELECT 1 FROM ttl_persons WHERE id=?", (dila_id,)).fetchone()
-            except sqlite3.OperationalError as e:
-                if 'no such table' in str(e).lower():
-                    return jsonify({"ok": False, "error": "Không tìm thấy tăng nhân (person not found)"}), 404
-                raise
+            exists = conn.execute("SELECT 1 FROM vn_person_authority WHERE id=?", (dila_id,)).fetchone()
         if not exists:
             return jsonify({"ok": False, "error": "person not found"}), 404
         center = _t86_person_info(conn, dila_id)
@@ -6964,12 +7729,12 @@ def api_monk_lineage_tree(dila_id):
 
             # BFS lên (thầy)
             frontier = [dila_id]
-            depth = {dila_id: 0}
+            up_depth = {dila_id: 0}
             seen_up = {dila_id}
             while frontier:
                 nxt = []
                 for pid in frontier:
-                    if depth[pid] >= up:
+                    if up_depth[pid] >= up:
                         continue
                     nb, _cnt = _t426_neighbors_view(conn, pid, 'up', view_name)
                     for nbv in nb:
@@ -6977,7 +7742,7 @@ def api_monk_lineage_tree(dila_id):
                         if nid in seen_up:
                             continue
                         seen_up.add(nid)
-                        depth[nid] = depth[pid] + 1
+                        up_depth[nid] = up_depth[pid] + 1
                         nodes.setdefault(nid, _t86_person_info(conn, nid))
                         node_origin.setdefault(nid, _t86_origin_place(conn, nid))
                         # edge assertions từ lineage_edge_assertions để lấy màu/by source
@@ -7007,16 +7772,16 @@ def api_monk_lineage_tree(dila_id):
                             "is_divergence": _yfork['is_divergence'],
                         })
                         nxt.append(nid)
-                frontier = [x for x in nxt if depth.get(x, 999) < up]
+                frontier = [x for x in nxt if up_depth.get(x, 999) < up]
 
             # BFS xuống (trò)
             frontier = [dila_id]
-            depth = {dila_id: 0}
+            down_depth = {dila_id: 0}
             seen_dn = {dila_id}
             while frontier:
                 nxt = []
                 for pid in frontier:
-                    if depth[pid] >= down:
+                    if down_depth[pid] >= down:
                         continue
                     nb, _cnt = _t426_neighbors_view(conn, pid, 'down', view_name)
                     for nbv in nb:
@@ -7024,7 +7789,7 @@ def api_monk_lineage_tree(dila_id):
                         if nid in seen_dn:
                             continue
                         seen_dn.add(nid)
-                        depth[nid] = depth[pid] + 1
+                        down_depth[nid] = down_depth[pid] + 1
                         nodes.setdefault(nid, _t86_person_info(conn, nid))
                         node_origin.setdefault(nid, _t86_origin_place(conn, nid))
                         _e138_src = view_name.upper() if view_name in ('dila', 'marcus', 'ttl') else None
@@ -7051,27 +7816,30 @@ def api_monk_lineage_tree(dila_id):
                             "is_divergence": _yfork['is_divergence'],
                         })
                         nxt.append(nid)
-                frontier = [x for x in nxt if depth.get(x, 999) < down]
+                frontier = [x for x in nxt if down_depth.get(x, 999) < down]
 
             # đánh dấu expandable
+            # T532: up_excess phải dùng up_depth (BFS lên), down_excess phải dùng
+            # down_depth (BFS xuống) — trước đây cả hai dùng chung biến `depth`
+            # bị BFS xuống ghi đè, nên up_excess luôn tính nhầm theo độ sâu xuống.
             for pid in list(nodes.keys()):
                 _, uc = _t426_neighbors_view(conn, pid, 'up', view_name)
                 _, dc = _t426_neighbors_view(conn, pid, 'down', view_name)
-                if uc > 0 and depth.get(pid, 0) >= up:
+                if uc > 0 and up_depth.get(pid, 0) >= up:
                     up_excess.add(pid)
-                if dc > 0 and depth.get(pid, 0) >= down:
+                if dc > 0 and down_depth.get(pid, 0) >= down:
                     down_excess.add(pid)
 
             source_desc = f"VIEW T425: {view_name}" + (f" (trees={','.join(trees)})" if trees else "")
         else:
             # T158: BFS lên (thầy) — dùng lineage_edge_consensus
             frontier = [dila_id]
-            depth = {dila_id: 0}
+            up_depth = {dila_id: 0}
             seen_up = {dila_id}
             while frontier:
                 nxt = []
                 for pid in frontier:
-                    if depth[pid] >= up:
+                    if up_depth[pid] >= up:
                         continue
                     nb, _cnt = _t158_neighbors_consensus(conn, pid, 'up', inc_single)
                     # BUG-025 (2026-10-11): disciple có thể có >=2 ứng viên thầy (DILA/Marcus
@@ -7096,7 +7864,7 @@ def api_monk_lineage_tree(dila_id):
                         if nid in seen_up:
                             continue
                         seen_up.add(nid)
-                        depth[nid] = depth[pid] + 1
+                        up_depth[nid] = up_depth[pid] + 1
                         nodes.setdefault(nid, _t86_person_info(conn, nid))
                         node_origin.setdefault(nid, _t86_origin_place(conn, nid))
                         _e138 = _t138_edge_assertions(conn, nid, pid)
@@ -7121,16 +7889,16 @@ def api_monk_lineage_tree(dila_id):
                             "is_divergence": _yfork['is_divergence'],
                         })
                         nxt.append(nid)
-                frontier = [x for x in nxt if depth.get(x, 999) < up]
+                frontier = [x for x in nxt if up_depth.get(x, 999) < up]
 
             # T158: BFS xuống (trò) — dùng lineage_edge_consensus
             frontier = [dila_id]
-            depth = {dila_id: 0}
+            down_depth = {dila_id: 0}
             seen_dn = {dila_id}
             while frontier:
                 nxt = []
                 for pid in frontier:
-                    if depth[pid] >= down:
+                    if down_depth[pid] >= down:
                         continue
                     nb, _cnt = _t158_neighbors_consensus(conn, pid, 'down', inc_single)
                     for nbv in nb:
@@ -7138,7 +7906,7 @@ def api_monk_lineage_tree(dila_id):
                         if nid in seen_dn:
                             continue
                         seen_dn.add(nid)
-                        depth[nid] = depth[pid] + 1
+                        down_depth[nid] = down_depth[pid] + 1
                         nodes.setdefault(nid, _t86_person_info(conn, nid))
                         node_origin.setdefault(nid, _t86_origin_place(conn, nid))
                         _e138 = _t138_edge_assertions(conn, pid, nid)
@@ -7163,15 +7931,18 @@ def api_monk_lineage_tree(dila_id):
                             "is_divergence": _yfork['is_divergence'],
                         })
                         nxt.append(nid)
-                frontier = [x for x in nxt if depth.get(x, 999) < down]
+                frontier = [x for x in nxt if down_depth.get(x, 999) < down]
 
             # đánh dấu expandable dựa trên consensus (không phải marcus_networks)
+            # T532: tách up_depth/down_depth (xem chú thích ở nhánh VIEW T425 trên) —
+            # trước đây `depth` của BFS xuống ghi đè `depth` của BFS lên, nên
+            # up_excess/has_more_up tính nhầm theo độ sâu xuống.
             for pid in list(nodes.keys()):
                 _, uc = _t158_neighbors_consensus(conn, pid, 'up', inc_single)
                 _, dc = _t158_neighbors_consensus(conn, pid, 'down', inc_single)
-                if uc > 0 and depth.get(pid, 0) >= up:
+                if uc > 0 and up_depth.get(pid, 0) >= up:
                     up_excess.add(pid)
-                if dc > 0 and depth.get(pid, 0) >= down:
+                if dc > 0 and down_depth.get(pid, 0) >= down:
                     down_excess.add(pid)
 
             source_desc = "consensus:>=2/4 sources (DILA, Marcus, TTL, Lineage)"
@@ -7184,13 +7955,47 @@ def api_monk_lineage_tree(dila_id):
             nd['has_more_down'] = pid in down_excess
             # T506 (Admin chốt 2026-11-01): tab Cây DILA (trees=dila) CHỈ được
             # hiện tên nguồn DILA — _t412_resolve_display_name tra TTL trước
-            # (đúng cho tab Cây TTL, SAI cho tab DILA). Tab Marcus/TTL/overlay
-            # và nhánh consensus mặc định (view_name is None) giữ nguyên hành
-            # vi cũ — ngoài phạm vi T506 (không đổi).
+            # (đúng cho tab Cây TTL, SAI cho tab DILA). Tab Marcus/TTL và
+            # nhánh consensus mặc định (view_name is None) giữ nguyên hành vi
+            # cũ — ngoài phạm vi T506 (không đổi).
+            # BUG-059 (2026-11-21): áp thêm _t530_dila_altname_upgrade() — cùng
+            # khối ép is_formal_name=True + nâng alt_name 4 chữ mà
+            # api_monk_ancestor_path() đã dùng từ BUG-057 — để node canvas VÀ
+            # node "center" (dùng cho tiêu đề panel "Pháp hệ" trên Home) đồng
+            # bộ với quicklist, không còn rơi về node.name_vi (có thể lẫn
+            # marcus_reference).
+            # BUG-059 Phiên 5 (2026-11-21, Admin chốt Phương án B — thay Phiên 4):
+            # tab "Chồng cây" (view_name=='overlay') dùng
+            # _t530_overlay_display_name_b() — SQLite trước, TTL fallback nếu
+            # SQLite không ra đủ 4 từ, cuối cùng mới giữ tên DB hiện có (xem
+            # docstring hàm đó). Chỉ đổi NGUỒN TÊN, KHÔNG đổi cách gộp cạnh/
+            # node của overlay (v_tree_overlay, tính ở BFS phía trên). Tab Cây
+            # DILA (view_name=='dila') KHÔNG đổi — vẫn thuần SQLite như cũ.
             if view_name == 'dila':
-                nd['display_name'] = _t506_dila_only_display_name(conn, pid, nd)
+                # Bug verify "node Cây DILA phải là tên chính DILA" (2026-11-26,
+                # Admin chốt phương án 1): KHÔNG còn gọi _t530_dila_altname_upgrade()
+                # (hàm đó nâng alt_name 4 chữ — dùng cho panel_label, không cho node
+                # canvas). Dùng _t530_dila_tree_primary_2char() để node/center giữ
+                # đúng people.name_vi / people.name_zh (DILA gốc). panel_label vẫn
+                # được gắn riêng ở _t530_attach_panel_label() ngay dưới, không đổi.
+                nd['display_name'] = _t530_dila_tree_primary_2char(
+                    conn, pid, _t506_dila_only_display_name(conn, pid, nd))
+            elif view_name == 'marcus':
+                # Bug verify "Cây Marcus node tên 4 chữ lệch Hán 2 chữ" (2026-11-27):
+                # cùng nguyên tắc tab Cây DILA ngay trên nhưng nguồn Marcus
+                # (marcus_reference), KHÔNG tra TTL/vn_person_authority 4 chữ như
+                # nhánh else cũ (_t412_resolve_display_name) đã làm trước đây.
+                nd['display_name'] = _t530_marcus_tree_primary_2char(
+                    conn, pid, _t506_marcus_only_display_name(conn, pid, nd))
+            elif view_name == 'overlay':
+                nd['display_name'] = _t530_overlay_display_name_b(conn, pid, nd)
             else:
                 nd['display_name'] = _t412_resolve_display_name(conn, pid, nd)
+            # Task 2026-11-26: panel_label riêng cho panel "Pháp hệ…"/"Đời thứ
+            # N…" — tách khỏi primary (giữ nguyên cho cây/canvas). Áp dụng cho
+            # mọi view_name (quy tắc chỉ phụ thuộc authority_secondary + DILA
+            # alt_names, không phụ thuộc view đang xem).
+            _t530_attach_panel_label(conn, pid, nd['display_name'])
 
         # T138 — lọc cạnh rejected khỏi mạch chuẩn
         active_edges = [e for e in edges if not e.get('rejected')]
@@ -7305,16 +8110,68 @@ def api_monk_ancestor_spine(dila_id):
         break_reason = 'root'
         hops = 0
 
+        # BUG (2026-11-26): spine luôn đi theo consensus + include_single=True nên
+        # khi xem tab "Cây DILA" (trees=dila) vẫn kéo cạnh 1 nguồn từ TTL vào cây
+        # (VD Hơi Vận → Bách Trượng → A038890 "Đạo Nhất" 道一 là người Nhật, sai).
+        # Nay: nếu client chỉ rõ nguồn cây (trees=dila|marcus|ttl hoặc overlay=1)
+        # thì đi bộ thầy trên ĐÚNG view nguồn đó (cùng helper với lineage-tree).
+        # Không truyền tham số → giữ nguyên hành vi cũ (consensus + single).
+        _sp_trees = [t.strip() for t in (request.args.get('trees', '') or '').lower().split(',')
+                     if t.strip() in ('dila', 'marcus', 'ttl')]
+        _sp_overlay = request.args.get('overlay', '0') == '1'
+        _sp_view = 'overlay' if _sp_overlay else (_sp_trees[0] if _sp_trees else None)
+
+        # Bug verify "Cây DILA vẫn hiện tên 4 chữ trên node sau khi đi qua
+        # Ancestor Spine" (2026-11-27): khối chọn display_name ở trên (dùng để
+        # xác định thầy đi theo ĐÚNG view nguồn qua _t426_neighbors_view) chỉ
+        # sửa cạnh (edges), KHÔNG sửa tên hiển thị của node — 2 dòng
+        # `cur_person['display_name'] = _t412_resolve_display_name(...)` /
+        # `last_person['display_name'] = ...` dưới đây vẫn gọi thẳng resolver
+        # TTL-trước (tra TTL/vn_person_authority, có thể trả danh hiệu như
+        # "Tôn Giả …") bất kể _sp_view. Khi tab Cây DILA (trees=dila) mở rộng
+        # quá up=6 của /lineage-tree (nút "+1 đời" hoặc merge spine lúc tải
+        # trang), các node mới (vd A003654 Đạo Tín, A001361 Bồ Đề Đạt Ma) đi
+        # qua ĐÚNG đường này — nên node vẫn hiện tên 4 chữ dù
+        # /lineage-tree và /ancestor-path (đã sửa ở commit 01e1d283) đã đúng.
+        # Fix: cùng rẽ nhánh view_name như 2 endpoint kia (KHÔNG đổi cách chọn
+        # cạnh/thầy ở trên) — 'dila' dùng _t530_dila_tree_primary_2char (tên
+        # chính 2 chữ, số từ Việt = số ký tự Hán), 'overlay' dùng
+        # _t530_overlay_display_name_b, còn lại (None/marcus/ttl) giữ
+        # _t412_resolve_display_name như cũ. Gắn thêm panel_label để đồng bộ
+        # với node do /lineage-tree trả (tooltip/inspector dùng _t86NodeLabel
+        # đọc panel_label trước primary).
+        def _sp_resolve_display_name(pid, info):
+            if _sp_view == 'dila':
+                dn = _t530_dila_tree_primary_2char(
+                    conn, pid, _t506_dila_only_display_name(conn, pid, info))
+            elif _sp_view == 'marcus':
+                # Bug verify "Cây Marcus node tên 4 chữ lệch Hán 2 chữ" (2026-11-27)
+                # — đồng bộ với nhánh view_name=='marcus' của api_monk_lineage_tree()
+                # ngay trên (cùng lý do: nhánh else cũ ở đây gọi
+                # _t412_resolve_display_name(), tra TTL 4 chữ trước, lệch với Hán 2
+                # ký tự marcus_reference.label hiển thị cùng node).
+                dn = _t530_marcus_tree_primary_2char(
+                    conn, pid, _t506_marcus_only_display_name(conn, pid, info))
+            elif _sp_view == 'overlay':
+                dn = _t530_overlay_display_name_b(conn, pid, info)
+            else:
+                dn = _t412_resolve_display_name(conn, pid, info)
+            _t530_attach_panel_label(conn, pid, dn)
+            return dn
+
         while hops < max_hops:
             cur_person = _t86_person_info(conn, cur)
             cur_person['conflicts'] = _t86_person_conflict(conn, cur)
             cur_person['origin_place'] = _t86_origin_place(conn, cur)
-            cur_person['display_name'] = _t412_resolve_display_name(conn, cur, cur_person)
+            cur_person['display_name'] = _sp_resolve_display_name(cur, cur_person)
             nodes.setdefault(cur, cur_person)
 
-            # T187: dùng consensus (có is_primary) thay vì marcus_networks
-            # include_single=True để không bỏ qua TTL-only edges
-            nb, _cnt = _t158_neighbors_consensus(conn, cur, 'up', include_single=True)
+            if _sp_view:
+                nb, _cnt = _t426_neighbors_view(conn, cur, 'up', _sp_view)
+            else:
+                # T187: dùng consensus (có is_primary) thay vì marcus_networks
+                # include_single=True để không bỏ qua TTL-only edges
+                nb, _cnt = _t158_neighbors_consensus(conn, cur, 'up', include_single=True)
             if not nb:
                 break_reason = 'root'
                 break
@@ -7361,7 +8218,7 @@ def api_monk_ancestor_spine(dila_id):
         last_person = _t86_person_info(conn, cur)
         last_person['conflicts'] = _t86_person_conflict(conn, cur)
         last_person['origin_place'] = _t86_origin_place(conn, cur)
-        last_person['display_name'] = _t412_resolve_display_name(conn, cur, last_person)
+        last_person['display_name'] = _sp_resolve_display_name(cur, last_person)
         nodes.setdefault(cur, last_person)
 
         return jsonify({
@@ -7382,23 +8239,431 @@ def api_monk_ancestor_spine(dila_id):
         conn.close()
 
 
+# ── BUG-057 (2026-11-20) — Tab "Cây DILA": nâng tên 2 chữ lên 4 chữ bằng chính
+# alt_names (Tên khác) của DILA, CHỈ áp dụng cho panel Pháp hệ khi xem
+# ancestor-path với trees=dila. KHÔNG đụng TTL (đời đã có tên 4 chữ TTL giữ
+# nguyên, ưu tiên không đổi), KHÔNG đụng tab Marcus/TTL/Chồng cây/consensus
+# mặc định (chỉ gọi trong nhánh view_name=='dila' của api_monk_ancestor_path).
+# Quy tắc chọn biến thể (Admin chốt 2026-11-20, CẬP NHẬT 2026-11-21 sau case
+# A001719 — không suy diễn thêm ngoài 2 điều Admin đã chốt rõ):
+#   1. Chỉ xét alt_names có ĐÚNG 4 ký tự Hán (loại bỏ danh hiệu/biến thể dài
+#      ngắn khác 4, ví dụ "鄂州黃龍誨機大師" 8 chữ hoặc "巖頭" 2 chữ).
+#   2. 2 ký tự cuối (pháp hiệu) phải khớp CHÍNH XÁC với name_zh hiện tại, hoặc
+#      — khi name_zh dùng chữ dị thể khác (vd 誨 thay 晦, hoặc 慧 thay 惠 như
+#      A001719 "大鑑慧能" so với name_zh="惠能") — âm Hán-Việt charwise của 2
+#      ký tự cuối phải khớp CHÍNH XÁC name_vi hiện tại (tra bảng
+#      hanviet_fallback/CUSTOM_HANVIET/_T530_CHAR_OVERRIDE đã có sẵn trong
+#      process, KHÔNG gọi _hanviet_charwise_translit() trực tiếp để tránh
+#      side-effect ghi bảng missing_hanzi khi gặp chữ lạ — tự làm lookup
+#      thuần đọc, chữ lạ thì coi là không khớp, không suy đoán).
+#   3. Nếu có nhiều hơn 1 biến thể khớp đồng hạng (cùng là match chính xác, hoặc
+#      cùng là match phiên âm) → KHÔNG đoán, bỏ qua (giữ tên 2 chữ cũ).
+#   4. 2 ký tự đầu = ĐỊA DANH/NÚI/ĐẠO TRÀNG **HOẶC** DANH HIỆU/HIỆU THỤY có
+#      trong alt_names (Admin chốt 2026-11-21, nới từ "chỉ địa danh" ban đầu —
+#      case A001719: "大鑑" = thụy hiệu "Đại Giám" do vua ban, không phải địa
+#      danh, vẫn được chấp nhận làm 2 ký tự đầu). Lấy nguyên 2 ký tự đầu từ
+#      chính biến thể đã chọn; nếu có ký tự không tra được âm Hán-Việt →
+#      KHÔNG suy đoán, bỏ qua toàn bộ biến thể (giữ tên 2 chữ cũ). Vẫn giữ 2
+#      guard cũ không đổi: hậu tố hành chính (_T530_ADMIN_SUFFIX) và số thứ
+#      tự + 祖 (_T530_ORDINAL_CHARS) — 2 guard này lọc NHỮNG GÌ KHÔNG PHẢI
+#      "địa danh/núi/đạo tràng/danh hiệu" (đơn vị hành chính, thứ bậc kế thừa),
+#      không phải lọc theo "có phải địa danh hay không".
+#
+# _T530_CHAR_OVERRIDE (2026-11-21, case A001719): bảng tra Hán-Việt CỤC BỘ,
+# CHỈ dùng trong _t530_hv_lookup_readonly() (không đụng CUSTOM_HANVIET toàn
+# cục ở app.py:593 hay bảng DB hanviet_fallback) — vì 2 lỗi kỹ thuật chặn case
+# A001719 dù Admin đã duyệt quy tắc: (a) '鑑' không có trong hanviet_fallback
+# (NULL); (b) hanviet_fallback đọc '慧' thành "Tuệ" (âm phổ biến khác của chữ
+# này), trong khi tên "大鑑慧能" cần đọc "Đại Giám **Huệ** Năng" để khớp
+# name_vi hiện tại của A001719 ("Huệ Năng") — đúng tinh thần quy tắc #2 (chữ
+# dị thể). Không sửa CUSTOM_HANVIET/hanviet_fallback toàn cục vì '慧' còn
+# được dùng (đúng) làm "Tuệ" ở rất nhiều pháp hiệu khác trong hệ thống — override
+# cục bộ chỉ ảnh hưởng nhánh _t530 (tab Cây DILA, alt-name 4 chữ), và chỉ có
+# tác dụng khi kết quả phiên âm khớp ĐÚNG name_vi hiện có của CHÍNH người đó
+# (guard tự nhiên trong _t530_dila_altname_4char — không gây match sai cho
+# người khác có name_zh kết thúc bằng '慧' nhưng name_vi không phải "Huệ...").
+_T530_CHAR_OVERRIDE = {
+    '鑑': 'Giám',  # thiếu hoàn toàn trong hanviet_fallback (NULL)
+    '慧': 'Huệ',   # hanviet_fallback đọc "Tuệ"; '慧'/'惠' dị thể cùng nghĩa "Huệ" trong pháp hiệu Phật giáo
+}
+
+
+def _t530_hv_lookup_readonly(ch):
+    """Tra 1 chữ Hán → âm Hán-Việt, CHỈ đọc (_T530_CHAR_OVERRIDE rồi
+    CUSTOM_HANVIET rồi _HV_CACHE đã nạp sẵn trong process). KHÔNG gọi
+    _log_missing_hanzi (khác _hanviet_charwise_translit) để không ghi bảng
+    missing_hanzi — BUG-057/059 là audit/UI, không được ghi DB khi chưa
+    Admin duyệt. Trả None nếu không có."""
+    _init_hv_cache()
+    return (_T530_CHAR_OVERRIDE.get(ch) or CUSTOM_HANVIET.get(ch)
+            or (_HV_CACHE.get(ch) if _HV_CACHE else None))
+
+
+def _t530_charwise_readonly(s):
+    """Ghép âm Hán-Việt charwise cho 1 chuỗi ngắn (2 ký tự), chỉ đọc dict có sẵn.
+    Trả None nếu có bất kỳ ký tự nào không tra được (không suy đoán, không
+    log missing_hanzi)."""
+    parts = []
+    for c in s:
+        hv = _t530_hv_lookup_readonly(c)
+        if not hv:
+            return None
+        parts.append(hv[0].upper() + hv[1:] if len(hv) > 1 else hv.upper())
+    return ' '.join(parts)
+
+
+# Ký tự đuôi định danh HÀNH CHÍNH (châu/quận/phủ/huyện/đạo/lộ/tỉnh) — KHÔNG phải
+# núi/đạo tràng. Phát hiện 2026-11-20: ứng viên "眉州黃龍" (Mi Châu + Hoàng Long)
+# của A020304 khớp "chính xác" last2==name_zh (vì name_zh của người này CHÍNH LÀ
+# tên núi "黃龍", không có pháp hiệu riêng — xem BUG-057 report mục 2b) nhưng
+# "眉州" là đơn vị hành chính (州=châu), không phải núi/đạo tràng như quy tắc
+# Admin chốt đòi hỏi. Loại các ứng viên có địa danh (2 ký tự đầu) kết thúc bằng
+# 1 trong các hậu tố hành chính chuẩn này — không suy đoán thêm ngoài danh sách
+# hậu tố hành chính kinh điển (州/郡/府/縣/道/路/省).
+_T530_ADMIN_SUFFIX = set('州郡府縣道路省')
+
+# Số thứ tự + "祖" (Tổ) = DANH HIỆU THỨ BẬC kế thừa (vd "六祖"=Lục Tổ="Tổ thứ 6"),
+# KHÔNG phải núi/đạo tràng. Phát hiện 2026-11-20 khi mở rộng cho TOÀN BỘ node
+# (không giới hạn 5 người ban đầu): A001719 Huệ Năng có alt_name "六祖惠能" khớp
+# "chính xác" last2==name_zh, nếu không loại sẽ ra "Lục Tổ Huệ Năng" — SAI vì
+# "六祖" là thứ bậc (đời thứ 6 trong 6 Tổ Thiền Tông Trung Hoa), không phải địa
+# danh. Phân biệt với "馬祖道一" (Mã Tổ Đạo Nhất) — "馬祖" là danh xưng riêng gắn
+# với 1 người cụ thể (không phải số thứ tự + Tổ), vẫn hợp lệ, không loại.
+_T530_ORDINAL_CHARS = set('一二三四五六七八九十初末')
+
+
+# BUG-059 Phiên 6 (2026-11-21, Admin chốt) — phá tie giữa các ứng viên alt_name
+# 4 chữ ĐỒNG HẠNG (vd A003921 Huệ Nam: alt_names có cả "黃龍慧南" núi/đạo tràng
+# VÀ "普覺慧南" thụy hiệu, cả 2 đều khớp CHÍNH XÁC 2 ký tự cuối "慧南"==name_zh
+# → đồng hạng, quy tắc cũ trả None). Admin CHỐT: KHÔNG tự phân loại "địa danh"
+# bằng bio/bảng địa danh (đã thử ở _T530_ADMIN_SUFFIX/_T530_ORDINAL_CHARS,
+# nhưng đó chỉ loại 2 loại rõ ràng SAI, không đủ để CHỌN giữa 2 ứng viên đều
+# hợp lệ). Thay vào đó: dùng TTL của chính người đó (hoặc TTL liên quan, kể cả
+# dòng vn_person_authority status='alias_*') làm MỐC đối chiếu — KHÔNG lấy tên
+# Việt từ TTL để hiển thị (khác hẳn _t412_resolve_display_name), CHỈ dùng nhãn
+# TTL đã được tiền bối dịch/duyệt làm chuẩn, so với phiên âm Hán-Việt charwise
+# ĐẦY ĐỦ 4 ký tự của mỗi ứng viên đồng hạng — ứng viên nào khớp mốc TTL thì
+# được chọn. Không mốc / mốc không khớp ứng viên nào / khớp nhiều hơn 1 ứng
+# viên → vẫn giữ nguyên "đồng hạng → không đoán".
+def _t530_ttl_anchor_label(conn, person_id):
+    """Trả (label, ttl_filename) — nhãn Việt CHÍNH của person_id trong TTL,
+    dùng làm mốc đối chiếu (KHÔNG dùng để hiển thị). Khác _t412_get_index():
+    ở đây KHÔNG loại dòng vn_person_authority status='alias_*' (Admin: "TTL
+    liên quan" — chỉ đối chiếu, không hiển thị, nên alias vẫn là mốc hợp lệ).
+    Trả (None, None) nếu không có TTL nào hoặc nhiều TTL cho nhãn khác nhau
+    (mơ hồ — không suy đoán)."""
+    rows = conn.execute(
+        "SELECT ttl_filename FROM vn_person_authority "
+        "WHERE dila_id=? AND ttl_filename IS NOT NULL AND ttl_filename!=''",
+        (person_id,)
+    ).fetchall()
+    labels = {}
+    for (tf,) in rows:
+        fn = tf if tf.endswith('.ttl') else tf + '.ttl'
+        path = os.path.join(_T412_TTL_DIR, fn)
+        if os.path.isfile(path):
+            try:
+                lbl = _t412_read_main_label(path)
+            except OSError:
+                lbl = ''
+            if lbl:
+                labels[fn] = lbl
+    distinct = sorted(set(labels.values()))
+    if len(distinct) == 1:
+        return distinct[0], sorted(labels)[0]
+    return None, None
+
+
+def _t530_dila_altname_4char(conn, person_id):
+    """BUG-057 — Tab Cây DILA: tìm biến thể 4 chữ [núi/đạo tràng]+[pháp hiệu]
+    đúng quy tắc trong alt_names (Tên khác DILA) của person_id, khi name_zh
+    hiện tại chỉ có 2 chữ. Trả dict {'han','place_zh','place_vi','full_vi'}
+    nếu tìm được ĐÚNG 1 biến thể khớp quy tắc; trả None nếu không có/không rõ
+    ràng (giữ tên cũ, không suy đoán).
+
+    CẬP NHẬT 2026-11-20 (Admin quyết): pháp hiệu tiếng Việt để ghép/so khớp
+    PHẢI lấy từ `people.name_vi` (DILA gốc), KHÔNG lấy từ `info['name_vi']`
+    (vốn có thể bị `_t86_person_info()` ưu tiên `marcus_reference.label_vi`
+    đè lên khi 2 nguồn khác nhau — xem ví dụ A015581: marcus='Nguyên Tịnh'
+    khác people.name_vi='Nguyên Tĩnh'). Hàm này tự truy `people` trực tiếp
+    bằng `person_id`, không nhận name_zh/name_vi từ caller nữa."""
+    row = conn.execute(
+        "SELECT name_zh, name_vi FROM people WHERE id = ?", (person_id,)
+    ).fetchone()
+    if not row:
+        return None  # không có bản ghi DILA gốc (vd slug VN không DILA ID) — không suy đoán
+    name_zh = (row['name_zh'] or '').strip()
+    name_vi = (row['name_vi'] or '').strip()
+    if len(name_zh) != 2 or not all('一' <= c <= '鿿' for c in name_zh):
+        return None
+    # Guard (phát hiện 2026-11-20, case A001897 Bách Trượng Hoài Hải): một số
+    # person đã có name_vi "giàu" hơn name_zh (vd name_zh='懷海' 2 chữ nhưng
+    # name_vi curated sẵn là 'Bách Trượng Hoài Hải' 4 từ, do marcus_reference/
+    # nguồn khác gán trước đây) — nếu ghép thêm địa danh vào sẽ trùng lặp
+    # ("Bách Trượng Bách Trượng Hoài Hải"). Chỉ áp dụng khi số từ name_vi ĐÚNG
+    # BẰNG số ký tự name_zh (2) — tín hiệu name_vi là phiên âm thuần của đúng
+    # 2 chữ đó, chưa có gì khác ghép sẵn. Không suy đoán khi lệch.
+    if not name_vi or len(name_vi.split()) != len(name_zh):
+        return None
+    try:
+        extra = _t148_get_extra(person_id) or {}
+    except Exception:
+        return None
+    alt_names = extra.get('alt_names') or []
+    candidates = [
+        s for s in alt_names
+        if isinstance(s, str) and len(s) == 4 and all('一' <= c <= '鿿' for c in s)
+        and s[:2][-1] not in _T530_ADMIN_SUFFIX
+        and not (s[:2][-1] == '祖' and s[:2][0] in _T530_ORDINAL_CHARS)
+    ]
+    if not candidates:
+        return None
+    exact_matches = [s for s in candidates if s[-2:] == name_zh]
+    phonetic_matches = []
+    if not exact_matches:
+        for s in candidates:
+            cw_last = _t530_charwise_readonly(s[-2:])
+            if cw_last and name_vi and cw_last.lower() == name_vi.lower():
+                phonetic_matches.append(s)
+    # BUG-059 Phiên 6: nếu tie được phá bằng mốc TTL, full_vi trả về PHẢI lấy
+    # chính nhãn mốc (đã qua tiền bối dịch/duyệt) — KHÔNG tính lại
+    # place_vi+name_vi, vì name_vi gốc trong `people` có thể lệch âm dị thể so
+    # với mốc (vd A003921: people.name_vi='Tuệ Nam' nhưng mốc TTL xác nhận
+    # 'Hoàng Long Huệ Nam' — ghép place_vi+name_vi sẽ ra sai 'Hoàng Long Tuệ
+    # Nam', không khớp chính ứng viên vừa được chọn qua mốc).
+    anchor_full_vi = None
+    if len(exact_matches) == 1:
+        chosen = exact_matches[0]
+    elif len(exact_matches) == 0 and len(phonetic_matches) == 1:
+        chosen = phonetic_matches[0]
+    else:
+        # Đồng hạng (>=2 exact, hoặc 0 exact và >=2 phonetic) — thử phá tie
+        # bằng mốc TTL (xem _t530_ttl_anchor_label) trước khi bỏ cuộc. KHÔNG
+        # áp dụng khi hoàn toàn không có ứng viên nào (tied rỗng) — giữ đúng
+        # hành vi cũ "không đoán" cho trường hợp đó.
+        tied = exact_matches if len(exact_matches) > 1 else (
+            phonetic_matches if len(phonetic_matches) > 1 else [])
+        chosen = None
+        if len(tied) > 1:
+            anchor_label, _anchor_file = _t530_ttl_anchor_label(conn, person_id)
+            if anchor_label:
+                anchor_norm = anchor_label.strip().lower()
+                tied_match = []
+                for s in tied:
+                    cw_full = _t530_charwise_readonly(s)
+                    if cw_full and cw_full.strip().lower() == anchor_norm:
+                        tied_match.append(s)
+                if len(tied_match) == 1:
+                    chosen = tied_match[0]
+                    anchor_full_vi = anchor_label.strip()
+        if chosen is None:
+            return None  # vẫn đồng hạng / không có mốc khớp — không đoán
+    place_zh = chosen[:2]
+    place_vi = _t530_charwise_readonly(place_zh)
+    if not place_vi:
+        return None  # địa danh có chữ không tra được âm — không suy đoán
+    return {
+        'han': chosen,
+        'place_zh': place_zh,
+        'place_vi': place_vi,
+        'full_vi': anchor_full_vi or (place_vi + ' ' + name_vi),
+    }
+
+
+# [BUG A016682 fix phase 3, 2026-11-24, Admin chốt] Biến thể LIỆT KÊ của
+# _t530_dila_altname_4char() ở trên: trả TOÀN BỘ ứng viên 4 ký tự hợp lệ
+# (không chỉ 1 ứng viên "thắng" sau tie-break) để _name_vi_conflict_response
+# (dưới) đưa ra cho Admin CHỌN, thay vì hệ thống tự quyết định 1 cái.
+#
+# Dùng lại ĐÚNG các guard cấu trúc Admin đã chốt ở _t530_dila_altname_4char
+# (name_zh/name_vi hiện tại phải đúng 2 ký tự/2 từ, candidate đúng 4 ký tự
+# Hán, loại hậu tố hành chính _T530_ADMIN_SUFFIX và số-thứ-tự+祖
+# _T530_ORDINAL_CHARS) và ĐÚNG 2 cách khớp đã duyệt ở quy tắc #2 (comment
+# BUG-057 phía trên): last2(candidate)==name_zh (khớp chính xác) HOẶC
+# phiên âm charwise(last2)==name_vi hiện có (chữ dị thể, vd 誨/晦, 慧/惠).
+# KHÔNG áp dụng bước tie-break/mốc TTL của hàm gốc — ties KHÔNG bị loại ở
+# đây, mỗi ứng viên hợp lệ độc lập đều được liệt kê (Admin tự chọn, hệ
+# thống không đoán). KHÔNG suy đoán ký tự thiếu âm Hán-Việt (bỏ ứng viên đó
+# y như hàm gốc). Trả [] nếu không có ứng viên hợp lệ nào (giữ nguyên hành
+# vi "không đoán" khi dữ liệu không đủ rõ ràng).
+#
+# [BUG A016682 fix phase 4, 2026-11-24, Admin yêu cầu] SẮP XẾP kết quả:
+# ứng viên KHỚP CHÍNH XÁC (last2(candidate) == name_zh, tức phần Hán cuối
+# của alt_name trùng nguyên văn với name_zh/alt_names gốc đang xét) được
+# liệt kê TRƯỚC; ứng viên chỉ khớp qua PHIÊN ÂM gần (charwise(last2) ==
+# name_vi hiện có, dùng khi gặp chữ dị thể như 誨/晦, 慧/惠 — Hán khác nhưng
+# đọc giống) xếp SAU. Dùng Python sort ổn định (key=False cho khớp chính
+# xác sắp trước True) nên các ứng viên CÙNG hạng (cùng là khớp chính xác,
+# hoặc cùng là khớp phiên âm) giữ ĐÚNG thứ tự xuất hiện gốc trong alt_names
+# (không xáo trộn thêm). Không đổi tiêu chí hợp lệ/loại ở trên — chỉ đổi
+# THỨ TỰ liệt kê.
+def _t530_dila_altname_4char_list(conn, person_id):
+    row = conn.execute(
+        "SELECT name_zh, name_vi FROM people WHERE id = ?", (person_id,)
+    ).fetchone()
+    if not row:
+        return []
+    name_zh = (row['name_zh'] or '').strip()
+    name_vi = (row['name_vi'] or '').strip()
+    if len(name_zh) != 2 or not all('一' <= c <= '鿿' for c in name_zh):
+        return []
+    if not name_vi or len(name_vi.split()) != len(name_zh):
+        return []
+    try:
+        extra = _t148_get_extra(person_id) or {}
+    except Exception:
+        return []
+    alt_names = extra.get('alt_names') or []
+    candidates = [
+        s for s in alt_names
+        if isinstance(s, str) and len(s) == 4 and all('一' <= c <= '鿿' for c in s)
+        and s[:2][-1] not in _T530_ADMIN_SUFFIX
+        and not (s[:2][-1] == '祖' and s[:2][0] in _T530_ORDINAL_CHARS)
+    ]
+    results = []
+    seen_han = set()
+    seen_full_vi = set()
+    for s in candidates:
+        if s in seen_han:
+            continue
+        seen_han.add(s)
+        exact_match = (s[-2:] == name_zh)
+        matched = exact_match
+        if not matched:
+            cw_last = _t530_charwise_readonly(s[-2:])
+            matched = bool(cw_last and name_vi and cw_last.lower() == name_vi.lower())
+        if not matched:
+            continue
+        place_zh = s[:2]
+        place_vi = _t530_charwise_readonly(place_zh)
+        if not place_vi:
+            continue  # địa danh có chữ không tra được âm — không suy đoán
+        full_vi = place_vi + ' ' + name_vi
+        if full_vi in seen_full_vi:
+            continue
+        seen_full_vi.add(full_vi)
+        results.append({
+            'han': s,
+            'place_zh': place_zh,
+            'place_vi': place_vi,
+            'full_vi': full_vi,
+            'exact': exact_match,
+        })
+    # Sort ổn định: exact=True (khớp chính xác Hán) lên trước exact=False
+    # (chỉ khớp phiên âm gần). sorted() của Python là stable sort nên các
+    # phần tử CÙNG giá trị 'exact' giữ đúng thứ tự tương đối ban đầu.
+    results.sort(key=lambda r: not r['exact'])
+    return results
+
+
+# Task 2026-11-26 (Admin chốt) — panel "Pháp hệ · …" / "Đời thứ N - …" ở
+# places.html (mode=lineage) phải hiện tên 4 chữ (vd A001897 "Bách Trượng
+# Hoài Hải"), còn cây/canvas (_t86NodeLabel/_qlNodeLabel/TREE_LABEL) vẫn
+# giữ nguyên display_name.primary hiện có (vd "Hoài Hải" ở tab Cây DILA) —
+# 2 nơi phải TÁCH BẠCH, không dùng chung 1 field.
+#
+# Trước đây default route (/lineage-tree không trees=dila, /ancestor-path
+# không trees=dila) lấy primary từ TTL (_t412_resolve_display_name →
+# _t412_get_index() đọc nhãn chính TTL file, vd TS-Bach-Truong-Hoai-Hai.ttl)
+# — Admin KHÔNG muốn panel copy nhãn TTL (dù giá trị hiển thị trùng), muốn
+# tên 4 chữ panel được TÍNH LẠI thuần từ DILA alt_names + bảng phiên âm
+# Hán-Việt sẵn có (hanviet_fallback/CUSTOM_HANVIET), độc lập khỏi TTL.
+#
+# Quy tắc (tổng quát, không hard-code ID nào):
+#   0. name_zh dùng để so khớp LUÔN tra TRỰC TIẾP bảng `people` (DILA gốc)
+#      bằng person_id — KHÔNG nhận name_zh/authority_secondary từ dn/caller.
+#      Lý do (cùng bài học đã áp dụng ở _t530_dila_altname_4char cho case
+#      A015581): dn.authority_secondary ở nhánh mặc định (không trees=dila)
+#      có thể đã bị _t86_resolve_display_name() GHI ĐÈ bằng
+#      vn_person_authority.name_zh — với A001897 giá trị đó là '百丈懷海'
+#      (4 ký tự, chính TTL curator đã nhập), KHÔNG phải '懷海' (2 ký tự,
+#      people.name_zh gốc). Nếu tin theo dn.authority_secondary, quy tắc
+#      "đúng 2 ký tự Hán" ở bước 1 sẽ SAI NGAY ở nhánh mặc định (authority_secondary
+#      đã là 4 chữ) — panel_label sẽ rơi về None rồi fallback primary (vốn
+#      đã là nhãn TTL), tức "tính lại độc lập khỏi TTL" không có tác dụng ở
+#      đúng nhánh mà Admin muốn sửa. Tra trực tiếp `people` đảm bảo kết quả
+#      nhất quán ở CẢ 3 nhánh (dila/overlay/default).
+#   1. name_zh (từ bảng `people`) phải đúng 2 ký tự Hán. Không đúng 2 ký tự
+#      (rỗng, hoặc không phải Hán) → None, không áp dụng (giữ panel_label =
+#      primary y nguyên, không đoán).
+#   2. Tìm trong DILA alt_names (persName type="alternative" trong Buddhist_
+#      Studies_Person_Authority.xml, qua _t148_get_extra — CHỈ ĐỌC, không
+#      ghi gì) các biến thể đúng 4 ký tự Hán mà 2 ký tự CUỐI khớp CHÍNH XÁC
+#      name_zh (vd '百丈懷海' khớp '懷海' của A001897).
+#   3. Đúng 1 biến thể khớp → phiên âm Hán-Việt TỪNG KÝ TỰ của toàn bộ 4 ký
+#      tự (_t530_charwise_readonly — CHỈ ĐỌC _T530_CHAR_OVERRIDE/
+#      CUSTOM_HANVIET/hanviet_fallback đã nạp sẵn trong process, không gọi
+#      LLM, không ghi bảng missing_hanzi) — nếu đủ 4 từ (không thiếu âm chữ
+#      nào) thì panel_label = chuỗi phiên âm VỪA TÍNH (không copy nhãn TTL).
+#   4. 0 hoặc >=2 biến thể khớp (mơ hồ — vd A000490 "希運" có cả "斷際希運"
+#      và "黃檗希運" cùng khớp đúng 2 ký tự cuối), hoặc thiếu âm Hán-Việt cho
+#      1 ký tự nào → None, caller fallback panel_label = primary (không
+#      đoán, giữ nguyên hành vi cũ cho các case này).
+def _t530_panel_label_4char(conn, person_id):
+    row = conn.execute("SELECT name_zh FROM people WHERE id = ?", (person_id,)).fetchone()
+    if not row:
+        return None  # không có bản ghi DILA gốc — không suy đoán
+    name_zh = (row['name_zh'] or '').strip()
+    if len(name_zh) != 2 or not all('一' <= c <= '鿿' for c in name_zh):
+        return None  # không đúng dạng 2 ký tự Hán — không áp dụng, không đoán
+    try:
+        extra = _t148_get_extra(person_id) or {}
+    except Exception:
+        return None
+    alt_names = extra.get('alt_names') or []
+    candidates = [
+        s for s in alt_names
+        if isinstance(s, str) and len(s) == 4 and all('一' <= c <= '鿿' for c in s)
+        and s[-2:] == name_zh
+    ]
+    if len(candidates) != 1:
+        return None  # không có hoặc mơ hồ (>=2 biến thể cùng khớp) — không đoán
+    full_vi = _t530_charwise_readonly(candidates[0])
+    if not full_vi or len(full_vi.split()) != 4:
+        return None  # thiếu âm Hán-Việt cho 1+ ký tự — không đoán
+    return full_vi
+
+
+def _t530_attach_panel_label(conn, person_id, dn):
+    """Gắn display_name['panel_label'] — field RIÊNG cho panel 'Pháp hệ…'/
+    'Đời thứ N…' ở places.html (đọc bởi _t86NodeLabel/_qlNodeLabel khi
+    hiển thị panel, KHÔNG đọc bởi TREE_LABEL/canvas). KHÔNG đổi `primary`
+    (cây/canvas giữ nguyên hành vi cũ — tab Cây DILA vẫn 'Hoài Hải', mặc
+    định vẫn theo _t412_resolve_display_name như cũ). Không tính được 4
+    chữ (xem _t530_panel_label_4char) → panel_label = primary hiện có,
+    panel vẫn hiển thị được, chỉ không "nâng cấp" lên 4 chữ."""
+    label = _t530_panel_label_4char(conn, person_id)
+    dn['panel_label'] = label or dn.get('primary', '')
+    return dn
+
+
 # ── T5-b — Ancestor Path: BFS tìm đường ngắn nhất từ person lên root cụ thể ─────────
 @app.route('/daoanh/api/monk/<dila_id>/ancestor-path')
 def api_monk_ancestor_path(dila_id):
     """GET /daoanh/api/monk/<dila_id>/ancestor-path?root=A001719&max_depth=40
     BFS từ dila_id đi ngược lên (teachers) qua lineage_edge_consensus cho đến khi
     gặp root (mặc định: Huệ Năng A001719). Trả path được sắp xếp root→dila_id.
-    Nếu không tìm thấy root, trả partial path lên đến tổ xa nhất tìm được."""
+    Nếu không tìm thấy root, trả partial path lên đến tổ xa nhất tìm được.
+
+    BUG-054 (2026-11-19): thêm tham số tùy chọn ?trees=dila|marcus|ttl hoặc
+    ?overlay=1 — khi có, BFS dùng VIEW T425/T426 (_t426_neighbors_view, cùng
+    helper mà /lineage-tree?trees=... đã dùng) để chuỗi tổ sư khớp đúng nguồn
+    đang chọn trên panel trái (Cây DILA/Marcus/TTL/Chồng cây). Không truyền
+    tham số -> giữ nguyên hành vi cũ (lineage_edge_consensus, đa nguồn gộp)."""
     root_id = request.args.get('root', 'A001719')
     try:
         max_depth = max(1, min(int(request.args.get('max_depth', 40)), 60))
     except (TypeError, ValueError):
         max_depth = 40
+    trees_param = request.args.get('trees', '').strip().lower()
+    _trees = [t.strip() for t in trees_param.split(',') if t.strip() in ('dila', 'marcus', 'ttl')]
+    _overlay = request.args.get('overlay', '0') == '1'
+    view_name = ('overlay' if _overlay else (_trees[0] if _trees else None))
     conn = get_db_connection()
     try:
         from collections import deque
 
-        # BFS từ dila_id đi lên theo teachers trong lineage_edge_consensus
+        # BFS từ dila_id đi lên theo teachers
         parent = {dila_id: None}
         depth_map = {dila_id: 0}
         queue = deque([dila_id])
@@ -7409,13 +8674,19 @@ def api_monk_ancestor_path(dila_id):
             d = depth_map[pid]
             if d >= max_depth:
                 continue
-            teachers = conn.execute(
-                "SELECT teacher_id FROM lineage_edge_consensus"
-                " WHERE disciple_id=? AND is_default_visible=1",
-                (pid,)
-            ).fetchall()
-            for t in teachers:
-                tid = t['teacher_id']
+            if view_name:
+                # BUG-054: nguồn cụ thể — dùng VIEW T425 qua _t426_neighbors_view
+                # (giống /lineage-tree) thay vì consensus đa nguồn.
+                nb, _cnt = _t426_neighbors_view(conn, pid, 'up', view_name)
+                teacher_ids = [nbv['id'] for nbv in nb]
+            else:
+                teachers = conn.execute(
+                    "SELECT teacher_id FROM lineage_edge_consensus"
+                    " WHERE disciple_id=? AND is_default_visible=1",
+                    (pid,)
+                ).fetchall()
+                teacher_ids = [t['teacher_id'] for t in teachers]
+            for tid in teacher_ids:
                 if tid not in parent:
                     parent[tid] = pid
                     depth_map[tid] = d + 1
@@ -7433,13 +8704,17 @@ def api_monk_ancestor_path(dila_id):
                 cur = parent.get(cur)
             # chain_ids = [root, ..., dila_id]
         else:
-            # Không tìm thấy root — trả partial chain từ người xa nhất đến dila_id
-            # Tìm node có depth lớn nhất (xa nhất, chưa có cha trong BFS)
-            top_nodes = [k for k, v in parent.items() if v is None and k != dila_id]
-            if not top_nodes:
-                top_nodes = [dila_id]
-            # Lấy chain từ top_node[0] (thường chỉ có 1 nhánh chính)
-            cur = top_nodes[0]
+            # Không tìm thấy root — trả partial chain từ người xa nhất đến dila_id.
+            # parent[k] chỉ là None cho chính dila_id (gốc BFS), nên không thể lọc theo
+            # v is None để tìm "đỉnh" — phải chọn node có depth_map lớn nhất (xa dila_id
+            # nhất theo chuỗi thầy đã duyệt được).
+            if depth_map:
+                max_d = max(depth_map.values())
+                top_candidates = [k for k, v in depth_map.items() if v == max_d]
+            else:
+                top_candidates = [dila_id]
+            # Nhiều node cùng depth lớn nhất (nhiều nhánh) → lấy node đầu tiên gặp trong BFS
+            cur = top_candidates[0]
             while cur is not None:
                 chain_ids.append(cur)
                 cur = parent.get(cur)
@@ -7447,8 +8722,47 @@ def api_monk_ancestor_path(dila_id):
         # Build node info cho từng node trong chain
         path_nodes = []
         for nid in chain_ids:
+            # BUG-057 (2026-11-20, cập nhật vòng 5 — Admin quyết): tab "Cây DILA"
+            # (view_name=='dila') KHÔNG được đọc tên từ TTL file nữa — dùng
+            # _t506_dila_only_display_name() (T506, đã duyệt 2026-11-01, đang
+            # dùng cho /lineage-tree?trees=dila — CHỈ bảng `people`, không tra
+            # TTL/Marcus) thay cho _t412_resolve_display_name() (vốn tra TTL
+            # file trước). Tab Marcus/TTL/consensus mặc định giữ nguyên
+            # _t412_resolve_display_name như cũ, không đổi.
+            # BUG-059 Phiên 5 (2026-11-21, Admin chốt Phương án B — thay Phiên 4):
+            # tab "Chồng cây" (view_name=='overlay') dùng
+            # _t530_overlay_display_name_b() cho quicklist này, đồng bộ với
+            # api_monk_lineage_tree() (xem docstring hàm đó: SQLite trước, TTL
+            # fallback nếu SQLite không ra đủ 4 từ, cuối cùng giữ tên DB hiện
+            # có). Tab Cây DILA (view_name=='dila') KHÔNG đổi.
             info = _t86_person_info(conn, nid)
-            info['display_name'] = _t412_resolve_display_name(conn, nid, info)
+            if view_name == 'dila':
+                # Bug verify "node Cây DILA phải là tên chính DILA" (2026-11-26,
+                # Admin chốt phương án 1 — thay cho _t530_dila_altname_upgrade()
+                # dùng từ BUG-059): quicklist "Pháp hệ" bên trái cũng là node Cây
+                # DILA, phải đồng bộ với canvas/center ở api_monk_lineage_tree() —
+                # dùng _t530_dila_tree_primary_2char() (KHÔNG nâng alt_name 4
+                # chữ). Panel_label ("Pháp hệ · …"/"Đời thứ N…") không đổi, vẫn
+                # gắn riêng ở _t530_attach_panel_label() ngay dưới. Lý do ép
+                # is_formal_name xem docstring _t530_dila_altname_upgrade
+                # (_qlNodeLabel/_t86NodeLabel chỉ tin display_name.primary khi
+                # is_formal_name=true, nếu không sẽ rơi về n.name_vi cấp node —
+                # có thể lẫn marcus_reference).
+                info['display_name'] = _t530_dila_tree_primary_2char(
+                    conn, nid, _t506_dila_only_display_name(conn, nid, info))
+            elif view_name == 'marcus':
+                # Bug verify "Cây Marcus node tên 4 chữ lệch Hán 2 chữ" (2026-11-27)
+                # — đồng bộ quicklist "Pháp hệ" với canvas/center ở
+                # api_monk_lineage_tree() (xem docstring _t530_marcus_tree_primary_2char).
+                info['display_name'] = _t530_marcus_tree_primary_2char(
+                    conn, nid, _t506_marcus_only_display_name(conn, nid, info))
+            elif view_name == 'overlay':
+                info['display_name'] = _t530_overlay_display_name_b(conn, nid, info)
+            else:
+                info['display_name'] = _t412_resolve_display_name(conn, nid, info)
+            # Task 2026-11-26: panel_label riêng cho panel "Pháp hệ…"/"Đời thứ
+            # N…" — xem chú thích đầy đủ tại _t530_attach_panel_label().
+            _t530_attach_panel_label(conn, nid, info['display_name'])
             path_nodes.append(info)
 
         return jsonify({
@@ -7457,6 +8771,7 @@ def api_monk_ancestor_path(dila_id):
             "path": path_nodes,
             "start": dila_id,
             "root": root_id,
+            "tree_source": view_name or "consensus",
             "depth": len(chain_ids) - 1,
         })
     except Exception as e:
@@ -7589,9 +8904,9 @@ def api_relation_translate():
 
         # Cache miss → Groq (nhánh T123 Style Constitution)
         prompt = _t73_build_style_prompt(prompt_src, lock, label='đoạn dẫn chứng')
-        vi, model_id, err_type = _t73_call_gemini(
-            prompt, source_type='relation_evidence', source_text=prompt_src, conn=conn,
-            constitution_hash=lock['constitution_hash'])
+        # 2026-11-16: Codex qua cổng T167 (Groq cũ: _t73_call_gemini vẫn còn, cờ tắt).
+        vi, model_id, err_type = _t167_codex_text(
+            prompt, 'relation_evidence', f'relation_evidence:{src_hash[:16]}', timeout=120)
         if not vi:
             return jsonify({
                 "ok": False, "error_type": err_type or 'api_error',
@@ -9210,6 +10525,64 @@ def api_dila_stats():
         return jsonify({"ok": False, "error": str(e)}), 500
 
 
+# ── Dynasty Hán→Việt crosswalk cho tab "Dịch ID Person" (bug: cột "Triều đại"
+# hiển thị thẳng people.dynasty — chuỗi Hán gốc — không qua bảng dịch Việt nào).
+# Nguồn: dila_catalog_works.dynasty_zh/dynasty_vi — bảng Admin đã chốt (Cloud
+# session dịch, vi_source='cloud_session') khi import DILA authority_catalog
+# (T453). KHÔNG dùng để suy ra bản dịch mới — chỉ tra cứu cặp đã có sẵn.
+# people.dynasty có thể là 1 token ('唐') hoặc nhiều token nối bằng \n/、/,/ (vd
+# '元\n    明') — mỗi token phải khớp trong bảng mới coi là "đã dịch"; nếu có
+# token lạ (ví dụ tên quốc gia như 日本/印度, hoặc triều đại DILA catalog không
+# có như 漢/金/秦) thì KHÔNG tự phiên âm — trả về matched=False để UI giữ
+# nguyên Hán gốc kèm cảnh báo.
+_T453_DYNASTY_VI_MAP = {}
+_T453_DYNASTY_VI_LOADED = False
+
+
+def _t453_load_dynasty_vi_map():
+    global _T453_DYNASTY_VI_MAP, _T453_DYNASTY_VI_LOADED
+    try:
+        conn = get_db_connection()
+        rows = conn.execute(
+            "SELECT DISTINCT dynasty_zh, dynasty_vi FROM dila_catalog_works "
+            "WHERE dynasty_zh IS NOT NULL AND dynasty_zh != '' "
+            "AND dynasty_vi IS NOT NULL AND dynasty_vi != ''"
+        ).fetchall()
+        conn.close()
+        _T453_DYNASTY_VI_MAP = {r[0]: r[1] for r in rows}
+    except Exception as e:
+        app.logger.error(f"_t453_load_dynasty_vi_map error: {e}")
+        _T453_DYNASTY_VI_MAP = {}
+    finally:
+        _T453_DYNASTY_VI_LOADED = True
+
+
+_T453_DYNASTY_SPLIT_RE = re.compile(r'[\n\r、,，/]+')
+
+
+def _t453_translate_dynasty(raw_zh):
+    """Tra bảng dila_catalog_works cho 1 giá trị people.dynasty (có thể ghép
+    nhiều token). Trả về (dynasty_vi_or_None, matched_bool).
+    matched=False khi raw_zh rỗng, hoặc có ít nhất 1 token không có trong bảng
+    — lúc đó caller phải hiển thị Hán gốc, không tự phiên âm/suy diễn.
+    """
+    if not _T453_DYNASTY_VI_LOADED:
+        _t453_load_dynasty_vi_map()
+    raw = (raw_zh or '').strip()
+    if not raw:
+        return None, False
+    tokens = [t.strip() for t in _T453_DYNASTY_SPLIT_RE.split(raw) if t.strip()]
+    if not tokens:
+        return None, False
+    vi_tokens = []
+    for t in tokens:
+        vi = _T453_DYNASTY_VI_MAP.get(t)
+        if not vi:
+            return None, False
+        vi_tokens.append(vi)
+    return ' / '.join(vi_tokens), True
+
+
 # ── DILA Person Index API (mirror T10 DILA Place Index, additive 0 ALTER) ─────
 # Reuses `people` (DILA person authority) + `translation_cache` (T73/T123 draft
 # AI translation status, source_type='person_bio', entity_id=people.id) để
@@ -9280,6 +10653,20 @@ def api_dila_persons_search():
                                 AND tc2.source_type = 'person_bio'
                                 AND tc2.status != 'invalidated'))
         """
+        # BUG-052 — CTE riêng cho bản dịch DILA CARD ĐẦY ĐỦ (tất cả trường, không
+        # chỉ bio). `bio_vi_saved` (cột people.bio_vi) KHÔNG đủ để coi một person
+        # là "đã dịch" vì person.html hiển thị các trường Ghi chú năm mất/Tiểu sử
+        # vắn tắt/Kinh trong Đại Tạng/Trích dẫn CBETA từ cache 'dila_card' này,
+        # không từ people.bio_vi. Join này chỉ lấy bản MỚI NHẤT còn hiệu lực.
+        dila_card_cte = """
+            (SELECT tc.entity_id, tc.translated_text, tc.status
+               FROM translation_cache tc
+              WHERE tc.source_type = 'dila_card' AND tc.status != 'invalidated'
+                AND tc.id = (SELECT MAX(tc2.id) FROM translation_cache tc2
+                              WHERE tc2.entity_id = tc.entity_id
+                                AND tc2.source_type = 'dila_card'
+                                AND tc2.status != 'invalidated'))
+        """
 
         count_row = conn.execute(
             f"""SELECT COUNT(*) FROM people p
@@ -9290,10 +10677,11 @@ def api_dila_persons_search():
         total = count_row[0]
         rows = conn.execute(
             f"""SELECT p.id, p.name_zh, p.name_vi, p.name_en, p.sect, p.dynasty,
-                       p.birth_year, p.death_year,
+                       p.birth_year, p.death_year, p.bio AS bio_zh_raw,
                        (LENGTH(COALESCE(p.bio,'')) > 0) AS has_bio_zh,
                        (p.bio_vi IS NOT NULL AND p.bio_vi != '') AS bio_vi_saved,
                        tc.status AS draft_status,
+                       dc.translated_text AS dila_card_vi_json,
                        d.han_viet_charwise AS hv_charwise,
                        d.han_viet_legacy AS hv_legacy,
                        d.han_viet_validation_status AS hv_status_col,
@@ -9303,6 +10691,7 @@ def api_dila_persons_search():
                        d.han_viet_syllable_count AS hv_syll_count
                 FROM people p
                 LEFT JOIN {translation_cte} tc ON tc.entity_id = p.id
+                LEFT JOIN {dila_card_cte} dc ON dc.entity_id = p.id
                 LEFT JOIN person_hanviet_debug d ON d.person_id = p.id
                 {where_sql}
                 ORDER BY {
@@ -9335,6 +10724,37 @@ def api_dila_persons_search():
                 it['hv'] = None
             for _k in _hv_cols:
                 it.pop(_k, None)
+        # BUG-052 — tính "đã dịch ĐẦY ĐỦ" THẬT (tất cả trường có Hán văn, không
+        # chỉ bio_vi) cho mỗi dòng trên trang này (≤ `limit`, mặc định 50, tối đa
+        # 200). _t148_get_extra() là dict trong RAM (lazy-load 1 lần/process) nên
+        # chi phí thêm ở đây là O(1)/dòng, không phải N+1 query DB.
+        for it in items:
+            extra_i = _t148_get_extra(it['id']) or {}
+            src_i = _t148_dila_source_fields(it.get('name_zh') or '', it.pop('bio_zh_raw', '') or '', extra_i)
+            raw_vi = it.pop('dila_card_vi_json', None)
+            try:
+                vi_i = json.loads(raw_vi) if raw_vi else {}
+            except Exception:
+                vi_i = {}
+            missing_i = _t148_dila_missing_fields(src_i, vi_i)
+            it['dila_card_cached'] = bool(raw_vi)
+            it['dila_card_missing'] = missing_i
+            it['dila_card_done'] = (len(missing_i) == 0)
+            # BUG-NOZH-A000057 (2026-11-15) — has_bio_zh từ SQL (LENGTH(p.bio)>0)
+            # chỉ xét 1 cột; đè lại bằng kiểm tra TOÀN BỘ trường Hán nguồn
+            # (bio + extra DILA) qua _t148_dila_has_han_source(src_i), cùng
+            # nguồn src_i đã dùng tính dila_card_missing phía trên — để tab
+            # "Dịch ID Person" không gắn nhầm "Không Hán văn" cho id có Hán
+            # văn (ví dụ bio_extensive/listbibl/works_tripitaka) chỉ chưa dịch.
+            it['has_bio_zh'] = _t148_dila_has_han_source(src_i)
+            # Bug: cột "Triều đại" (tab Dịch ID Person) hiển thị thẳng
+            # people.dynasty (Hán gốc) — nay tra qua dila_catalog_works
+            # (xem _t453_translate_dynasty). dynasty_vi=None khi không khớp
+            # đủ token -> UI phải giữ nguyên Hán gốc (it['dynasty']) kèm cảnh
+            # báo, KHÔNG tự phiên âm.
+            dyn_vi_i, dyn_matched_i = _t453_translate_dynasty(it.get('dynasty'))
+            it['dynasty_vi'] = dyn_vi_i
+            it['dynasty_matched'] = dyn_matched_i
         # T186: bổ sung danh tăng VN từ ttl_persons khi có query q
         if q and fmt != 'csv':
             try:
@@ -9348,6 +10768,7 @@ def api_dila_persons_search():
                     items.append({
                         "id": tr['id'], "name_zh": tr['name_zh'] or '', "name_vi": tr['name_vi'],
                         "name_en": None, "sect": None, "dynasty": None,
+                        "dynasty_vi": None, "dynasty_matched": False,
                         "birth_year": None, "death_year": None,
                         "has_bio_zh": False, "bio_vi_saved": False, "draft_status": None,
                         "source_type": "ttl_local",
@@ -9408,9 +10829,28 @@ def api_dila_persons_stats():
             "SELECT COUNT(DISTINCT entity_id) FROM translation_cache "
             "WHERE source_type='person_bio' AND status != 'invalidated'"
         ).fetchone()[0]
+        # BUG-052 — đếm riêng số person CÓ bản dịch DILA card (mọi trường, không
+        # chỉ bio). ĐÂY CHƯA PHẢI số "đã dịch đầy đủ" — "đầy đủ" (0 missing_fields)
+        # chỉ được xác minh chính xác per-row (xem /daoanh/api/dila/persons,
+        # trường dila_card_done) vì cần _t148_get_extra() + so khớp field từng
+        # person; dò toàn bộ ~49.490 dòng theo cách đó trong 1 request stats sẽ
+        # tốn RAM/CPU không cần thiết nên KHÔNG làm ở đây (để tránh con số giả
+        # định sai). Đếm "card_cached" chỉ là có-cache-hay-không, phải ghi rõ
+        # trong UI để không bị hiểu nhầm là "đã xong".
+        dila_card_cached = conn.execute(
+            "SELECT COUNT(DISTINCT entity_id) FROM translation_cache "
+            "WHERE source_type='dila_card' AND status != 'invalidated'"
+        ).fetchone()[0]
+        # 2026-11-15: thời điểm ghi bản dịch DILA card gần nhất (cho ô "Lần chạy gần nhất"
+        # trên UI — trước đây ô này luôn hiện "—" vì JS không bao giờ điền).
+        last_dila_card_at = conn.execute(
+            "SELECT MAX(updated_at) FROM translation_cache WHERE source_type='dila_card'"
+        ).fetchone()[0]
         conn.close()
         return jsonify({"ok": True, "total": total, "with_bio_zh": with_bio,
                         "translated_saved": saved, "translated_draft": drafted,
+                        "dila_card_cached": dila_card_cached,
+                        "last_dila_card_at": last_dila_card_at,
                         "by_category": [{"note_category": r['sect'], "n": r['n']} for r in sects],
                         "by_country": [{"country": r['dynasty'], "n": r['n']} for r in dynasties]})
     except Exception as e:
@@ -10269,30 +11709,20 @@ def cbdb_place_translate(place_id):
         text = '\n'.join(text_parts)
         prompt = f"Dịch đoạn mô tả địa danh sau từ Hán văn sang tiếng Việt. Giữ nguyên tên riêng và số liệu. Chỉ trả về bản dịch, không thêm giải thích:\n\n{text}"
         meta = {"llm_provider": "", "source": "CBDB"}
-        try:
-            resp = requests.post('https://api.groq.com/openai/v1/chat/completions',
-                headers={'Authorization': f'Bearer {GROQ_KEY}', 'Content-Type': 'application/json'},
-                json={'model': GROQ_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
-                      'temperature': 0.1, 'max_tokens': 2048},
-                timeout=15)
-            result = resp.json()
-            if result.get('choices'):
-                vi_draft = result['choices'][0]['message']['content']
-                if vi_draft:
-                    meta["llm_provider"] = GROQ_MODEL
-                    return jsonify({"success": True, "vi_draft": vi_draft, "source": "CBDB", "meta": meta})
-        except Exception:
-            pass
-        try:
-            from deep_translator import GoogleTranslator
-            vi_draft = GoogleTranslator(source='zh-CN', target='vi').translate(text)
-            if vi_draft:
-                meta["llm_provider"] = "google-translate"
-                return jsonify({"success": True, "vi_draft": vi_draft, "source": "CBDB", "meta": meta})
-        except Exception:
-            pass
-        meta["llm_provider"] = "fallback"
-        return jsonify({"success": True, "vi_draft": text, "source": "CBDB", "meta": meta})
+        # T167 bước 5: dịch qua cổng (kind=place). Không còn đường Google dự phòng.
+        if not _T167_APP_OK:
+            return jsonify({"success": False, "error": "Cổng dịch T167 không khả dụng", "meta": meta}), 503
+        # Admin 2026-11-12: nút CBDB dùng Codex thay Groq. Codex không cần key API.
+        res = _t167.translate_unit('place', text, f'cbdb:{full_id}', 'codex',
+                                   timeout=180)
+        prov = res['provenance']
+        meta["llm_provider"] = prov['model_id']
+        meta["rules_version"] = prov['rules_version']
+        if res['ok'] and res['write_allowed']:
+            return jsonify({"success": True, "vi_draft": res['text_vi'], "source": "CBDB", "meta": meta})
+        status = res['validation']['status'] if res['validation'] else 'ERROR'
+        return jsonify({"success": False, "has_data": True, "status": status,
+                        "error": res['error'] or f'Cổng không đạt ({status})', "meta": meta})
     except Exception as e:
         return jsonify({"error": True, "success": False, "message": str(e)}), 500
 
@@ -10785,7 +12215,9 @@ import signal as _t50_sig
 # cha nên không bị Ctrl+C của terminal cha kéo theo nữa.
 _T50_POPEN_KW = {}
 if _sys.platform == 'win32':
-    _T50_POPEN_KW['creationflags'] = _t50_sp.CREATE_NEW_PROCESS_GROUP
+    # CREATE_NO_WINDOW: không bung cửa sổ console cho job python.exe (fix popup).
+    _T50_POPEN_KW['creationflags'] = (_t50_sp.CREATE_NEW_PROCESS_GROUP
+                                      | getattr(_t50_sp, 'CREATE_NO_WINDOW', 0))
 
 _T50_STATUS_FILE = os.path.join(os.path.dirname(__file__), 'data', 't50_job_status.json')
 _T50_LOG_FILE    = os.path.join(os.path.dirname(__file__), 'data', 't50_job.log')
@@ -11253,7 +12685,8 @@ def t181_check_update():
         import subprocess
         r = subprocess.run(
             ['git', '-C', _T181_XML_ROOT, 'fetch', '--dry-run'],
-            capture_output=True, text=True, timeout=30
+            capture_output=True, text=True, timeout=30,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)  # không bung cửa sổ console trên Windows
         )
         has_updates = bool(r.stdout.strip() or r.stderr.strip())
         xml_count = sum(1 for _ in __import__('pathlib').Path(_T181_XML_ROOT).rglob('*.xml'))
@@ -12342,6 +13775,18 @@ def api_places_vi_map_list():
         elif filt == 'no_claude':
             where.append("c.dila_id IS NULL")
 
+        # BUG verify 2026-11-06 (namevimap — ID đã Pass chưa được ẩn trên các TAB):
+        # Checkbox "Ẩn đã Pass" (place-hide-done, admin/namevimap.html) gửi tham số
+        # hide_done=true nhưng route này trước đây không đọc tham số đó, nên các dòng
+        # đã Pass (vn_name_status='reviewed') vẫn hiện lại sau khi tải lại trang. Mặc
+        # định True để khớp checkbox mặc định checked. Không áp dụng khi filt='pass100'
+        # vì đó là lúc Admin CHỦ Ý xem lại các dòng đã Pass — áp hide_done ở đây sẽ luôn
+        # trả danh sách rỗng. Cùng pattern hide_pass đã dùng ở tab Catalog (T520) và tab
+        # Work Verify (api_admin_work_verify_list, app.py ~17669).
+        hide_done = (request.args.get('hide_done', 'true') or 'true').strip().lower() != 'false'
+        if hide_done and filt != 'pass100':
+            where.append("(m.vn_name_status IS NULL OR m.vn_name_status != 'reviewed')")
+
         where_sql = (' WHERE ' + ' AND '.join(where)) if where else ''
 
         # QA vòng 3 (fix 1) — ĐÃ THỬ gộp COUNT bằng window function COUNT(*) OVER() nhưng ĐO
@@ -12533,6 +13978,80 @@ def api_places_vi_map_edit(place_id):
                          'editor': editor_email, 'editor_at': decided_at})
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)}), 500
+
+
+@app.route('/daoanh/api/admin/namevi-map-places/lech', methods=['GET'])
+def api_namevi_places_lech():
+    """Tab 7075 (namevimap.html): các dòng namevi_map_places có chữ Hán khác với
+    places_dila cùng DILA ID. Chỉ đọc. Kèm đề xuất Codex / Gemini để Admin kiểm tay."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    page = max(1, request.args.get('page', 1, type=int))
+    per_page = min(200, max(10, request.args.get('per_page', 50, type=int)))
+    q = (request.args.get('q') or '').strip()
+    # Admin 2026-11-22: cột "Trạng thái" — ID đã ✓ Đã Pass (vn_name_status='reviewed')
+    # mặc định ẩn để tiết kiệm không gian, cùng pattern hide_pass đã dùng ở tab Catalog
+    # (T520, dòng ~17505-17508 / ~18164). Checkbox FE gửi hide_pass=1/0 (không phải
+    # 'true'/'false') — giữ đúng convention đó. Lọc ở SQL (không phải client) để
+    # total/pagination đúng.
+    hide_pass = (request.args.get('hide_pass', '1') or '1') != '0'
+    base = """FROM namevi_map_places m
+              JOIN places_dila p ON p.id = m.dila_id
+              WHERE m.name_zh IS NOT NULL AND m.name_zh <> p.name_zh"""
+    params = []
+    if hide_pass:
+        base += " AND m.vn_name_status IS NOT 'reviewed'"
+    if q:
+        base += " AND (m.dila_id LIKE ? OR m.name_zh LIKE ? OR m.name_vi LIKE ? OR p.name_zh LIKE ?)"
+        params += [f'%{q}%'] * 4
+    conn = get_db_connection()
+    try:
+        total = conn.execute("SELECT COUNT(*) " + base, params).fetchone()[0]
+        rows = conn.execute(
+            "SELECT m.dila_id, m.name_vi, m.name_zh AS zh_cu, p.name_zh AS zh_dila, m.vn_name_status, "
+            "(SELECT c.name_vi FROM codex_place_name c WHERE c.dila_id = m.dila_id LIMIT 1) AS codex_vi, "
+            "(SELECT a.name_vi_ai FROM ai_place_name a WHERE a.dila_id = m.dila_id LIMIT 1) AS ai_vi "
+            + base + " ORDER BY m.dila_id LIMIT ? OFFSET ?",
+            params + [per_page, (page - 1) * per_page]).fetchall()
+        return jsonify({'ok': True, 'total': total, 'page': page, 'per_page': per_page,
+                        'items': [dict(r) for r in rows]})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/namevi-map-places/zh-fix', methods=['POST'])
+def api_namevi_places_zh_fix():
+    """Tab 7075: sửa chữ Hán (name_zh) của 1 dòng namevi_map_places. KHÔNG đổi
+    vn_name_status — việc Pass tách riêng (/api/places/vi-map/<id>/approve)."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    data = request.get_json(silent=True) or {}
+    long_id = ensure_long_id((data.get('dila_id') or '').strip())
+    zh = (data.get('name_zh') or '').strip()
+    if not long_id or not zh:
+        return jsonify({'ok': False, 'error': 'Thiếu dila_id hoặc name_zh'}), 400
+    if '?' in zh:
+        return jsonify({'ok': False, 'error': 'Chữ Hán còn dấu ? — nhập lại đúng ký tự'}), 400
+    conn = get_db_connection()
+    try:
+        cur = conn.execute("UPDATE namevi_map_places SET name_zh = ? WHERE dila_id = ?", (zh, long_id))
+        if cur.rowcount == 0:
+            conn.rollback()
+            return jsonify({'ok': False, 'error': f'Không có dòng namevi_map_places cho {long_id}'}), 404
+        conn.commit()
+        return jsonify({'ok': True, 'dila_id': long_id, 'name_zh': zh})
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': 'Trùng UNIQUE(name_vi, name_zh) với dòng khác'}), 409
+    except Exception as e:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
 
 
 @app.route('/daoanh/api/admin/auto_save_name', methods=['POST'])
@@ -13459,6 +14978,18 @@ def api_global_search():
                 Quan" reads from)
     """
     q = request.args.get('q', '').strip()
+    # Bug tái phát (vd "Huyền Trang" không ra kết quả): DB lưu chữ Việt dạng
+    # Unicode NFC (đã đo: people.name_vi/dila_catalog_contributors.name_vi
+    # đều NFC), nhưng một số bàn gõ tiếng Việt (vd Unikey chế độ "Unicode tổ
+    # hợp" trên Windows) gửi lên chuỗi NFD (dấu là ký tự combining riêng).
+    # SQL LIKE so khớp theo byte/char nên NFD không khớp NFC dù nhìn giống
+    # nhau → monks/dila_people/dila_works rỗng. Các route search khác trong
+    # file này (suggest, places_search, _pali_sanskrit_lookup...) đều tránh
+    # được lỗi này vì dùng normalize_text() (decompose + bỏ dấu) cho CẢ hai
+    # phía trước khi so sánh; route này lại so khớp LIKE trực tiếp trên dữ
+    # liệu thô nên không tự miễn nhiễm — ép NFC ngay tại đây để khớp với
+    # cách DB lưu, không đổi hành vi với input đã là NFC (đa số trường hợp).
+    q = unicodedata.normalize('NFC', q)
     lang = request.args.get('lang', '').strip().lower()
     if not q or len(q) < 2:
         return jsonify({"success": True, "monks": [], "places": [], "works": []})
@@ -14358,9 +15889,10 @@ def api_harvester(source):
     if os.path.exists(script_path):
         try:
             # Run in background
-            subprocess.Popen(['python3', script_path], 
+            subprocess.Popen(['python3', script_path],
                            stdout=open(os.path.join(DATA_DIR, f'{source.lower()}_harvester.log'), 'w'),
-                           stderr=subprocess.STDOUT)
+                           stderr=subprocess.STDOUT,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             result['status'] = 'started'
             result['message'] = f'{source} harvester started'
         except Exception as e:
@@ -15966,7 +17498,8 @@ def api_progress_dashboard():
             import subprocess
             run = subprocess.run([_sys.executable, script_path], cwd=BASE_DIR,
                                  capture_output=True, text=True, encoding='utf-8',
-                                 errors='replace', timeout=60)
+                                 errors='replace', timeout=60,
+                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             if run.returncode != 0:
                 return jsonify({'success': False, 'error': run.stderr[-500:] or 'Script lỗi'}), 500
         except Exception as e:
@@ -16090,7 +17623,8 @@ def api_compliance_dashboard():
             import subprocess
             run = subprocess.run([_sys.executable, script_path], cwd=BASE_DIR,
                                  capture_output=True, text=True, encoding='utf-8',
-                                 errors='replace', timeout=60)
+                                 errors='replace', timeout=60,
+                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except Exception as e:
             return jsonify({'success': False, 'error': f'Không chạy được script: {e}'}), 500
         # rc 0 = đạt; rc 1 = có contract fail (báo cáo vẫn được ghi) → KHÔNG phải lỗi server.
@@ -16483,6 +18017,122 @@ def admin_namevi_map_delete():
     finally:
         conn.close()
 
+def _namevi_map_update_write(conn, dila_id, name_vi, name_zh_provided, name_zh_value,
+                              existing_id, now):
+    """[Phương án B, 2026-11-20] Ghi qua set_person_name_vi (điểm ghi duy nhất),
+    on_conflict='raise': UNIQUE(name_vi, name_zh) đụng người khác -> NameViConflict,
+    caller trả 409. KHÔNG tự commit/rollback. existing_id giữ để tương thích chữ ký.
+    """
+    set_person_name_vi(conn, dila_id, name_vi, approved_by='admin', on_conflict='raise',
+                       name_zh=name_zh_value if name_zh_provided else None, now=now)
+    return {'ok': True}
+
+def _namevi_map_guarded_write(conn, dila_id, name_vi, name_zh_provided=False, name_zh_value=None):
+    """Logic ghi + guard khoá tên dùng CHUNG cho admin_namevi_map_update()
+    ('/update', nút ✓ Pass/Lưu Tab ETL) và admin_namevi_map_xcm_confirm()
+    ('/xcm-confirm', nút ✓ Cùng người Tab Xác Minh) — tách ra từ
+    admin_namevi_map_update() (BUG fix 2026-11-20) để route xcm-confirm mới
+    (BUG fix 2026-11-20 lần 2, xem admin_namevi_map_xcm_confirm) dùng lại
+    ĐÚNG guard mô phỏng-trong-SAVEPOINT, không copy-paste rời.
+    Trả về (ok: bool, payload: dict, http_status: int).
+    """
+    now = datetime.now().isoformat()
+
+    person = conn.execute(
+        "SELECT name_zh FROM people WHERE id = ?", (dila_id,)
+    ).fetchone()
+    person_name_zh = person['name_zh'] if person else None
+
+    # Tìm row canonical (confidence cao nhất) theo dila_id
+    nrow_before = conn.execute(
+        "SELECT id, name_zh FROM name_vi_map WHERE dila_id = ? "
+        "ORDER BY confidence DESC, id ASC LIMIT 1",
+        (dila_id,)
+    ).fetchone()
+    existing_id = nrow_before['id'] if nrow_before else None
+
+    # Hán danh cần theo dõi trước/sau mô phỏng: Hán gốc của người này
+    # (people.name_zh), name_zh hiện có trên dòng name_vi_map riêng (nếu
+    # có), và name_zh Admin vừa gõ đè (nếu có, vd saveMapping()).
+    candidate_zh = []
+    for v in (person_name_zh, nrow_before['name_zh'] if nrow_before else None,
+              name_zh_value):
+        v = (v or '').strip()
+        if v and v not in candidate_zh:
+            candidate_zh.append(v)
+
+    def _do_write(c):
+        return _namevi_map_update_write(
+            c, dila_id, name_vi, name_zh_provided, name_zh_value,
+            existing_id, now)
+
+    # Hán danh dùng để báo lỗi UNIQUE (dòng name_zh THỰC TẾ sẽ được ghi
+    # bởi lần UPDATE/INSERT thật — tính 1 lần, dùng chung cho cả 2 chỗ có
+    # thể bắt IntegrityError dưới đây: trong mô phỏng SAVEPOINT lẫn ở lần
+    # ghi thật — UNIQUE(name_vi, name_zh) có thể vỡ ở CẢ HAI, không chỉ
+    # lần ghi thật, vì `write_fn` chạy y hệt cả 2 lần).
+    conflict_zh = name_zh_value if name_zh_provided else (
+        (nrow_before['name_zh'] if nrow_before else None) or person_name_zh)
+
+    def _integrity_conflict_response():
+        conflict = conn.execute(
+            "SELECT dila_id FROM name_vi_map WHERE name_vi = ? AND name_zh = ? AND dila_id != ?",
+            (name_vi, conflict_zh, dila_id)
+        ).fetchone()
+        conflict_id = conflict['dila_id'] if conflict else 'một ID khác'
+        return False, {
+            'success': False,
+            'error': (f"Tên Việt '{name_vi}' với tên Hán '{conflict_zh}' đã gán cho ID "
+                      f"{conflict_id}; cần xử lý trùng trước khi lưu.")
+        }, 409
+
+    if candidate_zh:
+        try:
+            sim = _t_person_approve_simulate_impact(conn, dila_id, candidate_zh, _do_write)
+        except (sqlite3.IntegrityError, NameViConflict):
+            # UNIQUE(name_vi, name_zh) vỡ ngay trong mô phỏng (savepoint
+            # của simulate_write_lock_impact đã tự ROLLBACK/RELEASE trước
+            # khi exception nổi lên tới đây — DB chưa đổi gì).
+            conn.rollback()
+            return _integrity_conflict_response()
+        if sim['blocked']:
+            # Mô phỏng đã tự ROLLBACK savepoint — connection ở trạng thái
+            # y hệt trước khi gọi, KHÔNG ghi gì thêm, KHÔNG commit.
+            affected = []
+            for item in sim['affected']:
+                for peer in item['peers']:
+                    affected.append({
+                        'id': peer['id'],
+                        'name_vi_locked': item['locked_value'],
+                        'name_zh': item['name_zh'],
+                    })
+            return False, {
+                'success': False,
+                'error_type': 'would_break_other_lock',
+                'error': ('Không thể lưu: việc này sẽ làm MẤT khoá tên đã duyệt của '
+                          'người khác đang dùng chung chữ Hán. Chưa ghi gì.'),
+                'affected': affected,
+            }, 409
+        try:
+            _do_write(conn)
+            conn.commit()
+        except (sqlite3.IntegrityError, NameViConflict):
+            conn.rollback()
+            return _integrity_conflict_response()
+    else:
+        # Không có Hán danh nào để theo dõi (người chưa có trong `people`,
+        # dòng name_vi_map cũ cũng chưa có name_zh) — không mô phỏng được
+        # guard, nhưng VẪN không fallback âm thầm khi UNIQUE xung đột.
+        try:
+            _do_write(conn)
+            conn.commit()
+        except (sqlite3.IntegrityError, NameViConflict):
+            conn.rollback()
+            return _integrity_conflict_response()
+
+    return True, {'success': True, 'dila_id': dila_id, 'name_vi': name_vi, 'name_vi_final': name_vi}, 200
+
+
 @app.route('/daoanh/api/admin/namevi-map/update', methods=['POST'])
 @app.route('/api/admin/namevi-map/update', methods=['POST'])
 def admin_namevi_map_update():
@@ -16490,6 +18140,25 @@ def admin_namevi_map_update():
     # Endpoint này ghi name_vi_map.name_vi_final + approved_by='admin' + people.name_vi
     # ⇒ đây chính là nguồn tạo LOCKED authority (SOURCE_LEVELS['name_vi_map.final+approved']=1.0).
     # Không có auth ⇒ bất kỳ ai cũng "đúc" được nguồn LOCK (SPEC §20.2 #15).
+    #
+    # [BUG fix 2026-11-20, tab "Xác Minh" namevimap.html — nút ✓ Pass/Lưu]
+    # Trước đây endpoint này KHÔNG chạy guard khoá tên
+    # (canonical_lock.simulate_write_lock_impact/guard_locks_name) như luồng
+    # "Xác minh tác giả" (api_admin_work_verify_pass, ~dòng 18002) và luôn
+    # fallback ÂM THẦM khi UNIQUE(name_vi, name_zh) xung đột (chỉ ghi
+    # name_vi_final, giữ name_vi cũ, vẫn báo success=true) — có thể âm thầm
+    # làm MẤT khoá của người khác dùng chung chữ Hán, và che mất xung đột
+    # UNIQUE thật. Nay dùng ĐÚNG pattern mô phỏng-trong-SAVEPOINT của
+    # api_admin_work_verify_pass: mô phỏng ghi trước (KHÔNG ghi gì nếu làm
+    # mất khoá người khác → 409 error_type='would_break_other_lock'), rồi
+    # ghi thật; sqlite3.IntegrityError (UNIQUE) KHÔNG còn fallback im lặng —
+    # trả 409 rõ ràng. KHÔNG đổi source_origin (giữ đúng hành vi gốc). Hành
+    # vi thành công khi KHÔNG xung đột giữ nguyên 100% (response shape cũ).
+    #
+    # [BUG fix 2026-11-20 lần 2] Logic guard/ghi tách sang
+    # _namevi_map_guarded_write() để dùng chung với /xcm-confirm (route mới
+    # — xem admin_namevi_map_xcm_confirm). Hành vi/response shape của route
+    # này KHÔNG đổi.
     token = request.headers.get('X-Session-Token', '')
     if not verify_session(token):
         return jsonify({"success": False, "error": "Unauthorized"}), 403
@@ -16497,67 +18166,66 @@ def admin_namevi_map_update():
     data = request.get_json()
     dila_id = data.get('dila_id')
     name_vi = data.get('name_vi')
-    
+
     if not dila_id or not name_vi:
         return jsonify({'success': False, 'error': 'Missing dila_id or name_vi'}), 400
-    
+
+    name_zh_provided = 'name_zh' in data
+    name_zh_value = data.get('name_zh')
+
     conn = sqlite3.connect(SQLITE_DB)
+    conn.row_factory = sqlite3.Row
     try:
-        now = datetime.now().isoformat()
-        # Tìm row canonical (confidence cao nhất) theo dila_id
-        row = conn.execute(
-            "SELECT id FROM name_vi_map WHERE dila_id = ? ORDER BY confidence DESC, id ASC LIMIT 1",
-            (dila_id,)
-        ).fetchone()
-        if row:
-            # Chỉ update name_vi + name_vi_final + approved — KHÔNG đổi name_zh
-            # Đổi name_zh gây UNIQUE(name_vi, name_zh) conflict khi có nhiều row cùng dila_id
-            try:
-                if 'name_zh' in data:
-                    conn.execute("""
-                        UPDATE name_vi_map SET
-                            name_vi = ?, name_vi_final = ?, name_zh = ?,
-                            approved_by = 'admin', approved_at = ?
-                        WHERE id = ?
-                    """, (name_vi, name_vi, data['name_zh'], now, row[0]))
-                else:
-                    conn.execute("""
-                        UPDATE name_vi_map SET
-                            name_vi = ?, name_vi_final = ?,
-                            approved_by = 'admin', approved_at = ?
-                        WHERE id = ?
-                    """, (name_vi, name_vi, now, row[0]))
-            except sqlite3.IntegrityError:
-                # UNIQUE(name_vi, name_zh) conflict — tên Việt này đã có cho tên Hán khác.
-                # Fallback: chỉ ghi name_vi_final (không đổi name_vi gốc) để tránh conflict.
-                conn.execute("""
-                    UPDATE name_vi_map SET
-                        name_vi_final = ?,
-                        approved_by = 'admin', approved_at = ?
-                    WHERE id = ?
-                """, (name_vi, now, row[0]))
-        else:
-            try:
-                conn.execute("""
-                    INSERT INTO name_vi_map (name_vi, name_vi_final, name_zh, dila_id, approved_by, approved_at, confidence, created_at)
-                    VALUES (?, ?, ?, ?, 'admin', ?, 1.0, ?)
-                """, (
-                    name_vi, name_vi,
-                    data.get('name_zh'),
-                    dila_id, now, now
-                ))
-            except sqlite3.IntegrityError:
-                # UNIQUE conflict khi INSERT — thử lại với name_zh=NULL
-                conn.execute("""
-                    INSERT INTO name_vi_map (name_vi, name_vi_final, name_zh, dila_id, approved_by, approved_at, confidence, created_at)
-                    VALUES (?, ?, NULL, ?, 'admin', ?, 1.0, ?)
-                """, (name_vi, name_vi, dila_id, now, now))
-        # Sync people.name_vi — nhưng KHÔNG ghi '—' (sentinel reject) vào people
-        if name_vi != '—':
-            conn.execute("UPDATE people SET name_vi = ? WHERE id = ?", (name_vi, dila_id))
-        conn.commit()
-        return jsonify({'success': True, 'dila_id': dila_id, 'name_vi': name_vi, 'name_vi_final': name_vi})
+        ok, payload, status = _namevi_map_guarded_write(
+            conn, dila_id, name_vi, name_zh_provided, name_zh_value)
+        return jsonify(payload), status
     except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/namevi-map/xcm-confirm', methods=['POST'])
+@app.route('/api/admin/namevi-map/xcm-confirm', methods=['POST'])
+def admin_namevi_map_xcm_confirm():
+    """Tab "Xác Minh" (namevimap.html) — nút "✓ Cùng người" (xcmPassFlag(),
+    ~namevimap.html dòng 2250). Admin xác nhận: tên TTL (`ttl_name_vi`) và
+    người DILA (`dila_id`) là CÙNG MỘT NGƯỜI ⇒ tree dùng tên TTL — cùng hiệu
+    ứng ghi với nút "✓ Cùng người" ở view rejected (unrejectEtlFlag(), gọi
+    '/update' với name_vi=ttl_name) và với chính '/update'.
+
+    [BUG fix 2026-11-20] Route này CHƯA TỪNG TỒN TẠI trong app.py — mọi lần
+    bấm nút trên đều nhận 404 HTML mặc định của Flask (Content-Type
+    text/html, body bắt đầu bằng '<!doctype html>'), khiến
+    `const d = await r.json()` ở xcmPassFlag() ném
+    SyntaxError("Unexpected token '<', \"<!doctype \"... is not valid JSON")
+    → catch(e) hiện "Lỗi kết nối: " + e.message. KHÔNG phải do phiên đăng
+    nhập hết hạn (đã tái hiện trực tiếp bằng curl: thiếu token vẫn ra 404
+    HTML giống nhau trước khi chạm verify_session; route xcm-stats có thật
+    cùng thiếu token lại ra đúng 403 JSON) và KHÔNG phải do gateway proxy
+    (local_gateway.py đã forward đúng, app.py tự trả 404 Flask default).
+    Dùng LẠI guard khoá tên qua _namevi_map_guarded_write() (cùng hàm route
+    /update dùng) — KHÔNG tự viết lại UPDATE/INSERT rời để tránh lặp y hệt
+    lỗi "fallback âm thầm khi UNIQUE xung đột" mà /update đã từng mắc.
+    """
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'success': False, 'error': 'Unauthorized'}), 403
+
+    data = request.get_json() or {}
+    dila_id = data.get('dila_id')
+    ttl_name_vi = data.get('ttl_name_vi')
+
+    if not dila_id or not ttl_name_vi:
+        return jsonify({'success': False, 'error': 'Missing dila_id or ttl_name_vi'}), 400
+
+    conn = sqlite3.connect(SQLITE_DB)
+    conn.row_factory = sqlite3.Row
+    try:
+        ok, payload, status = _namevi_map_guarded_write(conn, dila_id, ttl_name_vi)
+        return jsonify(payload), status
+    except Exception as e:
+        conn.rollback()
         return jsonify({'success': False, 'error': str(e)}), 500
     finally:
         conn.close()
@@ -16578,7 +18246,8 @@ def admin_ttl_etl_run():
             cmd.append('--apply')
         result = subprocess.run(
             cmd, capture_output=True, text=True, timeout=120,
-            cwd=os.path.dirname(os.path.abspath(__file__))
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
         )
         return jsonify({'ok': True, 'output': result.stdout, 'stderr': result.stderr, 'apply': apply_mode})
     except subprocess.TimeoutExpired:
@@ -17055,7 +18724,8 @@ def ai_transliterate_run():
                 conn.execute("DELETE FROM ai_person_name")
                 conn.commit()
                 conn.close()
-            subprocess.run(cmd, cwd=os.path.dirname(os.path.abspath(__file__)))
+            subprocess.run(cmd, cwd=os.path.dirname(os.path.abspath(__file__)),
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except Exception as e:
             import traceback; traceback.print_exc()
         finally:
@@ -17142,24 +18812,10 @@ def admin_namevi_bulk_pass():
             name_vi = r['dila_vi']
             if not name_vi:
                 continue
-            existing = conn.execute(
-                "SELECT id FROM name_vi_map WHERE dila_id = ?", (dila_id,)
-            ).fetchone()
-            if existing:
-                conn.execute("""
-                    UPDATE name_vi_map
-                    SET name_vi_final = ?, name_vi = ?,
-                        approved_by = 'bulk_pass', approved_at = ?
-                    WHERE dila_id = ?
-                """, (name_vi, name_vi, now, dila_id))
-            else:
-                name_zh = r['dila_zh'] or ''
-                conn.execute("""
-                    INSERT INTO name_vi_map
-                        (dila_id, name_vi, name_vi_final, name_zh,
-                         approved_by, approved_at, confidence, created_at)
-                    VALUES (?, ?, ?, ?, 'bulk_pass', ?, 1.0, ?)
-                """, (dila_id, name_vi, name_vi, name_zh, now, now))
+            # Điểm ghi duy nhất (person_name_writer): đồng bộ people, name_vi_map,
+            # vn_person_authority, lịch sử tên. Đụng UNIQUE thì chỉ ghi name_vi_final.
+            set_person_name_vi(conn, dila_id, name_vi, approved_by='bulk_pass',
+                               on_conflict='fallback', now=now)
             updated += 1
 
         conn.commit()
@@ -17401,55 +19057,87 @@ def api_admin_work_verify_pass(person_id):
         if not name_vi:
             return jsonify({'ok': False, 'error': 'name_vi không được rỗng'}), 400
 
+        # [Pass = Lưu tên, 2026-11-19, Admin duyệt] Pass dùng ĐÚNG luồng lưu như
+        # person.html: mô phỏng trong SAVEPOINT → 409 nếu làm mất khoá người khác
+        # (không ghi gì) → ghi thật + guard_locks_name. KHÔNG đổi source_origin
+        # (giữ DILA theo quyết định rủi ro 2). approved_by giữ 'work_verify_pass'
+        # để danh sách "đã Pass" (wv GET, ~dòng 17888) vẫn đọc đúng.
         conn = get_db_connection()
-        person = conn.execute("SELECT id, name_zh FROM people WHERE id = ?", (person_id,)).fetchone()
-        if not person:
-            conn.close()
-            return jsonify({'ok': False, 'error': f'Không có người {person_id} trong bảng people'}), 404
-
-        now = datetime.now().isoformat()
-        name_zh = person['name_zh'] or ''
-        existing = conn.execute(
-            "SELECT id FROM name_vi_map WHERE dila_id = ?", (person_id,)
-        ).fetchone()
         try:
-            if existing:
-                conn.execute("""
-                    UPDATE name_vi_map
-                    SET name_vi_final = ?, name_vi = ?,
-                        approved_by = 'work_verify_pass', approved_at = ?
-                    WHERE dila_id = ?
-                """, (name_vi, name_vi, now, person_id))
-            else:
-                conn.execute("""
-                    INSERT INTO name_vi_map
-                        (dila_id, name_vi, name_vi_final, name_zh,
-                         approved_by, approved_at, confidence, created_at)
-                    VALUES (?, ?, ?, ?, 'work_verify_pass', ?, 1.0, ?)
-                """, (person_id, name_vi, name_vi, name_zh, now, now))
-
-            conn.execute("UPDATE people SET name_vi = ? WHERE id = ?", (name_vi, person_id))
-            conn.commit()
-        except sqlite3.IntegrityError:
-            # T486 BUG: UNIQUE(name_vi_map.name_vi, name_vi_map.name_zh) đụng dòng
-            # đồng danh khác người (ví dụ A000061 vs A046651 cùng 'Đại Huệ'/'大惠').
-            # Rollback, KHÔNG ghi gì, trả 409 kèm ID đang giữ cặp tên đó để Admin xử lý trùng.
-            conn.rollback()
-            conflict = conn.execute(
-                "SELECT dila_id FROM name_vi_map WHERE name_vi = ? AND name_zh = ? AND dila_id != ?",
-                (name_vi, name_zh, person_id)
+            person = conn.execute(
+                "SELECT id, name_zh, source_origin FROM people WHERE id = ?", (person_id,)
             ).fetchone()
-            conn.close()
-            conflict_id = conflict['dila_id'] if conflict else 'một ID khác'
-            return jsonify({
-                'ok': False,
-                'error': (f"Tên Việt '{name_vi}' với tên Hán '{name_zh}' đã gán cho ID "
-                          f"{conflict_id}; cần xử lý trùng trước khi Pass.")
-            }), 409
+            if not person:
+                return jsonify({'ok': False, 'error': f'Không có người {person_id} trong bảng people'}), 404
 
-        conn.close()
-        _wv_invalidate_cache()
-        return jsonify({'ok': True, 'person_id': person_id, 'name_vi': name_vi})
+            name_zh = person['name_zh'] or ''
+            old_origin = person['source_origin'] or 'DILA'
+            now = datetime.now().isoformat(timespec='seconds')
+            nrow_before = conn.execute(
+                "SELECT name_zh FROM name_vi_map WHERE dila_id = ? "
+                "ORDER BY confidence DESC, id ASC LIMIT 1",
+                (person_id,)
+            ).fetchone()
+            candidate_zh = [name_zh]
+            if nrow_before and nrow_before['name_zh']:
+                candidate_zh.append(nrow_before['name_zh'])
+
+            def _do_write(c):
+                return _t_person_approve_write_name_vi(
+                    c, person_id, name_zh, name_vi, old_origin, 'work_verify_pass', now)
+
+            sim = _t_person_approve_simulate_impact(conn, person_id, candidate_zh, _do_write)
+            if sim['blocked']:
+                affected = []
+                for item in sim['affected']:
+                    for peer in item['peers']:
+                        affected.append({
+                            'id': peer['id'],
+                            'name_vi_locked': item['locked_value'],
+                            'name_zh': item['name_zh'],
+                        })
+                return jsonify({
+                    'ok': False,
+                    'error_type': 'would_break_other_lock',
+                    'error': ('Không thể Pass: việc này sẽ làm MẤT khoá tên đã duyệt của '
+                              'người khác đang dùng chung chữ Hán. Chưa ghi gì.'),
+                    'affected': affected,
+                }), 409
+
+            try:
+                write_result = _do_write(conn)
+                conn.commit()
+            except (sqlite3.IntegrityError, NameViConflict):
+                # T486: UNIQUE(name_vi, name_zh) đụng dòng đồng danh khác người.
+                conn.rollback()
+                conflict = conn.execute(
+                    "SELECT dila_id FROM name_vi_map WHERE name_vi = ? AND name_zh = ? AND dila_id != ?",
+                    (name_vi, name_zh, person_id)
+                ).fetchone()
+                conflict_id = conflict['dila_id'] if conflict else 'một ID khác'
+                return jsonify({
+                    'ok': False,
+                    'error': (f"Tên Việt '{name_vi}' với tên Hán '{name_zh}' đã gán cho ID "
+                              f"{conflict_id}; cần xử lý trùng trước khi Pass.")
+                }), 409
+
+            _wv_invalidate_cache()
+            locked = write_result['locked']
+            resp = {
+                'ok': True,
+                'person_id': person_id,
+                'name_vi': name_vi,
+                'approved': locked,
+                'approved_at': now,
+            }
+            if not locked:
+                resp['warning'] = write_result['lock_warning'] or (
+                    'Đã lưu name_vi_map nhưng chưa khoá được theo canonical_lock.')
+                if write_result['lock_conflicts']:
+                    resp['lock_conflicts'] = write_result['lock_conflicts']
+            return jsonify(resp)
+        finally:
+            conn.close()
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)}), 500
 
@@ -17924,11 +19612,14 @@ if True:
             final_val = override or row['name_vi_auto'] or ''
             if not final_val:
                 return jsonify({"success": False, "error": "Không có name_vi_auto để duyệt"}), 400
-            now = datetime.now().isoformat()
-            conn.execute("""
-                UPDATE name_vi_map SET name_vi_final = ?, name_vi = ?, approved_by = 'admin', approved_at = ?
-                WHERE dila_id = ?
-            """, (final_val, final_val, now, dila_id))
+            # Điểm ghi duy nhất (person_name_writer): đồng bộ people, name_vi_map,
+            # vn_person_authority, lịch sử tên.
+            try:
+                set_person_name_vi(conn, dila_id, final_val, approved_by='admin',
+                                   on_conflict='fallback')
+            except LookupError as e:
+                conn.rollback()
+                return jsonify({"success": False, "error": str(e)}), 404
             conn.commit()
             return jsonify({"success": True, "dila_id": dila_id, "name_vi_final": final_val})
         except Exception as e:
@@ -18896,6 +20587,21 @@ def entity_canon(entity_id):
             return jsonify({"success": False, "has_data": False, "error": "Entity not found"}), 404
         entity = dict(entity_row)
 
+        # Admin 2026-11-14: với PERSON có bản ghi trong `people` (people.id = entity_id),
+        # tên chính (hiển thị) lấy từ people.name_zh/name_vi — KHÔNG lấy entity.alias_zh.
+        # alias_zh vẫn giữ nguyên trong cột DB và trong danh sách `aliases` phía dưới (chỉ
+        # không còn làm tên chính) vì build_integration_layer.py khớp liên kết đoạn văn CBETA
+        # bằng alias_zh — ghi đè cột sẽ hỏng liên kết khi ETL chạy lại. Với PLACE hoặc người
+        # không có trong `people`, giữ hành vi cũ hoàn toàn (name_zh = alias_zh).
+        person_canonical_zh = None
+        person_canonical_vi = None
+        if entity.get('entity_type') == 'PERSON':
+            people_row = conn.execute(
+                "SELECT name_zh, name_vi FROM people WHERE id = ?", (entity['entity_id'],)).fetchone()
+            if people_row:
+                person_canonical_zh = (people_row['name_zh'] or '').strip() or None
+                person_canonical_vi = (people_row['name_vi'] or '').strip() or None
+
         # Tên Việt ưu tiên từ bản đồ tên (namevi_map_places), fallback alias_vi
         name_vi_row = conn.execute(
             "SELECT name_vi FROM namevi_map_places WHERE dila_id = ? ORDER BY confidence DESC LIMIT 1",
@@ -18903,6 +20609,8 @@ def entity_canon(entity_id):
         name_vi = entity.get('alias_vi') or ''
         if name_vi_row and name_vi_row['name_vi']:
             name_vi = name_vi_row['name_vi']
+        if person_canonical_vi:
+            name_vi = person_canonical_vi
 
         # Danh sách alias từ places_dila (tên Hán chuẩn lưu trữ + raw_xml placeName nếu có)
         aliases = []
@@ -19054,7 +20762,7 @@ def entity_canon(entity_id):
                 "id": entity['entity_id'],
                 "entity_type": entity.get('entity_type'),
                 "name_vi": name_vi,
-                "name_zh": entity.get('alias_zh'),
+                "name_zh": person_canonical_zh or entity.get('alias_zh'),
                 "alias_vi": entity.get('alias_vi'),
                 "alias_zh": entity.get('alias_zh'),
                 "extra_alias": entity.get('extra_alias'),
@@ -19122,6 +20830,25 @@ def entity_unified(entity_id):
         entity = dict(hub)
         # canonical_name = Hán name; canonical_name_vi = Vietnamese name
         entity['canonical_name'] = entity.get('canonical_label')
+
+        # Admin 2026-11-14: với PERSON có bản ghi trong `people` (people.id = entity_id),
+        # tên chính lấy từ people.name_zh/name_vi — KHÔNG lấy entity.alias_zh (alias_zh chỉ
+        # là alias, giữ nguyên trong DB vì build_integration_layer.py khớp liên kết đoạn văn
+        # CBETA bằng cột này). Với PLACE hoặc người không có trong `people`, giữ hành vi cũ.
+        person_canonical_vi = None
+        if entity.get('entity_type') == 'PERSON':
+            people_row = conn.execute(
+                "SELECT name_zh, name_vi FROM people WHERE id = ?", (entity_id,)
+            ).fetchone()
+            if people_row:
+                _p_zh = (people_row['name_zh'] or '').strip()
+                _p_vi = (people_row['name_vi'] or '').strip()
+                if _p_zh:
+                    entity['canonical_name'] = _p_zh
+                    entity['canonical_label'] = _p_zh
+                if _p_vi:
+                    person_canonical_vi = _p_vi
+
         # canonical_name_vi: prefer namevi_map_places; fall back to alias_vi from entity table
         vi_name_row = conn.execute(
             "SELECT name_vi, confidence, source FROM namevi_map_places WHERE dila_id = ? LIMIT 1",
@@ -19131,6 +20858,8 @@ def entity_unified(entity_id):
             entity['canonical_name_vi'] = vi_name_row['name_vi']
         elif 'canonical_name_vi' not in entity:
             entity['canonical_name_vi'] = None
+        if person_canonical_vi:
+            entity['canonical_name_vi'] = person_canonical_vi
 
         # T360 — badge nguồn/độ tin cậy cho canonical_name_vi (cột source/confidence
         # THẬT của namevi_map_places — endpoint này là đường thực tế places.html
@@ -21234,6 +22963,32 @@ _T73_429_MAX_RETRY = 2          # T178 gap 13 — số lần retry tối đa khi
 _T73_429_BACKOFF_BASE = 0.5     # giây — backoff = BASE * 2**attempt (0.5s, 1s) — giữ worker thread ngắn
 
 
+def _t167_codex_text(prompt, kind, ref, timeout=120, validator=None):
+    """2026-11-16 (Admin: dịch bằng Codex giai đoạn test chất lượng): cầu nối cho các
+    route dịch đang gọi Groq/Gemini (_t73_call_gemini / _call_gemini). Trả
+    (text, model_id, error_type) ĐÚNG tuple của _t73_call_gemini để caller không đổi.
+    Chỉ đi qua cổng T167 với provider 'codex'. Không xoá code Groq/Gemini cũ.
+
+    validator: callable(text) -> {'status', 'checks'}. Mặc định: chỉ yêu cầu không rỗng.
+    FAIL → trả text None, error_type 'validation_fail' (không lưu). REVIEW → vẫn trả text."""
+    if not _T167_APP_OK:
+        return None, None, 'gateway_unavailable'
+    check = validator or (lambda t: {'status': 'PASS' if (t or '').strip() else 'FAIL',
+                                     'checks': []})
+    try:
+        res = _t167.translate_prompt(kind, prompt, ref, 'codex', validator=check, timeout=timeout)
+    except Exception as e:
+        app.logger.error(f'[T167 codex] {ref}: {e}')
+        return None, None, 'api_error'
+    model_id = (res.get('provenance') or {}).get('model_id')
+    if not res['ok']:
+        err = res.get('error') or ''
+        return None, model_id, ('rate_limit' if _t50_auto_is_quota_error(err) else 'api_error')
+    if not res['validation'] or res['validation']['status'] == 'FAIL':
+        return None, model_id, 'validation_fail'
+    return res['text_vi'], model_id, None
+
+
 def _t73_call_gemini(prompt, source_type=None, source_text=None, conn=None,
                      constitution_hash=None):
     """Gọi Groq LLM, trả về (text, model_id, error_type).
@@ -21243,7 +22998,17 @@ def _t73_call_gemini(prompt, source_type=None, source_text=None, conn=None,
     ngay — 429 thật 3/5 lần theo đo T177 D7). Backoff 2s rồi 4s. Sau lần cuối vẫn trả
     `rate_limit` như cũ ⇒ KHÔNG đổi contract cho callers. Mỗi lần 429 persist 1 row metrics
     (token=0) để Admin thấy số lần xịt. KHÔNG có hard-gate token (baseline 3.400–3.700).
+
+    2026-11-14 (T167 Codex/Groq split): hàm này là "chức năng khác" (KHÔNG phải
+    đường dịch chính passage/place/person/cbdb qua t167_gateway — các callsite của
+    hàm này là relation_evidence/person_bio/web_summary, nay coi là legacy). Điều
+    khiển bằng CẢ HAI cờ: chỉ gọi Groq khi LEGACY_GROQ_FEATURES=1 VÀ
+    LEGACY_LLM_DISABLED không chặn (tức LEGACY_LLM_DISABLED=0) — mặc định cả hai
+    đều ở trạng thái tắt nên hàm này vẫn tắt. Giữ nguyên error string
+    'legacy_llm_disabled' khi tắt để không đổi contract cho caller cũ.
     """
+    if (not LEGACY_GROQ_FEATURES) or LEGACY_LLM_DISABLED:
+        return None, None, 'legacy_llm_disabled'
     cfg = _llm_config_read()
     key = cfg.get('groq_key') or GROQ_KEY
     model = cfg.get('groq_model') or GROQ_MODEL
@@ -21453,9 +23218,9 @@ def api_person_translate(person_id):
 
         # POST: cache miss → call LLM (T123 Style Constitution unified builder)
         prompt = _t73_build_style_prompt(bio_zh, lock, label='tiểu sử')
-        bio_vi, model_id, err_type = _t73_call_gemini(
-            prompt, source_type='person_bio', source_text=bio_zh, conn=conn,
-            constitution_hash=lock.get('constitution_hash'))
+        # 2026-11-16: Codex qua cổng T167 (Groq cũ: _t73_call_gemini vẫn còn, cờ tắt).
+        bio_vi, model_id, err_type = _t167_codex_text(
+            prompt, 'person_bio', f'person_bio:{person_id}', timeout=120)
         if not bio_vi:
             return jsonify({"ok": False, "error_type": err_type or 'api_error',
                             "error": "Dịch thất bại — thử lại sau"}), 503
@@ -21532,10 +23297,27 @@ def _ok_hanviet_name(name_vi):
     return not words.intersection(_NON_HANVIET_NAME_WORDS)
 
 
-def _build_dila_card_prompt(data, lock=None, person_name_lock=None):
+def _dila_approved_in_source(conn, source_text, exclude_zh=None):
+    """P-A1: tên ĐÃ DUYỆT (people.name_vi / namevi_map_places reviewed, một nghĩa duy nhất)
+    xuất hiện trong nguồn, bỏ các cụm đã có ở khối khác (exclude_zh). Trả {hán: tên_việt}."""
+    known = [r[0] for r in conn.execute(
+        "SELECT DISTINCT name_zh FROM people WHERE name_zh IS NOT NULL AND name_vi IS NOT NULL "
+        "AND name_vi != '' UNION SELECT DISTINCT name_zh FROM namevi_map_places "
+        "WHERE vn_name_status='reviewed' AND name_zh IS NOT NULL AND name_vi IS NOT NULL "
+        "AND name_vi != ''").fetchall()]
+    cands = _dila_cand_hanzi(source_text, known)
+    if not cands:
+        return {}
+    approved, _refs = _pn_approved_names(conn, cands)
+    return {h: v for h, v in approved.items() if h not in set(exclude_zh or ())}
+
+
+def _build_dila_card_prompt(data, lock=None, person_name_lock=None, place_lock=None,
+                            approved_names_map=None):
     """Prompt dịch toàn bộ DILA card sang tiếng Việt Phật học hàn lâm.
     lock: dict từ _t73_style_lock(conn) — inject Glossary Lock + active DB rules vào prompt.
-    person_name_lock: {zh_name: {name_vi, person_id}} — tên nhân vật đã xác nhận trong DB."""
+    person_name_lock: {zh_name: {name_vi, person_id}} — tên nhân vật đã xác nhận trong DB.
+    approved_names_map: {hán: tên_việt} — tên đã duyệt xuất hiện trong nội dung bio (P-A1)."""
     import json as _j
     truncated = dict(data)
     truncated['bio_concise'] = (data.get('bio_concise') or '')[:2000]
@@ -21565,6 +23347,33 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None):
             + lines + "\n\n"
         )
 
+    # P-A1/P-A2: tên đã duyệt trong nội dung bio (không chỉ relations) + quy tắc đầy đủ
+    _excl_zh = set(person_name_lock or {}) | set(place_lock or {})
+    approved_block = _dila_approved_block(approved_names_map or {}, exclude=_excl_zh)
+
+    # Tên Hán của relations CHƯA có tên Việt xác nhận → liệt kê tường minh để LLM dùng placeholder
+    pending_block = ""
+    _confirmed_zh = set(person_name_lock or {})
+    _pending_zh = []
+    for _rel in (data.get('relations') or []):
+        _zh = (_rel.get('name') or '').strip()
+        if _zh and _zh not in _confirmed_zh and _zh not in _pending_zh:
+            _pending_zh.append(_zh)
+    if _pending_zh:
+        pending_block = (
+            "=== TÊN CHƯA XÁC NHẬN (BẮT BUỘC — viết ĐÚNG cú pháp placeholder, KHÔNG phiên âm, KHÔNG dịch nghĩa) ===\n"
+            + "".join(f"  {zh} → [[N:{zh}]]\n" for zh in _pending_zh) + "\n"
+        )
+
+    # Địa danh ĐÃ DUYỆT (dila_index) xuất hiện trong nguồn — chỉ được dùng đúng tên này
+    place_lock_block = ""
+    if place_lock:
+        lines = "\n".join(f"  {zh} → {vi}" for zh, vi in sorted(place_lock.items()))
+        place_lock_block = (
+            "=== ĐỊA DANH ĐÃ XÁC NHẬN (BẮT BUỘC — KHÔNG được phiên âm khác) ===\n"
+            + lines + "\n\n"
+        )
+
     # Active rules từ DB (terminology + style)
     db_rules_block = ""
     if lock and lock.get('rules'):
@@ -21580,15 +23389,18 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None):
         "Nhiệm vụ: dịch các trường thông tin nhân vật Phật giáo sau sang tiếng Việt.\n\n"
         + glossary_block
         + name_lock_block
+        + approved_block
+        + pending_block
+        + place_lock_block
         + db_rules_block
         + "QUY TẮC BẮT BUỘC (DILA card):\n"
-        "1. [PHIÊN ÂM] Tên người và địa danh: phiên âm Hán-Việt tiêu chuẩn Phật học (Thích Pháp Hải, Thiếu Lâm Tự...), KHÔNG dùng bính âm.\n"
+        "1. [PHIÊN ÂM] Tên người và địa danh: CHỈ dùng tên Việt đã xác nhận trong bảng TÊN NHÂN VẬT hoặc ĐỊA DANH ĐÃ XÁC NHẬN (nếu có). TUYỆT ĐỐI KHÔNG tự phiên âm Hán-Việt, KHÔNG tự đặt tên. Tên người hoặc địa danh không có trong bảng → thay bằng đúng cú pháp [[N:<cụm Hán>]], ví dụ [[N:今辨]].\n"
         "2. [GIỮ TÊN HÁN] Tên tác phẩm / kinh điển / dịch phẩm: giữ tên Hán gốc trong ngoặc đơn ngay sau tên Việt. Ví dụ: Diệu Pháp Liên Hoa Kinh (妙法蓮華經).\n"
         "3. [MÃ CBETA] Giữ nguyên mọi mã CBETA (T09n0262, A000005...) không xóa.\n"
         "4. [TRIỀU ĐẠI] Dùng tên chuẩn: 北宋→Bắc Tống, 南宋→Nam Tống, 唐→Đường, 元→Nguyên, 明→Minh, 清→Thanh, 宋→Tống, 隋→Tùy, 魏→Ngụy, 晉→Tấn, 漢→Hán, 五代→Ngũ Đại.\n"
         "5. [STYLE] Văn phong trang nghiêm, học thuật, dành cho độc giả Phật tử Việt Nam có học thức.\n"
         "6. Trường nào rỗng (\"\" hoặc []) → giữ nguyên trong output.\n"
-        "7. relations: dùng ĐÚNG tên từ bảng TÊN NHÂN VẬT ĐÃ XÁC NHẬN ở trên cho \"name_vi\" nếu có; nếu không có trong bảng mới tự phiên âm.\n"
+        "7. relations: dùng ĐÚNG tên từ bảng TÊN NHÂN VẬT ĐÃ XÁC NHẬN cho \"name_vi\" nếu có; nếu không có trong bảng, đặt \"name_vi\" = [[N:<tên Hán>]] (KHÔNG phiên âm).\n"
         "8. listbibl: mỗi phần tử có dạng \"( CBETA ref ) tiêu đề Hán\". Giữ nguyên phần \"( CBETA ref )\" "
         "và chỉ dịch tiêu đề Hán sau đó, giữ tên Hán trong ngoặc đơn bên cạnh tên Việt. "
         "Ví dụ: \"( CBETA T09n0262_p0001a01 ) Diệu Pháp Liên Hoa Kinh (妙法蓮華經) quyển 1\".\n"
@@ -21604,6 +23416,10 @@ def _build_dila_card_prompt(data, lock=None, person_name_lock=None):
         "Mỗi đề xuất gồm: rule_code (viết hoa, dấu gạch dưới), rule_type (terminology/style/grammar/forbidden), "
         "description (1 dòng ngắn), rule_text (quy tắc cụ thể). "
         "Chỉ đề xuất khi thực sự cần thiết — không đề xuất những gì đã có trong Glossary Lock.\n"
+        # 2026-11-17: giảm lỗi CANONICAL_INVENTION — LLM hay tự phiên âm cụm Hán lạ thành tên người
+        "12. [KHÔNG TỰ ĐẶT TÊN] Chỉ viết tên người hoặc địa danh bằng tiếng Việt khi tên đó có trong TÊN NHÂN VẬT hoặc ĐỊA DANH ĐÃ XÁC NHẬN hoặc Glossary Lock. "
+        "Với mọi cụm Hán tên người/địa danh KHÔNG có trong các danh sách đó: thay bằng [[N:<cụm Hán>]], KHÔNG phiên âm, KHÔNG dịch nghĩa thành tên. "
+        "Tên sách/tác phẩm/thuật ngữ (như 語錄, 錄, 集, 傳) giữ Hán theo quy tắc 2, KHÔNG gán thành tên người.\n"
         + (
             "KHÔNG đề xuất lại các thuật ngữ đã có trong hàng chờ phê chuẩn (chữ Hán đã biết): "
             + ", ".join(p['zh'] for p in (lock.get('known_pending') or [])[:40])
@@ -21798,10 +23614,601 @@ def _parse_dila_vi_json(text):
         return None
 
 
+# BUG-052 — nhãn + khóa dịch Việt dùng để tính "đã dịch đầy đủ" cho dila_card.
+# key = khóa Hán trong `source_data`; value = (khóa_vi_AI_trả_về, nhãn UI).
+# KHÔNG suy khóa_vi bằng quy tắc "<key>_vi" cho MỌI trường — đã xác minh
+# _build_dila_card_prompt (schema JSON output khai trong prompt) đặt tên khóa
+# RIÊNG cho 'dynasty_xml' → 'dynasty_vi' (không phải 'dynasty_xml_vi'); mọi
+# trường khác theo đúng quy tắc "<key>_vi". Soát lại schema thật trong
+# _build_dila_card_prompt() mỗi khi đổi field — sai khóa ở đây làm missing_fields
+# báo nhầm "thiếu" dù AI đã dịch đúng, hoặc ngược lại báo "đủ" dù chưa dịch.
+# 'name_zh'/'relations' không có trong danh sách vì không có khóa "_vi" 1-1
+# (name không dịch, relations dịch qua relations_vi theo item).
+_DILA_FIELD_LABELS = {
+    'alt_names': ('alt_names_vi', 'Tên khác (DILA)'),
+    'occupation': ('occupation_vi', 'Nghề nghiệp'),
+    'place_of_origin': ('place_of_origin_vi', 'Nơi xuất xứ'),
+    'dynasty_xml': ('dynasty_vi', 'Triều đại'),
+    'bio_concise': ('bio_concise_vi', 'Tiểu sử vắn tắt'),
+    'bio_extensive': ('bio_extensive_vi', 'Tiểu sử chi tiết'),
+    'listbibl': ('listbibl_vi', 'Trích dẫn CBETA'),
+    'works_tripitaka': ('works_tripitaka_vi', 'Kinh trong Đại Tạng'),
+    'works_by': ('works_by_vi', 'Tác phẩm tự soạn'),
+    'secondary_lit': ('secondary_lit_vi', 'Tài liệu tham khảo'),
+    'mentioned_in': ('mentioned_in_vi', 'Được đề cập trong'),
+    'active_at': ('active_at_vi', 'Nơi hoạt động'),
+    'death_note': ('death_note_vi', 'Ghi chú năm mất'),
+    'birth_death_quote': ('birth_death_quote_vi', 'Trích dẫn nguồn gốc (năm sinh/mất)'),
+}
+
+
+def _t148_dila_source_fields(name_zh, bio_zh, extra):
+    """BUG-052 — xây các trường Hán (không gồm 'relations') dùng CHUNG giữa
+    /daoanh/api/person/<id>/dila_translate (dịch) và /daoanh/api/dila/persons
+    (liệt kê, tính completeness cho cột TRẠNG THÁI). Một nguồn duy nhất — sửa
+    field ở đây thì cả 2 nơi tự động khớp, không lệch như source_data cũ (xem
+    comment 'death_note'/'birth_death_quote' bên dưới)."""
+    extra = extra or {}
+    return {
+        'name_zh': name_zh or '',
+        'alt_names': extra.get('alt_names') or [],
+        'occupation': extra.get('occupation') or '',
+        'place_of_origin': extra.get('place_of_origin') or '',
+        'dynasty_xml': extra.get('dynasty_xml') or '',
+        'bio_concise': (bio_zh or '')[:2000],
+        'bio_extensive': (extra.get('bio_extensive') or '')[:4000],
+        'listbibl': (extra.get('listbibl') or [])[:20],
+        'works_tripitaka': extra.get('works_tripitaka') or '',
+        'works_by': extra.get('works_by') or '',
+        'secondary_lit': extra.get('secondary_lit') or '',
+        'mentioned_in': extra.get('mentioned_in') or '',
+        'active_at': extra.get('active_at') or '',
+        'death_note': extra.get('death_note') or '',
+        'birth_death_quote': extra.get('birth_death_quote') or '',
+    }
+
+
+def _t148_dila_missing_fields(source_data, vi_dict):
+    """BUG-052 — trả list nhãn các trường CÓ Hán văn trong `source_data` nhưng
+    CHƯA có bản dịch tương ứng (rỗng/thiếu) trong `vi_dict`. [] = đã dịch đủ.
+    Đây là nguồn sự thật duy nhất cho "done" — không dùng label UI hay suy diễn,
+    đúng theo _DILA_FIELD_LABELS (schema thật của /dila_translate)."""
+    vi_dict = vi_dict or {}
+    missing = []
+    for key, (vi_key, label) in _DILA_FIELD_LABELS.items():
+        src_val = source_data.get(key)
+        has_src = (len(src_val) > 0) if isinstance(src_val, (list, tuple)) else bool((src_val or '').strip() if isinstance(src_val, str) else src_val)
+        if not has_src:
+            continue
+        vi_val = vi_dict.get(vi_key)
+        has_vi = (len(vi_val) > 0) if isinstance(vi_val, (list, tuple)) else bool((vi_val or '').strip() if isinstance(vi_val, str) else vi_val)
+        if not has_vi:
+            missing.append(label)
+    return missing
+
+
+def _t148_dila_has_han_source(source_data):
+    """BUG-NOZH-A000057 (2026-11-15) — true nếu `source_data` (bio + extra DILA:
+    bio_extensive, listbibl, works_tripitaka, works_by, death_note, ...) có ÍT
+    NHẤT 1 trường Hán văn, dùng ĐÚNG schema _DILA_FIELD_LABELS (không phải chỉ
+    cột people.bio). Tái dùng _t148_dila_missing_fields với vi_dict rỗng: field
+    nào có Hán nguồn sẽ luôn bị báo "thiếu" khi so với bản dịch rỗng, nên
+    len(...) > 0 tương đương "có ít nhất 1 trường Hán văn". Không nhân đôi
+    logic has_src để tránh lệch schema giữa 2 hàm.
+
+    Root cause bug: API /daoanh/api/dila/persons tính has_bio_zh bằng
+    LENGTH(COALESCE(people.bio,''))>0 — chỉ xét 1/~10 trường Hán. Person như
+    A000057 có people.bio NULL nhưng DILA XML (ttl_v2_source_records,
+    kind='DILA_XML') có <note type="extensive"> (tiểu sử Hán đầy đủ) +
+    <listBibl> (CBETA) + worksInTripitaka/worksBy — tức CÓ Hán văn thật,
+    chỉ chưa được dịch. UI (translation_progress.html psRenderRows) dùng
+    has_bio_zh để chọn nhãn "⏳ Chờ dịch" vs "— Không Hán văn" (và lọc
+    nozh/pending) — SAI nhãn thành "Không Hán văn" dù có Hán văn chưa dịch.
+    Fix tại lớp API/resolver (không patch UI): tính lại has_bio_zh từ CÙNG
+    nguồn src_i (bio + extra) đã dùng để tính dila_card_missing, ngay dưới."""
+    return len(_t148_dila_missing_fields(source_data, {})) > 0
+
+
+# T524 (BUG-052 follow-up, 2026-11-07): retry có chờ cho nhánh gọi Groq của
+# api_person_dila_translate khi 429 / không có choices / finish_reason != 'stop'.
+# Không đổi max_tokens/model/timeout của MỖI request — chỉ thêm vòng gọi lại.
+_T524_GROQ_MAX_CALLS = 3            # 1 lần đầu + tối đa 2 lần retry = tối đa 3 lần gọi Groq
+_T524_GROQ_BACKOFF_FIXED = [1, 2]   # giây — dùng khi KHÔNG đọc được gợi ý thời gian thật từ Groq
+
+
+def _t524_groq_retry_wait(resp, retry_idx):
+    """Ước lượng số giây chờ trước lần gọi lại Groq kế tiếp.
+
+    Ưu tiên theo thứ tự:
+    1. Header `Retry-After`/`retry-after` trên response (nếu Groq trả).
+    2. Regex "try again in Xs" trong body lỗi (kiểu thông báo OpenAI/Groq).
+    3. Backoff cố định `_T524_GROQ_BACKOFF_FIXED` (1s rồi 2s) nếu không tìm
+       được gợi ý nào (bao gồm case exception — không có response).
+
+    `retry_idx` = chỉ số lần retry sắp thực hiện, 0-based (0 = lần retry thứ
+    nhất, 1 = lần retry thứ hai).
+    """
+    if resp is not None:
+        ra = resp.headers.get('Retry-After') or resp.headers.get('retry-after')
+        if ra:
+            try:
+                return max(0.0, float(ra))
+            except (TypeError, ValueError):
+                pass
+        try:
+            body_text = resp.text or ''
+        except Exception:
+            body_text = ''
+        m = re.search(r'try again in\s*([\d.]+)\s*s', body_text, re.IGNORECASE)
+        if m:
+            try:
+                return max(0.0, float(m.group(1)))
+            except (TypeError, ValueError):
+                pass
+    idx = min(retry_idx, len(_T524_GROQ_BACKOFF_FIXED) - 1)
+    return _T524_GROQ_BACKOFF_FIXED[idx]
+
+
+def _dila_run_log(conn, entity_id, model_id, result, error_type=None, error=None, rules_version=None):
+    """2026-11-18: ghi 1 dòng vào translation_runs (xem translation_runs.py).
+    Lỗi ghi nhật ký KHÔNG được làm hỏng luồng dịch — chỉ in cảnh báo."""
+    try:
+        from translation_runs import record_run
+        record_run(conn, entity_id, 'dila_card', model_id or 'unknown', result,
+                   rules_version=rules_version, error_type=error_type, error=error)
+    except Exception as e:
+        print(f'[translation_runs] không ghi được nhật ký: {e}')
+
+
+PS_SEQ_LOG_FILE = os.path.join(DATA_DIR, 'ps_seq_runs.jsonl')
+
+
+@app.route('/daoanh/api/admin/ps_seq_log', methods=['POST'])
+def api_ps_seq_log():
+    """2026-11-17: ghi nhật ký từng ID của nút "Dịch Tuần Tự" (1 dòng JSON/ID vào
+    data/ps_seq_runs.jsonl). Mục đích: đo số ID đạt/lỗi/identity_failed theo lượt,
+    không phụ thuộc trình duyệt còn mở.
+    Body: {run_id, person_id, result, error_type?, error?}
+    result ∈ {done, fail, identity_failed, error, quota}."""
+    import json as _j
+    from datetime import datetime as _dt
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    data = request.get_json(silent=True) or {}
+    person_id = str(data.get('person_id') or '').strip()
+    result = str(data.get('result') or '').strip()
+    if not person_id or result not in ('done', 'fail', 'identity_failed', 'error', 'quota'):
+        return jsonify({'ok': False, 'error': 'Thiếu person_id hoặc result không hợp lệ'}), 400
+    rec = {
+        'ts': _dt.now().isoformat(timespec='seconds'),
+        'run_id': str(data.get('run_id') or '')[:64],
+        'person_id': person_id,
+        'result': result,
+        'error_type': str(data.get('error_type') or '')[:64],
+        'error': str(data.get('error') or '')[:300],
+    }
+    # 2026-11-17: giữ mã + tên bị bắt của lỗi định danh để biết lỗi do đâu (tối đa 8 mục, cắt ngắn)
+    issues = data.get('identity_issues')
+    if isinstance(issues, list) and issues:
+        rec['identity_issues'] = [
+            {'code': str(i.get('code') or '')[:40], 'detected': str(i.get('detected') or '')[:80],
+             'severity': str(i.get('severity') or '')[:10]}
+            for i in issues[:8] if isinstance(i, dict)
+        ]
+    try:
+        with open(PS_SEQ_LOG_FILE, 'a', encoding='utf-8') as f:
+            f.write(_j.dumps(rec, ensure_ascii=False) + '\n')
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    return jsonify({'ok': True})
+
+
+@app.route('/daoanh/api/admin/ps_seq_skip', methods=['GET'])
+def api_ps_seq_skip():
+    """2026-11-17: danh sách ID cần BỎ QUA khi "Dịch Tuần Tự" chạy lại — ID có kết quả
+    GẦN NHẤT trong nhật ký là identity_failed (lỗi định danh, chạy lại vẫn lỗi và tốn quota).
+    Nếu sau đó đã có done thì không bỏ qua nữa. Đọc từng dòng, không nạp cả file vào RAM."""
+    import json as _j
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    last = {}
+    try:
+        if os.path.exists(PS_SEQ_LOG_FILE):
+            with open(PS_SEQ_LOG_FILE, 'r', encoding='utf-8') as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = _j.loads(line)
+                    except Exception:
+                        continue
+                    last[rec.get('person_id')] = rec.get('result')
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    skip = sorted(pid for pid, res in last.items() if res == 'identity_failed')
+    return jsonify({'ok': True, 'skip': skip, 'count': len(skip)})
+
+
+@app.route('/daoanh/api/admin/dila_translate_errors', methods=['GET'])
+def api_dila_translate_errors():
+    """2026-11-18 (T-DICH-LOI) — tab "Dịch lỗi" trong translation_progress.html
+    (#tab-person). Liệt kê Person ID mà LƯỢT THỬ DỊCH GẦN NHẤT (theo id tăng dần,
+    tức dòng mới nhất) trong bảng translation_runs (source_type='dila_card')
+    khác 'done' — tức ID đang ở trạng thái lỗi/chưa xong, bất kể lỗi đó là gì
+    (identity_failed, fail/missing_fields, quota, timeout, api_error, invalid_*).
+
+    Vì sao dùng translation_runs (không dùng ps_seq_runs.jsonl): bảng này được
+    TẤT CẢ nhánh của /daoanh/api/person/<id>/dila_translate ghi vào (gọi qua nút
+    "Dịch ngay"/"Dịch lại" CŨNG NHƯ "Dịch Tuần Tự") — xem các lời gọi _dila_run_log
+    phía trên. ps_seq_runs.jsonl CHỈ được ghi khi bấm "Dịch Tuần Tự" (xem JS
+    psSequentialTranslate → fetch .../ps_seq_log) nên bỏ sót phần lớn lượt dịch
+    tay qua nút đơn — dùng nó sẽ cho một tab "Dịch lỗi" KHÔNG đầy đủ.
+
+    "Dịch lại thành công" tự động rời khỏi danh sách này: khi dịch lại chạy xong
+    (done) hoặc chạy ra lỗi khác, MỘT DÒNG MỚI được INSERT vào translation_runs
+    (bảng này chỉ-thêm, không UPDATE) → dòng có id lớn nhất của entity_id đó đổi
+    sang 'done' → sub-query "id = MAX(id) ... AND result != 'done'" tự loại ID ra.
+    Không cần logic "chuyển tab" nào ở phía server hay client.
+
+    Read-only, 0 ALTER, 0 DROP. Yêu cầu X-Session-Token như các route admin khác.
+    """
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    try:
+        limit = max(1, min(200, int(request.args.get('limit', 50))))
+        offset = max(0, int(request.args.get('offset', 0)))
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'error': 'limit/offset không hợp lệ'}), 400
+
+    conn = get_db_connection()
+    try:
+        from translation_runs import ensure_table as _tr_ensure_table, TABLE as _TR_TABLE
+        _tr_ensure_table(conn)
+
+        total_row = conn.execute(
+            f"SELECT COUNT(*) AS n FROM ("
+            f"  SELECT t.entity_id FROM {_TR_TABLE} t"
+            f"  WHERE t.source_type='dila_card'"
+            f"    AND t.id = (SELECT MAX(id) FROM {_TR_TABLE} t2"
+            f"                WHERE t2.entity_id=t.entity_id AND t2.source_type='dila_card')"
+            f"    AND t.result != 'done'"
+            f")"
+        ).fetchone()
+        total = total_row['n'] if total_row else 0
+
+        rows = conn.execute(
+            f"SELECT t.entity_id, t.result, t.error_type, t.error, t.model_id, t.created_at,"
+            f"       (SELECT COUNT(*) FROM {_TR_TABLE} t3"
+            f"        WHERE t3.entity_id=t.entity_id AND t3.source_type='dila_card') AS attempts"
+            f" FROM {_TR_TABLE} t"
+            f" WHERE t.source_type='dila_card'"
+            f"   AND t.id = (SELECT MAX(id) FROM {_TR_TABLE} t2"
+            f"               WHERE t2.entity_id=t.entity_id AND t2.source_type='dila_card')"
+            f"   AND t.result != 'done'"
+            f" ORDER BY t.created_at DESC"
+            f" LIMIT ? OFFSET ?",
+            (limit, offset)
+        ).fetchall()
+
+        ids = [r['entity_id'] for r in rows]
+        name_map = {}
+        if ids:
+            prows = conn.execute(
+                "SELECT id, name_zh, name_vi FROM people WHERE id IN ({})".format(
+                    ','.join('?' * len(ids))), ids
+            ).fetchall()
+            name_map = {p['id']: p for p in prows}
+
+        items = []
+        for r in rows:
+            p = name_map.get(r['entity_id'])
+            items.append({
+                'person_id': r['entity_id'],
+                'name_zh': (p['name_zh'] if p else None) or '',
+                'name_vi': (p['name_vi'] if p else None) or '',
+                'result': r['result'],
+                'error_type': r['error_type'],
+                'error': r['error'],
+                'model_id': r['model_id'],
+                'attempts': r['attempts'],
+                'last_attempt_at': r['created_at'],
+            })
+        return jsonify({'ok': True, 'total': total, 'items': items})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
+# ============================================================
+# P0.5 (2026-11-23) — helper dùng chung cho đường dịch Person:
+# endpoint api_person_dila_translate và worker _t50_auto_translate_dila_card.
+# Chỉ tách các bước trùng nguyên văn; luồng điều khiển và response của từng bên giữ nguyên.
+# ============================================================
+def _dila_person_name_vi_map(conn, extra):
+    """name_vi của các relation đã có trong DB (người đã có tên Việt)."""
+    rel_ids = [r['person_id'] for r in (extra.get('relations') or []) if r.get('person_id')]
+    if not rel_ids:
+        return {}
+    rows = conn.execute(
+        "SELECT id, name_vi FROM people WHERE id IN ({})".format(','.join('?' * len(rel_ids))),
+        rel_ids
+    ).fetchall()
+    return {row['id']: row['name_vi'] for row in rows if row['name_vi']}
+
+
+def _dila_person_name_lock(extra, name_vi_map):
+    """{zh_name: {name_vi, person_id}} — chỉ tên đã qua _ok_hanviet_name()."""
+    person_name_lock = {}
+    for r in (extra.get('relations') or []):
+        pid = r.get('person_id', '')
+        zh = (r.get('name') or '').strip()
+        nv = name_vi_map.get(pid, '')
+        if pid and zh and nv and _ok_hanviet_name(nv):
+            person_name_lock[zh] = {'name_vi': nv, 'person_id': pid}
+    return person_name_lock
+
+
+def _dila_person_source(extra, name_zh, bio_zh, person_name_lock):
+    """Trả (source_data, src_hash, _res_src, _name_lock_lines) như luồng cũ của cả hai bên."""
+    import json as _j
+    source_data = _t148_dila_source_fields(name_zh, bio_zh, extra)
+    source_data['relations'] = [{'person_id': r['person_id'], 'name': r.get('name', '')}
+                                 for r in (extra.get('relations') or [])]
+    src_hash = _t73_source_hash(_j.dumps(source_data, ensure_ascii=False, sort_keys=True))
+    _res_src = ' '.join(filter(None, [
+        source_data.get('bio_concise', ''), source_data.get('bio_extensive', ''),
+        source_data.get('place_of_origin', ''), source_data.get('active_at', ''),
+        source_data.get('dynasty_xml', ''), source_data.get('occupation', ''),
+        source_data.get('name_zh', ''),
+        source_data.get('death_note', ''), source_data.get('birth_death_quote', ''),
+    ]))
+    _name_lock_lines = sorted(
+        f"{zh}={v['name_vi']}({v['person_id']})" for zh, v in person_name_lock.items())
+    return source_data, src_hash, _res_src, _name_lock_lines
+
+
+def _dila_person_postprocess(source_data, person_name_lock, vi_text):
+    """Parse JSON LLM + hậu xử lý (hanzi leak, override tên relation, missing, tách suggested_rules).
+    Trả None nếu không parse được JSON; ngược lại dict {vi_dict, vi_json, suggested_raw, missing}."""
+    import json as _j
+    vi_dict = _parse_dila_vi_json(vi_text)
+    if not vi_dict:
+        return None
+    _post_edit_hanzi_leakage(vi_dict)
+    if person_name_lock and vi_dict.get('relations_vi'):
+        pid_to_nv = {v['person_id']: v['name_vi'] for v in person_name_lock.values()}
+        for rel in vi_dict['relations_vi']:
+            pid = rel.get('person_id', '')
+            if pid and pid_to_nv.get(pid):
+                rel['name_vi'] = pid_to_nv[pid]
+    missing = _t148_dila_missing_fields(source_data, vi_dict)
+    suggested_raw = vi_dict.pop('suggested_rules', None) or []
+    vi_json = _j.dumps(vi_dict, ensure_ascii=False)
+    from pending_name_placeholder import validate_vi_dict
+    ph = validate_vi_dict(vi_dict, _j.dumps(source_data, ensure_ascii=False))
+    return {'vi_dict': vi_dict, 'vi_json': vi_json, 'suggested_raw': suggested_raw, 'missing': missing,
+            'placeholders': ph['placeholders'], 'placeholder_errors': ph['errors']}
+
+
+def _dila_person_store(conn, src_hash, person_id, source_data, lock, model_id, t166, vi_json):
+    """Ghi translation_cache (dila_card) theo khóa dual-key + commit. Trả translation id."""
+    import json as _j
+    rv = lock['rules_version']
+    # Nháp cũ review_required (auto) cùng khóa: write_cache chỉ ghi đè dòng 'invalidated',
+    # nên phải chuyển dòng cũ sang invalidated (sau khi lưu lịch sử) thì nháp mới mới ghi được.
+    # Mẫu giống luồng 'Dịch lại' (_t447_append_translation_history + UPDATE invalidated).
+    old = conn.execute(
+        "SELECT * FROM translation_cache WHERE source_hash=? AND source_type='dila_card' "
+        "AND status='auto' AND identity_status='review_required' ORDER BY id DESC LIMIT 1",
+        (src_hash,)).fetchone()
+    if old is not None:
+        _t447_append_translation_history(conn, old)
+        conn.execute(
+            "UPDATE translation_cache SET status='invalidated', updated_at=datetime('now') WHERE id=?",
+            (old['id'],))
+    tid, _replaced = _t165_write_cache(
+        conn, src_hash, 'dila_card', person_id,
+        _j.dumps(source_data, ensure_ascii=False)[:5000], vi_json, model_id, rv,
+        status='auto',
+        constitution_hash=lock.get('constitution_hash'),
+        selected_rule_codes=lock.get('codes'),
+        glossary_hash=lock.get('glossary_hash'),
+        identity_status=t166['identity_status'],
+        identity_issues=t166['identity_issues'],
+        identity_lock_hash=t166['identity_lock_hash'])
+    conn.commit()
+    return tid
+
+
+
+def _dila_generate_core(conn, person_id, source_data, res_src, src_hash,
+                        person_name_lock, place_lock, lock, store_missing):
+    """LÕI DỊCH DÙNG CHUNG: endpoint api_person_dila_translate và worker _t50_auto_translate_dila_card.
+    Gọi Codex -> hậu xử lý JSON -> cổng định danh -> ghi translation_runs -> lưu nháp/bản dịch.
+    store_missing=True (endpoint): vẫn lưu bản thiếu trường (done=false, như trước).
+    store_missing=False (worker): thiếu trường -> KHÔNG lưu, trả kind='missing_fields'.
+    Trả dict có 'kind': ok | quota | api_error | invalid_output | invalid_json |
+    placeholder_invalid | identity_failed | missing_fields. Caller tự map ra response/status."""
+    # 2026-11-25 (cách b): nguồn có gaiji [X/Y] → KHÔNG gửi LLM, chờ Admin duyệt.
+    _gj = _dila_qc_gaiji(res_src)
+    if _gj:
+        _dila_run_log(conn, person_id, 'n/a', 'skip', error_type='gaiji_source',
+                      error=', '.join(_gj))
+        conn.commit()
+        return {'kind': 'gaiji_source', 'gaiji': _gj}
+    _appr = _dila_approved_in_source(conn, res_src,
+                                     exclude_zh=set(person_name_lock or {}) | set(place_lock or {}))
+    prompt = _build_dila_card_prompt(source_data, lock, person_name_lock, place_lock,
+                                     approved_names_map=_appr)
+    try:
+        res = _t167.translate_prompt('person', prompt, f'dila:{person_id}', 'codex', timeout=300)
+    finally:
+        _t50_auto_record_call()
+    mid = (res.get('provenance') or {}).get('model_id') or 'unknown'
+    if not res['ok']:
+        err = res.get('error') or ''
+        if _t50_auto_is_quota_error(err):
+            _dila_run_log(conn, person_id, mid, 'quota', error_type='quota_exceeded', error=err)
+            conn.commit()
+            return {'kind': 'quota', 'error': err}
+        kind_err = 'timeout' if err == 'timeout' else 'api_error'
+        _dila_run_log(conn, person_id, mid, 'error', error_type=kind_err, error=err)
+        conn.commit()
+        return {'kind': 'api_error', 'error': err, 'error_type': kind_err}
+    if not res['write_allowed']:
+        status = res['validation']['status'] if res['validation'] else 'ERROR'
+        _dila_run_log(conn, person_id, mid, 'error', error_type='invalid_output',
+                      error=f'Cổng không đạt: {status}')
+        conn.commit()
+        return {'kind': 'invalid_output', 'status': status}
+    model_id = res['provenance']['model_id']
+    _pp = _dila_person_postprocess(source_data, person_name_lock, res['text_vi'])
+    if _pp is None:
+        _dila_run_log(conn, person_id, model_id, 'error', error_type='invalid_json',
+                      error='AI không trả về JSON hợp lệ')
+        conn.commit()
+        return {'kind': 'invalid_json', 'raw': res['text_vi'][:500]}
+    if _pp['placeholder_errors']:
+        _dila_run_log(conn, person_id, model_id, 'fail', error_type='placeholder_invalid',
+                      error='; '.join(_pp['placeholder_errors']))
+        conn.commit()
+        return {'kind': 'placeholder_invalid', 'errors': _pp['placeholder_errors']}
+    missing = _pp['missing']
+    placeholders = _pp['placeholders']
+    # T166 §6.3 — post_check trên CẢ card (sau override relations bằng DB truth).
+    t166 = _t166_post_check_translation(conn, res_src, _pp['vi_json'],
+                                        policy=_t166_identity_lock_policy(conn))
+    # 2026-11-25: kiểm tra CHẤT LƯỢNG xác định (Hán sót, gaiji, glossary, địa danh/tên đã duyệt).
+    # Vi phạm → coi như thất bại (không lưu, không hiện), dùng chung đường identity_failed.
+    _qc = _dila_qc(json.dumps(_pp['vi_dict'], ensure_ascii=False), res_src,
+                   glossary=lock.get('glossary'), place_lock=place_lock,
+                   person_name_lock=person_name_lock)
+    if _qc:
+        t166 = dict(t166)
+        t166['identity_status'] = 'failed'
+        t166['identity_issues'] = list(t166.get('identity_issues') or []) + _qc
+    if t166['identity_status'] == 'failed':
+        codes = sorted({str(i.get('code')) for i in (t166['identity_issues'] or [])})
+        _dila_run_log(conn, person_id, model_id, 'identity_failed', error_type='identity_failed',
+                      error=', '.join(codes))
+        conn.commit()
+        return {'kind': 'identity_failed', 'codes': codes, 'issues': t166['identity_issues']}
+    if missing and not store_missing:
+        _dila_run_log(conn, person_id, model_id, 'fail', error_type='missing_fields',
+                      error=', '.join(missing))
+        conn.commit()
+        return {'kind': 'missing_fields', 'missing': missing}
+    # P3: còn tên treo hợp lệ -> lưu nháp review_required + PENDING_NAME
+    _, t166 = _pn_gate(t166, placeholders)
+    _ok_run = not (missing or placeholders)
+    _dila_run_log(conn, person_id, model_id, 'done' if _ok_run else 'fail',
+                  error_type=None if _ok_run else ('missing_fields' if missing else 'pending_name'),
+                  error=None if _ok_run else ', '.join([str(x) for x in missing] + list(placeholders)),
+                  rules_version=lock['rules_version'])
+    tid = _dila_person_store(conn, src_hash, person_id, source_data, lock,
+                             model_id, t166, _pp['vi_json'])
+    if placeholders:
+        _pn_open_slots(conn, person_id, placeholders)
+        conn.commit()
+    vi_dict = _pp['vi_dict']
+    vi_dict['identity_status'] = t166['identity_status']
+    vi_dict['identity_issues'] = t166['identity_issues']
+    try:
+        new_rules = _save_suggested_rules(conn, _pp['suggested_raw'], person_id, model_id,
+                                          resolver=lock.get('resolver'))
+    except Exception:
+        new_rules = []
+    return {'kind': 'ok', 'translation_id': tid, 'model_id': model_id, 'vi': vi_dict,
+            'missing': missing, 'placeholders': placeholders,
+            'identity_status': t166['identity_status'], 'identity_issues': t166['identity_issues'],
+            'suggested_rules': new_rules}
+
+
+def _dila_place_reviewed_map(conn):
+    """{name_zh: name_vi} cho địa danh ĐÃ DUYỆT (namevi_map_places.vn_name_status='reviewed').
+    Tên Hán có nhiều cách dịch Việt đã duyệt khác nhau bị BỎ, không chọn bừa."""
+    rows = conn.execute(
+        "SELECT name_zh, name_vi FROM namevi_map_places "
+        "WHERE vn_name_status='reviewed' AND name_zh IS NOT NULL AND name_zh != '' "
+        "AND name_vi IS NOT NULL AND name_vi != ''").fetchall()
+    seen = {}
+    for r in rows:
+        seen.setdefault(r['name_zh'], set()).add(r['name_vi'])
+    return {zh: next(iter(vis)) for zh, vis in seen.items() if len(vis) == 1}
+
+
+def _dila_place_lock(conn, source_text):
+    """Địa danh đã duyệt XUẤT HIỆN trong nguồn (≥2 ký tự Hán để tránh khớp ký tự đơn).
+    Trả (place_lock {zh: vi}, lines đưa vào extra_hash để khóa cache đổi khi tên đổi)."""
+    reviewed = _dila_place_reviewed_map(conn)
+    place_lock = {zh: vi for zh, vi in reviewed.items()
+                  if len(zh) >= 2 and zh in (source_text or '')}
+    lines = sorted(f"P:{zh}={vi}" for zh, vi in place_lock.items())
+    return place_lock, lines
+
+
+
+def _pn_recheck(conn, person_id, vi_json):
+    """P4 — kiểm lại bản đã render bằng CÙNG cổng T166 với endpoint, nguồn lấy từ DB hiện tại."""
+    extra = _t148_get_extra(person_id) or {}
+    p = conn.execute("SELECT id, name_zh, bio FROM people WHERE id = ?", (person_id,)).fetchone()
+    name_zh = (p['name_zh'] or '') if p else ''
+    bio_zh = (p['bio'] or '') if p else ''
+    name_vi_map = _dila_person_name_vi_map(conn, extra)
+    person_name_lock = _dila_person_name_lock(extra, name_vi_map)
+    _sd, _sh, _res_src, _nl = _dila_person_source(extra, name_zh, bio_zh, person_name_lock)
+    return _t166_post_check_translation(conn, _res_src, vi_json, policy=_t166_identity_lock_policy(conn))
+
+
+def _pn_run(conn, dry_run=True):
+    """P4 — nạp tên đã duyệt vào bản nháp còn treo. Mặc định dry_run=True (không ghi)."""
+    return _pn_resolve(conn, lambda pid, vj: _pn_recheck(conn, pid, vj), dry_run=dry_run)
+
+
+@app.route('/daoanh/api/admin/pending-names', methods=['GET'])
+def api_admin_pending_names():
+    """P5 — danh sách cụm Hán đang treo (sổ pending_name_slots), có tên đã duyệt nếu đã có. Cần admin session."""
+    if not verify_session(request.headers.get('X-Session-Token', '')):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    conn = get_db_connection()
+    try:
+        groups = _pn_list_groups(conn)
+        return jsonify({"ok": True, "groups": groups, "total_groups": len(groups),
+                        "total_slots": sum(g['slot_count'] for g in groups)})
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/pending-names/run', methods=['POST'])
+def api_admin_pending_names_run():
+    """P5 — nạp tên đã duyệt vào bản nháp. MẶC ĐỊNH dry-run; chỉ ghi khi body có dry_run === false.
+    Cần admin session."""
+    if not verify_session(request.headers.get('X-Session-Token', '')):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    body = request.get_json(silent=True) or {}
+    dry_run = body.get('dry_run', True) is not False
+    conn = get_db_connection()
+    try:
+        report = _pn_run(conn, dry_run=dry_run)
+        return jsonify({"ok": True, "report": report})
+    finally:
+        conn.close()
+
+
 @app.route('/daoanh/api/person/<person_id>/dila_translate', methods=['GET', 'POST'])
 def api_person_dila_translate(person_id):
     """GET = kiểm tra cache. POST = dịch DILA card sang tiếng Việt Phật học hàn lâm.
     Cache key: translation_cache (source_type='dila_card', entity_id=person_id).
+
+    BUG-052 (2026-11-07): mọi response "ok":true kèm "missing_fields" (list nhãn
+    trường có Hán văn nhưng chưa dịch) + "done" (bool, True khi missing_fields
+    rỗng). Caller (UI tab 'Dịch ID Person') PHẢI dùng "done" để quyết định badge
+    DONE — không tự suy DONE chỉ vì request trả ok:true.
     """
     import json as _j
     # BUG#2 fix: _t148_get_extra chỉ index dữ liệu MỞ RỘNG từ DILA XML (alt_names/
@@ -21822,62 +24229,35 @@ def api_person_dila_translate(person_id):
             return jsonify({"ok": False, "error": "Không có dữ liệu DILA XML"}), 404
 
         # Tra name_vi từ DB cho tất cả relations — dùng làm NAME LOCK trong prompt
-        rel_list = extra.get('relations') or []
-        rel_ids = [r['person_id'] for r in rel_list if r.get('person_id')]
-        name_vi_map = {}
-        if rel_ids:
-            rows = conn.execute(
-                "SELECT id, name_vi FROM people WHERE id IN ({})".format(','.join('?' * len(rel_ids))),
-                rel_ids
-            ).fetchall()
-            name_vi_map = {row['id']: row['name_vi'] for row in rows if row['name_vi']}
-        # person_name_lock: zh_name → {name_vi, person_id}
-        # Chỉ inject tên đã pass _ok_hanviet_name() — loại bỏ machine transliteration xấu
-        person_name_lock = {}
-        for r in rel_list:
-            pid = r.get('person_id', '')
-            zh = (r.get('name') or '').strip()
-            nv = name_vi_map.get(pid, '')
-            if pid and zh and nv and _ok_hanviet_name(nv):
-                person_name_lock[zh] = {'name_vi': nv, 'person_id': pid}
+        name_vi_map = _dila_person_name_vi_map(conn, extra)
+        person_name_lock = _dila_person_name_lock(extra, name_vi_map)
 
-        source_data = {
-            'name_zh': name_zh,
-            'alt_names': extra.get('alt_names') or [],
-            'occupation': extra.get('occupation') or '',
-            'place_of_origin': extra.get('place_of_origin') or '',
-            'dynasty_xml': extra.get('dynasty_xml') or '',
-            'bio_concise': bio_zh[:2000],
-            'bio_extensive': (extra.get('bio_extensive') or '')[:4000],
-            'listbibl': (extra.get('listbibl') or [])[:20],
-            'works_tripitaka': extra.get('works_tripitaka') or '',
-            'works_by': extra.get('works_by') or '',
-            'secondary_lit': extra.get('secondary_lit') or '',
-            'mentioned_in': extra.get('mentioned_in') or '',
-            'active_at': extra.get('active_at') or '',
-            'relations': [{'person_id': r['person_id'], 'name': r.get('name', '')}
-                          for r in rel_list],
-        }
-        src_hash = _t73_source_hash(_j.dumps(source_data, ensure_ascii=False, sort_keys=True))
-
+        # BUG-052 fix: trước đây dict này tự khai báo tại chỗ và THIẾU 2 khóa
+        # 'death_note'/'birth_death_quote' dù _build_dila_card_prompt (rule 9/10)
+        # yêu cầu AI dịch death_note_vi/birth_death_quote_vi — AI không có input
+        # Hán của 2 trường này nên luôn trả "" (đã xác minh thực tế trên 5 bản
+        # cache dila_card cũ: death_note_vi/birth_death_quote_vi = '' ở mọi dòng).
+        # Nay dùng _t148_dila_source_fields() (1 nguồn chung với /dila/persons)
+        # đã có đủ 2 khóa này.
+        source_data, src_hash, _res_src, _name_lock_lines = _dila_person_source(
+            extra, name_zh, bio_zh, person_name_lock)
         # T165: lock BEFORE lookup → source_text lọc rules/glossary + resolver merge + hash post-merge (#5a)
-        _res_src = ' '.join(filter(None, [
-            source_data.get('bio_concise', ''), source_data.get('bio_extensive', ''),
-            source_data.get('place_of_origin', ''), source_data.get('active_at', ''),
-            source_data.get('dynasty_xml', ''), source_data.get('occupation', ''),
-            source_data.get('name_zh', ''),
-        ]))
-        _name_lock_lines = sorted(
-            f"{zh}={v['name_vi']}({v['person_id']})" for zh, v in person_name_lock.items())
+        place_lock, _place_lines = _dila_place_lock(conn, _res_src)
         lock = _t73_style_lock(conn, source_text=_res_src, prompt_label='dila_card',
-                               extra_hash=_name_lock_lines)
+                               extra_hash=_name_lock_lines + _place_lines)
 
         force_retranslate = (request.method == 'POST' and
                              (request.args.get('force') == '1'
-                              or (request.is_json and (request.get_json() or {}).get('force'))))
+                              or (request.is_json and (request.get_json(silent=True) or {}).get('force'))))
 
         existing = _t165_lookup_cache(conn, src_hash, lock.get('constitution_hash'),
                                       lock['rules_version'], 'dila_card')
+
+        # Hiển thị (GET, 2026-11-25): bản đã thất bại định danh KHÔNG được coi là bản dịch.
+        if request.method == 'GET' and existing and _dict_or(existing, 'identity_status') == 'failed':
+            return jsonify({"ok": True, "from_cache": False, "vi": None,
+                            "missing_fields": _t148_dila_missing_fields(source_data, {}),
+                            "done": False, "hidden_reason": "identity_failed"})
 
         if existing and not force_retranslate:
             try:
@@ -21895,6 +24275,7 @@ def api_person_dila_translate(person_id):
                     pid = rel.get('person_id', '')
                     if pid and pid_to_nv.get(pid):
                         rel['name_vi'] = pid_to_nv[pid]
+            _missing = _t148_dila_missing_fields(source_data, vi)
             return jsonify({
                 "ok": True, "from_cache": True,
                 "translation_id": existing['id'],
@@ -21902,6 +24283,11 @@ def api_person_dila_translate(person_id):
                 # T166 §8.3 — expose identity để UI hiện badge "chưa duyệt" nếu WARN
                 "identity_status": _dict_or(existing, 'identity_status'),
                 "identity_issues": _json_or_parse(existing, 'identity_issues'),
+                # BUG-052 — nguồn sự thật DONE: chỉ True khi mọi trường có Hán văn
+                # đã có bản dịch tương ứng (schema thật, không phải "ok":true).
+                "missing_fields": _missing,
+                "done": len(_missing) == 0 and not _pn_collect(vi),
+                "pending_names": _pn_collect(vi),
             })
 
         if existing and force_retranslate:
@@ -21918,6 +24304,7 @@ def api_person_dila_translate(person_id):
             fallback = conn.execute(
                 "SELECT id, translated_text FROM translation_cache "
                 "WHERE entity_id=? AND source_type='dila_card' AND status NOT IN ('invalidated') "
+                "AND (identity_status IS NULL OR identity_status != 'failed') "
                 "ORDER BY id DESC LIMIT 1",
                 (person_id,)
             ).fetchone()
@@ -21926,121 +24313,780 @@ def api_person_dila_translate(person_id):
                     vi_fb = _j.loads(fallback['translated_text'])
                 except Exception:
                     vi_fb = {}
-                return jsonify({"ok": True, "from_cache": True, "vi": vi_fb})
-            # Last resort: dùng bản invalidated nếu không có bản nào khác
-            stale = conn.execute(
-                "SELECT id, translated_text FROM translation_cache "
-                "WHERE entity_id=? AND source_type='dila_card' AND status='invalidated' "
-                "ORDER BY id DESC LIMIT 1",
-                (person_id,)
-            ).fetchone()
-            if stale:
-                try:
-                    vi_st = _j.loads(stale['translated_text'])
-                except Exception:
-                    vi_st = {}
-                return jsonify({"ok": True, "from_cache": True, "stale": True, "vi": vi_st})
-            return jsonify({"ok": True, "from_cache": False, "vi": None})
+                _missing_fb = _t148_dila_missing_fields(source_data, vi_fb)
+                # BUG-person-dila-vi-save (2026-11-20): nhánh fallback này từng thiếu
+                # "translation_id" dù đã có sẵn fallback['id'] — frontend (person.html
+                # loadDilaExtra -> tv.translation_id) đọc undefined, giữ nguyên
+                # _dilaTranslationId=null, khiến saveDilaEdit() gửi translation_id:null.
+                # Backend api_admin_save_person_dila_vi() chỉ ghi translation_cache khi
+                # translation_id truthy -> sửa trường (vd place_of_origin_vi) bị bỏ qua
+                # hoàn toàn nhưng vẫn trả ok:true "đã lưu" (false-positive). Trả đúng id
+                # có sẵn để UI lưu lại đúng bản ghi.
+                return jsonify({"ok": True, "from_cache": True, "translation_id": fallback['id'],
+                                "vi": vi_fb,
+                                "missing_fields": _missing_fb, "done": len(_missing_fb) == 0 and not _pn_collect(vi_fb),
+                                "pending_names": _pn_collect(vi_fb)})
+            # 2026-11-25: KHÔNG còn dùng bản 'invalidated' làm bản dịch hiển thị (trước đây là
+            # nhánh "last resort" stale). Bản invalidated có thể đã thất bại định danh hoặc đã bị
+            # thay thế, nên trang người sẽ hiện "chưa dịch" để khớp với danh sách Dịch ID Person.
+            # BUG-052: chưa dịch gì cả — missing_fields = TẤT CẢ trường có Hán văn
+            # (không phải []; [] từng bị UI hiểu lầm là "đã đủ, không thiếu gì").
+            _missing_none = _t148_dila_missing_fields(source_data, {})
+            return jsonify({"ok": True, "from_cache": False, "vi": None,
+                            "missing_fields": _missing_none, "done": False})
 
-        # POST: gọi LLM (Qwen/Groq trước vì mạnh hơn về Hán-Việt, fallback Gemini)
-        # lock đã build ở trên (source_text + resolver merge + hash post-merge, #5a/#5b)
-        prompt = _build_dila_card_prompt(source_data, lock, person_name_lock)
-        vi_text = None
-        model_id = None
-        # Primary: Qwen qua Groq (mạnh hơn về Hán văn và phiên âm Hán-Việt)
-        cfg = _llm_config_read()
-        groq_key = cfg.get('groq_key') or GROQ_KEY
-        groq_model = cfg.get('groq_model') or GROQ_MODEL
-        if groq_key:
-            try:
-                gr = requests.post(GROQ_URL,
-                    headers={'Authorization': f'Bearer {groq_key}', 'Content-Type': 'application/json'},
-                    json={'model': groq_model, 'messages': [{'role': 'user', 'content': prompt}],
-                          'temperature': 0.1, 'max_tokens': 4096},
-                    timeout=35)
-                gd = gr.json()
-                if gd.get('choices'):
-                    vi_text = gd['choices'][0]['message']['content'].strip()
-                    model_id = groq_model
-            except Exception as eg:
-                app.logger.warning(f"[dila_translate] Qwen/Groq error: {eg}")
-
-        if not vi_text:
-            # Fallback: Gemini
-            try:
-                GEMINI_KEY = GEMINI_API_KEY
-                g_url = ("https://generativelanguage.googleapis.com/v1beta/models/"
-                         "gemini-3.6-flash:generateContent?key=" + GEMINI_KEY)
-                g_resp = requests.post(g_url, json={
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {"maxOutputTokens": 4096, "temperature": 0.1},
-                }, timeout=45)
-                g_data = g_resp.json()
-                if g_data.get('candidates'):
-                    vi_text = g_data['candidates'][0]['content']['parts'][0]['text']
-                    model_id = 'gemini-3.6-flash'
-            except Exception as e:
-                app.logger.warning(f"[dila_translate] Gemini fallback error: {e}")
-        if not vi_text:
+        # T167 bước 5c: dịch thẻ hồ sơ qua cổng chung, provider Codex (không còn Groq/Gemini).
+        # Logic sinh/ghi dùng chung với worker: _dila_generate_core (store_missing=True = giữ hành vi cũ).
+        if not _T167_APP_OK:
+            return jsonify({"ok": False, "error": "Cổng dịch T167 không khả dụng"}), 503
+        # 2026-11-15: worker tự động đang chạy -> 409 (không gọi Codex song song).
+        if not _t50_manual_try_begin():
+            return jsonify({"ok": False, "error_type": 'auto_running',
+                            "error": "Đang có Dịch tự động chạy — dừng worker trước khi dịch tay"}), 409
+        try:
+            out = _dila_generate_core(conn, person_id, source_data, _res_src, src_hash,
+                                      person_name_lock, place_lock, lock, store_missing=True)
+        finally:
+            _t50_manual_end()
+        k = out['kind']
+        if k == 'gaiji_source':
+            return jsonify({"ok": False, "error_type": 'gaiji_source',
+                            "error": "Nguồn có gaiji — cần Admin duyệt, chưa gửi AI",
+                            "gaiji": out['gaiji']}), 422
+        if k == 'quota':
+            return jsonify({"ok": False, "error_type": 'quota_exceeded',
+                            "error": "Hết quota Codex — dừng tốp 20, thử lại sau khi reset",
+                            "detail": out['error']}), 429
+        if k == 'api_error':
             return jsonify({"ok": False, "error_type": 'api_error',
-                                "error": "Dịch thất bại — thử lại sau"}), 503
-
-        vi_dict = _parse_dila_vi_json(vi_text)
-        if not vi_dict:
-            return jsonify({"ok": False, "error": "AI không trả về JSON hợp lệ",
-                            "raw": vi_text[:500]}), 500
-
-        # Post-edit: fix Hanzi leaked into Vietnamese fields (e.g. Pháp嗣 → Pháp tự)
-        _post_edit_hanzi_leakage(vi_dict)
-
-        # Post-process: override relations_vi[].name_vi bằng DB values (không cho AI phịa tên)
-        if person_name_lock and vi_dict.get('relations_vi'):
-            pid_to_nv = {v['person_id']: v['name_vi'] for v in person_name_lock.values()}
-            for rel in vi_dict['relations_vi']:
-                pid = rel.get('person_id', '')
-                if pid and pid_to_nv.get(pid):
-                    rel['name_vi'] = pid_to_nv[pid]
-
-        # Tách suggested_rules ra khỏi dữ liệu dịch trước khi lưu cache
-        suggested_raw = vi_dict.pop('suggested_rules', None) or []
-        vi_json = _j.dumps(vi_dict, ensure_ascii=False)
-
-        # T166 §6.3 — post_check trên CẢ card (sau override relations bằng DB truth,
-        # nên names đã được DB sửa sẽ KHÔNG bị false-block; chỉ flag neu LLM đổi
-        # tên chính person/card hoặc name trong bio).
-        t166 = _t166_post_check_translation(
-            conn, _res_src, vi_json,
-            policy=_t166_identity_lock_policy(conn))
-
-        rv = lock['rules_version']
-        now = datetime.now().isoformat()
-        # T165: write với constitution_hash + selected_rule_codes + glossary_hash (edited guard)
-        tid, _replaced = _t165_write_cache(
-            conn, src_hash, 'dila_card', person_id,
-            _j.dumps(source_data, ensure_ascii=False)[:5000], vi_json, model_id, rv,
-            status='auto',
-            constitution_hash=lock.get('constitution_hash'),
-            selected_rule_codes=lock.get('codes'),
-            glossary_hash=lock.get('glossary_hash'),
-            identity_status=t166['identity_status'],
-            identity_issues=t166['identity_issues'],
-            identity_lock_hash=t166['identity_lock_hash'])
-        conn.commit()
-
-        # Trả card: gắn identity để UI hiện badge "chưa duyệt" nếu WARN (SPEC §8.3)
-        vi_dict['identity_status'] = t166['identity_status']
-        vi_dict['identity_issues'] = t166['identity_issues']
-
-        # Lưu rules đề xuất vào DB (status='pending', chờ admin phê chuẩn)
-        new_rules = _save_suggested_rules(conn, suggested_raw, person_id, model_id,
-                                          resolver=lock.get('resolver'))
-
+                            "error": "Dịch thất bại — thử lại sau", "detail": out['error']}), 503
+        if k == 'invalid_output':
+            return jsonify({"ok": False, "status": out['status'],
+                            "error": f"Cổng không đạt ({out['status']}) — AI không trả về JSON hợp lệ, chưa lưu"}), 422
+        if k == 'invalid_json':
+            return jsonify({"ok": False, "error": "AI không trả về JSON hợp lệ", "raw": out['raw']}), 500
+        if k == 'placeholder_invalid':
+            return jsonify({"ok": False, "error_type": 'placeholder_invalid',
+                            "error": "Placeholder sai cú pháp, chưa lưu",
+                            "placeholder_errors": out['errors']}), 422
+        if k == 'identity_failed':
+            return jsonify({"ok": False, "error_type": 'identity_failed', "status": 'failed',
+                            "error": "Định danh không đạt, chưa lưu: " + (', '.join(out['codes']) or 'không rõ'),
+                            "identity_issues": out['issues']}), 422
+        # kind == 'ok' (store_missing=True nên không có 'missing_fields')
         return jsonify({
             "ok": True, "from_cache": False,
-            "translation_id": tid,
-            "vi": vi_dict, "status": "auto", "model_id": model_id,
-            "suggested_rules": new_rules,  # [] nếu không có đề xuất mới
+            "translation_id": out['translation_id'],
+            "vi": out['vi'], "status": "auto", "model_id": out['model_id'],
+            # BUG-052 — xem docstring route: UI phải dùng "done", không phải "ok".
+            "missing_fields": out['missing'],
+            "done": len(out['missing']) == 0 and not out['placeholders'],
+            "pending_names": out['placeholders'],
+            "suggested_rules": out['suggested_rules'],  # [] nếu không có đề xuất mới
         })
+    finally:
+        conn.close()
+
+
+# ============================================================
+# T-AUTO — "Dịch tự động" Person (worker nền, thread daemon)
+# Thêm 2026-11-13 theo yêu cầu Admin (xem tasks/ worktree wt/auto-translate-person).
+# Dịch TUẦN TỰ từng Person ID qua ĐÚNG cổng/luồng của api_person_dila_translate ở
+# trên (cùng _t148_get_extra / _t148_dila_source_fields / _t73_style_lock /
+# _build_dila_card_prompt / _t167.translate_prompt(..., 'codex', timeout=300)),
+# nhưng khác 2 điểm có chủ đích (Admin chốt, phương án b):
+#   - CHỈ ghi translation_cache khi cổng PASS (JSON hợp lệ) VÀ
+#     _t148_dila_missing_fields(...) == [] — route tương tác /dila_translate ở
+#     trên KHÔNG đổi, vẫn ghi cache dù còn thiếu trường (hành vi BUG-052 cũ).
+#   - Fail (thiếu trường / JSON hỏng / lỗi API) → KHÔNG ghi cache, đưa vào bảng
+#     t50_auto_translate_waitlist kèm lý do; KHÔNG xoá dữ liệu cũ nào.
+# Hết quota (heuristic theo chuỗi lỗi chứa 'quota'/'rate limit'/'429', mở rộng
+# 2026-11-14 — xem _T50AUTO_QUOTA_KEYWORDS) → ngủ ~5 giờ (poll ngắn để nút Dừng
+# phản hồi nhanh, không ngủ nguyên khối) rồi thử lại ĐÚNG ID đang dở. Chỉ 1
+# worker tại 1 thời điểm (khoá qua _T50AUTO_LOCK).
+# Thêm 2026-11-14 (Admin yêu cầu, bảo vệ quota):
+#   - N=3 (_T50AUTO_MAX_CONSECUTIVE_FAIL) lỗi FAIL liên tiếp (không tính quota)
+#     -> worker tự dừng (phase='stopped'), không tiếp tục đốt lượt Codex vào ID
+#     khác; đếm lại về 0 khi có PASS hoặc khi Start lại.
+#   - calls_in_window/window_started_at: đếm số lượt gọi Codex thật trong cửa sổ
+#     5h hiện tại (PASS+FAIL+quota), trả qua GET .../status.
+# ============================================================
+import threading as _t50auto_threading
+
+_T50AUTO_LOCK = _t50auto_threading.Lock()
+_T50AUTO_STATE = {
+    'phase': 'idle',            # idle|running|waiting_quota|stopped|completed
+    'current_id': None,
+    'pass_count': 0,
+    'fail_count': 0,
+    'cursor_id': '',            # ID "fresh" lớn nhất đã xử lý (con trỏ tăng dần theo id)
+    'started_at': None,
+    'last_update_at': None,
+    'retry_at': None,
+    'stop_requested': False,
+    'last_log': [],
+    'thread_alive': False,
+    # Thêm 2026-11-14 (quota guard — xem comment các hàm liên quan phía dưới):
+    'consecutive_fail_count': 0,   # lỗi FAIL liên tiếp (không tính quota) — reset khi PASS
+    'calls_in_window': 0,          # số lượt gọi Codex trong cửa sổ 5h hiện tại (PASS+FAIL+quota)
+    'window_started_at': None,     # mốc bắt đầu cửa sổ hiện tại (ISO, UTC)
+    # 2026-11-15 (bước 3): số lượt gọi Codex THỦ CÔNG đang chạy (nút tốp 20 trên UI).
+    # Dùng chung _T50AUTO_LOCK với worker: worker không Start khi >0, và tốp 20 không
+    # gọi khi worker đang chạy — hai luồng không bao giờ gọi Codex cùng lúc.
+    'manual_inflight': 0,
+}
+# Admin xác nhận: quota Codex (đăng nhập ChatGPT) reset mỗi 5 giờ.
+_T50AUTO_QUOTA_SLEEP_SECONDS = 5 * 3600
+# Poll ngắn trong lúc chờ quota để nút Dừng phản hồi nhanh (không ngủ nguyên khối 5h).
+_T50AUTO_POLL_SECONDS = 30
+# Thêm 2026-11-14: số ID lỗi FAIL liên tiếp (không tính quota) để worker tự dừng —
+# đặt hằng số ở đây để dễ đổi. Admin CHƯA xác nhận N=3 là ngưỡng phù hợp.
+_T50AUTO_MAX_CONSECUTIVE_FAIL = 3
+# Thêm 2026-11-14: độ rộng cửa sổ đếm 'calls_in_window' — cùng 5h với quota Codex
+# (Admin xác nhận quota reset mỗi 5h), nhưng là hằng số riêng vì ý nghĩa khác
+# _T50AUTO_QUOTA_SLEEP_SECONDS (đó là thời gian NGỦ khi đã biết hết quota).
+_T50AUTO_CALL_WINDOW_SECONDS = 5 * 3600
+_T50AUTO_THREAD = None
+_T50AUTO_STOP_EVENT = None
+
+
+def _t50_auto_ensure_schema(conn):
+    """Idempotent — tạo bảng hàng chờ nếu chưa có. Additive, không đụng bảng nào khác."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS t50_auto_translate_waitlist (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            person_id TEXT NOT NULL UNIQUE,
+            reason TEXT,
+            detail TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            attempts INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_t50_auto_waitlist_status "
+        "ON t50_auto_translate_waitlist(status)")
+    conn.commit()
+
+
+#: Từ khoá nhận diện quota/rate-limit. Nhóm đầu (2026-11-13) đã từng thấy trong lỗi
+#: HTTP provider thông thường. Nhóm "mở rộng 2026-11-14" là ĐOÁN MẪU theo cách
+#: Codex CLI / ChatGPT thường báo hết lượt — CHƯA xác nhận bằng lỗi thật của Codex
+#: (không được gọi Codex thật để kiểm tra lỗi này — xem yêu cầu Admin 2026-11-14,
+#: tránh treo lại như lần agent gọi Codex thật trên server). Chỉ kiểm bằng test giả
+#: lập (tests/test_t50_auto_translate_person.py).
+_T50AUTO_QUOTA_KEYWORDS = (
+    'quota', 'rate_limit', 'rate limit', '429', 'too many request',
+    # mở rộng 2026-11-14 — đoán mẫu, chưa xác nhận chuỗi lỗi thật của Codex CLI:
+    'usage limit', 'limit reached',
+)
+
+
+def _t50_auto_is_quota_error(err):
+    """Heuristic nhận diện lỗi hết hạn mức/rate-limit từ chuỗi lỗi nhà cung cấp. Cổng
+    _call_codex (scripts/t167_gateway.py) hiện không trả mã lỗi có cấu trúc riêng cho
+    quota — chỉ suy được qua từ khoá trong thông báo lỗi (test dùng provider giả để
+    mô phỏng, xem tests/test_t50_auto_translate_person.py).
+
+    Mở rộng 2026-11-14 (Admin yêu cầu, CHƯA xác nhận chuỗi lỗi thật của Codex CLI):
+    thêm 'usage limit' / 'limit reached' (khớp luôn, giống nhóm cũ) và 'try again
+    later' — chuỗi này một mình quá chung (nhiều lỗi tạm thời không phải quota cũng
+    dùng), nên CHỈ coi là quota khi đi kèm 1 từ khoá giới hạn khác ('limit' hoặc
+    'quota') trong cùng thông báo, đúng yêu cầu 'khi đi kèm giới hạn'."""
+    if not err:
+        return False
+    e = str(err).lower()
+    if any(k in e for k in _T50AUTO_QUOTA_KEYWORDS):
+        return True
+    if 'try again later' in e and ('limit' in e or 'quota' in e):
+        return True
+    return False
+
+
+def _t50_auto_pick_next_id(conn, cursor_id):
+    """Trả (person_id, nguồn) — nguồn = 'fresh' (CHƯA có bản dịch dila_card nào, kể cả
+    invalidated, VÀ chưa từng vào waitlist; theo id tăng dần, id > cursor_id) hoặc
+    'waitlist' (đã thử và lỗi, đang chờ dịch lại, status='pending', theo thứ tự chèn).
+    (None, None) khi hết cả hai — Zero-RAM: COUNT/EXISTS theo điều kiện, không tải
+    bảng people (49K dòng) vào RAM."""
+    row = conn.execute(
+        "SELECT p.id FROM people p "
+        "WHERE p.id > ? "
+        "  AND NOT EXISTS (SELECT 1 FROM translation_cache tc "
+        "                  WHERE tc.entity_id = p.id AND tc.source_type = 'dila_card') "
+        "  AND NOT EXISTS (SELECT 1 FROM t50_auto_translate_waitlist w "
+        "                  WHERE w.person_id = p.id) "
+        "ORDER BY p.id ASC LIMIT 1",
+        (cursor_id or '',)
+    ).fetchone()
+    if row:
+        return row['id'], 'fresh'
+    row = conn.execute(
+        "SELECT person_id FROM t50_auto_translate_waitlist "
+        "WHERE status='pending' ORDER BY id ASC LIMIT 1"
+    ).fetchone()
+    if row:
+        return row['person_id'], 'waitlist'
+    return None, None
+
+
+def _t50_auto_upsert_waitlist(conn, person_id, reason, detail):
+    now = datetime.utcnow().isoformat()
+    row = conn.execute(
+        "SELECT id FROM t50_auto_translate_waitlist WHERE person_id=?", (person_id,)
+    ).fetchone()
+    detail_s = (detail or '')[:2000]
+    if row:
+        conn.execute(
+            "UPDATE t50_auto_translate_waitlist SET reason=?, detail=?, status='pending', "
+            "attempts=attempts+1, updated_at=? WHERE person_id=?",
+            (reason, detail_s, now, person_id))
+    else:
+        conn.execute(
+            "INSERT INTO t50_auto_translate_waitlist "
+            "(person_id, reason, detail, status, attempts, created_at, updated_at) "
+            "VALUES (?,?,?, 'pending', 1, ?, ?)",
+            (person_id, reason, detail_s, now, now))
+    conn.commit()
+
+
+def _t50_auto_resolve_waitlist(conn, person_id):
+    conn.execute(
+        "UPDATE t50_auto_translate_waitlist SET status='resolved', updated_at=? WHERE person_id=?",
+        (datetime.utcnow().isoformat(), person_id))
+    conn.commit()
+
+
+# 2026-11-25: PHÂN LOẠI THỬ bằng OpenRouter (CLAUDE.md §22). Chỉ ghi bảng openrouter_trial,
+# KHÔNG ghi translation_cache / translation_runs, KHÔNG phải bản dịch chính thức (Codex).
+_OR_TRIAL_DDL = """CREATE TABLE IF NOT EXISTS openrouter_trial (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_id TEXT NOT NULL,
+    model TEXT,
+    verdict TEXT NOT NULL,
+    error_codes TEXT,
+    error_text TEXT,
+    draft_json TEXT,
+    created_at TEXT NOT NULL
+)"""
+
+
+def _or_trial_record(conn, person_id, model, verdict, codes, error_text, draft):
+    conn.execute(
+        "INSERT INTO openrouter_trial (person_id, model, verdict, error_codes, error_text, "
+        "draft_json, created_at) VALUES (?,?,?,?,?,?,?)",
+        (person_id, model, verdict, json.dumps(codes, ensure_ascii=False),
+         error_text or '', draft or '', datetime.now().isoformat()))
+
+
+def _or_trial_person(conn, person_id):
+    """Phân loại thử 1 Person bằng OpenRouter. Trả dict {verdict, codes, model, ...}."""
+    import openrouter_client as _orc
+    conn.execute(_OR_TRIAL_DDL)
+    extra = _t148_get_extra(person_id) or {}
+    p = conn.execute("SELECT id, name_zh, bio FROM people WHERE id = ?", (person_id,)).fetchone()
+    name_zh = (p['name_zh'] or '') if p else ''
+    bio_zh = (p['bio'] or '') if p else ''
+    if not extra and not bio_zh:
+        return {'verdict': 'skip', 'codes': ['no_source'], 'error': 'Không có dữ liệu nguồn'}
+
+    name_vi_map = _dila_person_name_vi_map(conn, extra)
+    person_name_lock = _dila_person_name_lock(extra, name_vi_map)
+    source_data, src_hash, _res_src, _name_lock_lines = _dila_person_source(
+        extra, name_zh, bio_zh, person_name_lock)
+    place_lock, _place_lines = _dila_place_lock(conn, _res_src)
+    lock = _t73_style_lock(conn, source_text=_res_src, prompt_label='dila_card',
+                           extra_hash=_name_lock_lines + _place_lines)
+
+    if _dila_qc_gaiji(_res_src):
+        _or_trial_record(conn, person_id, None, 'skip', ['gaiji_source'], '', '')
+        return {'verdict': 'skip', 'codes': ['gaiji_source']}
+
+    _appr = _dila_approved_in_source(conn, _res_src,
+                                     exclude_zh=set(person_name_lock or {}) | set(place_lock or {}))
+    prompt = _build_dila_card_prompt(source_data, lock, person_name_lock, place_lock,
+                                     approved_names_map=_appr)
+    try:
+        text, model = _orc.chat(prompt, timeout=300)
+    except _orc.OpenRouterError as e:
+        _or_trial_record(conn, person_id, _orc.get_model(), 'error', [str(e)], str(e), '')
+        return {'verdict': 'error', 'codes': [str(e)], 'error': str(e)}
+
+    pp = _dila_person_postprocess(source_data, person_name_lock, text)
+    codes = []
+    if pp is None:
+        codes.append('invalid_json')
+    else:
+        if pp['placeholder_errors']:
+            codes.append('placeholder_invalid')
+        issues = _dila_qc(json.dumps(pp['vi_dict'], ensure_ascii=False), _res_src,
+                          glossary=lock.get('glossary'), place_lock=place_lock,
+                          person_name_lock=person_name_lock)
+        codes += sorted({i['code'] for i in issues})
+    verdict = 'pass' if not codes else 'fail'
+    _or_trial_record(conn, person_id, model, verdict, codes, '; '.join(codes), text[:20000])
+    return {'verdict': verdict, 'codes': codes, 'model': model}
+
+
+@app.route('/daoanh/api/admin/openrouter-trial', methods=['GET'])
+def api_admin_openrouter_trial_list():
+    """GET — Danh sách kết quả phân loại thử OpenRouter (chỉ đọc)."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    import openrouter_client as _orc
+    verdict = (request.args.get('verdict') or '').strip() or None
+    conn = get_db_connection()
+    try:
+        conn.execute(_OR_TRIAL_DDL)
+        rows = _orc.list_trials(conn, limit=request.args.get('limit', 200), verdict=verdict)
+        counts = {r['verdict']: r['cnt'] for r in conn.execute(
+            "SELECT verdict, COUNT(*) AS cnt FROM openrouter_trial GROUP BY verdict").fetchall()}
+        return jsonify({"ok": True, "rows": rows, "counts": counts})
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/openrouter-trial/<person_id>', methods=['POST'])
+def api_admin_openrouter_trial(person_id):
+    """POST — Phân loại thử 1 Person bằng OpenRouter. KHÔNG ghi translation_cache."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    conn = get_db_connection()
+    try:
+        out = _or_trial_person(conn, person_id)
+        conn.commit()
+        return jsonify({"ok": True, "person_id": person_id, **out})
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"ok": False, "error": str(e)}), 500
+    finally:
+        conn.close()
+
+
+def _t50_manual_try_begin():
+    """2026-11-15 (bước 3): đăng ký 1 lượt gọi Codex THỦ CÔNG (nút tốp 20). Trả False khi
+    worker tự động đang chạy/chờ quota — khi đó UI phải dừng, không được gọi thêm.
+    Phải đi kèm _t50_manual_end() trong finally."""
+    with _T50AUTO_LOCK:
+        if _T50AUTO_STATE.get('phase') in ('running', 'waiting_quota'):
+            return False
+        _T50AUTO_STATE['manual_inflight'] = _T50AUTO_STATE.get('manual_inflight', 0) + 1
+        return True
+
+
+def _t50_manual_end():
+    with _T50AUTO_LOCK:
+        _T50AUTO_STATE['manual_inflight'] = max(0, _T50AUTO_STATE.get('manual_inflight', 0) - 1)
+
+
+def _t50_auto_translate_dila_card(conn, person_id):
+    """Dịch 1 Person qua ĐÚNG cổng/luồng của api_person_dila_translate (xem comment khối
+    T-AUTO ở trên). KHÔNG dùng _t165_lookup_cache — _t50_auto_pick_next_id() đã bảo đảm
+    person_id này chưa có row translation_cache(dila_card) nào. Trả dict:
+      {status: 'pass'|'draft'|'fail'|'quota'|'no_source', reason, detail, missing_fields,
+       translation_id (khi pass/draft)}
+    'draft' = còn tên riêng chưa xác nhận: ĐÃ lưu nháp review_required + slot (như endpoint).
+    'fail' ⇒ KHÔNG ghi DB (phương án b, Admin chốt)."""
+    import json as _j
+    extra = _t148_get_extra(person_id) or {}
+    p = conn.execute("SELECT id, name_zh, bio FROM people WHERE id = ?", (person_id,)).fetchone()
+    name_zh = (p['name_zh'] or '') if p else ''
+    bio_zh = (p['bio'] or '') if p else ''
+    if not extra and not bio_zh:
+        return {'status': 'no_source', 'reason': 'no_source',
+                'detail': 'Không có dữ liệu DILA XML/bio để dịch', 'missing_fields': []}
+
+    name_vi_map = _dila_person_name_vi_map(conn, extra)
+    person_name_lock = _dila_person_name_lock(extra, name_vi_map)
+    source_data, src_hash, _res_src, _name_lock_lines = _dila_person_source(
+        extra, name_zh, bio_zh, person_name_lock)
+    place_lock, _place_lines = _dila_place_lock(conn, _res_src)
+    lock = _t73_style_lock(conn, source_text=_res_src, prompt_label='dila_card',
+                           extra_hash=_name_lock_lines + _place_lines)
+
+    if not _T167_APP_OK:
+        return {'status': 'fail', 'reason': 'gateway_unavailable',
+                'detail': 'Cổng dịch T167 không khả dụng', 'missing_fields': []}
+
+    out = _dila_generate_core(conn, person_id, source_data, _res_src, src_hash,
+                              person_name_lock, place_lock, lock, store_missing=False)
+    k = out['kind']
+    if k == 'ok':
+        if out['placeholders']:
+            # Còn tên riêng chưa xác nhận -> nháp đã lưu (review_required + slot), KHÔNG phải lỗi.
+            return {'status': 'draft', 'reason': 'pending_name',
+                    'detail': 'Nháp chờ tên riêng: ' + ', '.join(out['placeholders']),
+                    'missing_fields': [], 'translation_id': out['translation_id'],
+                    'pending_names': out['placeholders']}
+        return {'status': 'pass', 'reason': None, 'detail': None,
+                'missing_fields': [], 'translation_id': out['translation_id']}
+    if k == 'gaiji_source':
+        return {'status': 'skip', 'reason': 'gaiji_source',
+                'detail': 'Nguồn có gaiji, chờ Admin duyệt: ' + ', '.join(out['gaiji']),
+                'missing_fields': []}
+    if k == 'quota':
+        return {'status': 'quota', 'reason': 'quota', 'detail': out['error'], 'missing_fields': []}
+    if k == 'api_error':
+        return {'status': 'fail', 'reason': out['error_type'], 'detail': out['error'], 'missing_fields': []}
+    if k == 'invalid_output':
+        return {'status': 'fail', 'reason': 'validation_' + str(out['status']).lower(),
+                'detail': f"Cổng không đạt ({out['status']}) — AI không trả về JSON hợp lệ",
+                'missing_fields': []}
+    if k == 'invalid_json':
+        return {'status': 'fail', 'reason': 'bad_json', 'detail': 'AI không trả về JSON hợp lệ',
+                'missing_fields': []}
+    if k == 'placeholder_invalid':
+        return {'status': 'fail', 'reason': 'placeholder_invalid',
+                'detail': 'Placeholder sai cú pháp: ' + '; '.join(out['errors']),
+                'missing_fields': []}
+    if k == 'identity_failed':
+        return {'status': 'fail', 'reason': 'identity_failed',
+                'detail': 'Định danh không đạt, chưa lưu: ' + (', '.join(out['codes']) or 'không rõ'),
+                'missing_fields': []}
+    # missing_fields
+    return {'status': 'fail', 'reason': 'missing_fields',
+            'detail': 'Thiếu trường: ' + ', '.join(out['missing']),
+            'missing_fields': out['missing']}
+
+
+def _t50_auto_set_state(log=None, **kwargs):
+    with _T50AUTO_LOCK:
+        _T50AUTO_STATE.update(kwargs)
+        _T50AUTO_STATE['last_update_at'] = datetime.utcnow().isoformat()
+        if log:
+            logs = _T50AUTO_STATE.setdefault('last_log', [])
+            logs.append('[' + datetime.utcnow().strftime('%H:%M:%S') + '] ' + log)
+            del logs[:-20]
+
+
+def _t50_auto_increment(**kwargs):
+    with _T50AUTO_LOCK:
+        for k, v in kwargs.items():
+            _T50AUTO_STATE[k] = _T50AUTO_STATE.get(k, 0) + v
+        _T50AUTO_STATE['last_update_at'] = datetime.utcnow().isoformat()
+
+
+def _t50_auto_snapshot():
+    with _T50AUTO_LOCK:
+        return dict(_T50AUTO_STATE)
+
+
+def _t50_auto_record_call():
+    """Tăng bộ đếm 'đã gọi Codex bao nhiêu lần trong cửa sổ 5h hiện tại' — gọi ngay
+    sau MỖI lần gọi thật tới _t167.translate_prompt(...) trong _t50_auto_translate_dila_card
+    (PASS/FAIL/quota đều tính, vì cả 3 đều đi qua đúng 1 lệnh gọi mạng/API đó).
+    KHÔNG dùng _T50AUTO_STATE['window_started_at'] (chuỗi ISO) để tính khoảng cách
+    thời gian — parse lại ISO rồi .timestamp() trên datetime naive dễ lệch theo
+    timezone máy chạy; dùng epoch float riêng ('_window_started_epoch', không trả
+    ra API) làm nguồn so sánh, chỉ sinh chuỗi ISO để hiển thị."""
+    now_epoch = time.time()
+    with _T50AUTO_LOCK:
+        start_epoch = _T50AUTO_STATE.get('_window_started_epoch')
+        if start_epoch is None or (now_epoch - start_epoch) >= _T50AUTO_CALL_WINDOW_SECONDS:
+            _T50AUTO_STATE['_window_started_epoch'] = now_epoch
+            _T50AUTO_STATE['window_started_at'] = datetime.utcnow().isoformat()
+            _T50AUTO_STATE['calls_in_window'] = 1
+        else:
+            _T50AUTO_STATE['calls_in_window'] = _T50AUTO_STATE.get('calls_in_window', 0) + 1
+        _T50AUTO_STATE['last_update_at'] = datetime.utcnow().isoformat()
+
+
+def _notify_translate_done(title, message):
+    """2026-11-15: gọi scripts/notify_done.ps1 (nhân vật Tiểu Thiên + tiếng ting) để Admin
+    biết 1 lượt dịch đã xong/đã dừng và vào kiểm tra kết quả. Chạy nền (Popen), không
+    chặn worker/request; mọi lỗi chỉ ghi log, KHÔNG làm hỏng luồng dịch."""
+    try:
+        import subprocess
+        base = os.path.dirname(os.path.abspath(__file__))
+        script = os.path.join(base, 'scripts', 'notify_done.ps1')
+        if not os.path.isfile(script):
+            app.logger.warning('notify_done.ps1 không tồn tại: %s', script)
+            return
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        subprocess.Popen(
+            ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script,
+             '-Title', title, '-Message', message],
+            creationflags=flags)
+    except Exception as e:
+        app.logger.error('Không gọi được notify_done.ps1: %s', e)
+
+
+@app.route('/daoanh/api/admin/notify-translate-done', methods=['POST'])
+def api_notify_translate_done():
+    """POST {title?, message?} — tốp 20 thủ công gọi khi xong/dừng để Admin được báo."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    body = request.get_json(silent=True) or {}
+    title = (body.get('title') or 'Dịch ID Person: xong 1 lượt')[:120]
+    message = (body.get('message') or 'Vào Dịch ID Person để kiểm tra kết quả.')[:300]
+    _notify_translate_done(title, message)
+    return jsonify({'ok': True})
+
+
+def _t50_auto_worker_loop(stop_event):
+    """Chạy trong thread daemon riêng. 1 sqlite connection riêng cho cả đời worker
+    (đóng ở finally). KHÔNG raise ra ngoài — mọi lỗi/exception khi dịch 1 ID được bắt
+    và đẩy vào waitlist (status='fail', reason='exception'), worker vẫn tiếp tục.
+
+    Giai đoạn 1 (fresh): tuần tự theo id tăng dần, dùng _t50_auto_pick_next_id().
+    Giai đoạn 2 (waitlist): khi hết fresh, CHỤP 1 LƯỢT danh sách chờ hiện có (snapshot
+    Python list, không truy vấn lại DB mỗi bước) và chạy ĐÚNG 1 LƯỢT — mỗi ID trong
+    hàng chờ được thử lại ĐÚNG 1 lần rồi dừng (phase='completed'), KHÔNG lặp vô hạn
+    hâm lại các ID vẫn tiếp tục lỗi (tránh đốt quota Codex vô ích khi 1 ID hỏng vĩnh
+    viễn). ID vẫn fail sau lượt này tiếp tục nằm trong waitlist để admin xem/dịch lại
+    (xem GET .../waitlist) — không bị xoá."""
+    conn = get_db_connection()
+    waitlist_queue = None  # None = còn đang ở giai đoạn fresh; list = đang chạy giai đoạn waitlist
+    try:
+        _t50_auto_ensure_schema(conn)
+        cursor = _t50_auto_snapshot().get('cursor_id') or ''
+        while not stop_event.is_set():
+            if waitlist_queue is None:
+                pid, source = _t50_auto_pick_next_id(conn, cursor)
+                if pid is None:
+                    _t50_auto_set_state(phase='completed', current_id=None,
+                                        log='Hết ID để dịch (không có gì, kể cả hàng chờ)')
+                    break
+                if source != 'fresh':
+                    # Không còn fresh — chụp snapshot hàng chờ hiện có, chuyển sang
+                    # giai đoạn 2. KHÔNG dùng pid vừa trả về trực tiếp (chỉ là tín hiệu
+                    # "còn hàng chờ") để tránh lệch thứ tự với snapshot đầy đủ.
+                    waitlist_queue = [r['person_id'] for r in conn.execute(
+                        "SELECT person_id FROM t50_auto_translate_waitlist "
+                        "WHERE status='pending' ORDER BY id ASC").fetchall()]
+                    continue
+            else:
+                if not waitlist_queue:
+                    _t50_auto_set_state(phase='completed', current_id=None,
+                                        log='Đã chạy hết 1 lượt hàng chờ')
+                    break
+                pid = waitlist_queue.pop(0)
+                source = 'waitlist'
+
+            _t50_auto_set_state(phase='running', current_id=pid,
+                                log='Bắt đầu ' + pid + ' (' + source + ')')
+            try:
+                result = _t50_auto_translate_dila_card(conn, pid)
+            except Exception as e:
+                result = {'status': 'fail', 'reason': 'exception',
+                          'detail': f'{type(e).__name__}: {e}', 'missing_fields': []}
+
+            status = result.get('status')
+
+            if status == 'quota':
+                if source == 'waitlist':
+                    waitlist_queue.insert(0, pid)  # thử lại ĐÚNG id này trước, ở lượt kế
+                retry_ts = time.time() + _T50AUTO_QUOTA_SLEEP_SECONDS
+                _t50_auto_set_state(
+                    phase='waiting_quota', current_id=pid,
+                    retry_at=datetime.utcfromtimestamp(retry_ts).isoformat(),
+                    log='Hết quota tại ' + pid + ', thử lại lúc '
+                        + datetime.utcfromtimestamp(retry_ts).strftime('%H:%M'))
+                waited = 0.0
+                while waited < _T50AUTO_QUOTA_SLEEP_SECONDS and not stop_event.is_set():
+                    step = min(_T50AUTO_POLL_SECONDS, _T50AUTO_QUOTA_SLEEP_SECONDS - waited)
+                    stop_event.wait(step)
+                    waited += step
+                if stop_event.is_set():
+                    break
+                _t50_auto_set_state(phase='running', retry_at=None,
+                                    log='Hết thời gian chờ quota, tiếp tục từ ' + pid)
+                continue  # thử lại ĐÚNG id này — không advance cursor, không ghi waitlist
+
+            if source == 'fresh':
+                cursor = pid
+                _t50_auto_set_state(cursor_id=cursor)
+
+            if status in ('pass', 'draft'):
+                # DRAFT (nháp chờ tên riêng) cũng là ID đã có bản dịch lưu → không phải lỗi.
+                _t50_auto_resolve_waitlist(conn, pid)
+                if status == 'draft':
+                    _t50_auto_increment(draft_count=1)
+                else:
+                    _t50_auto_increment(pass_count=1)
+                # PASS/DRAFT -> reset bộ đếm lỗi liên tiếp (Admin chốt 2026-11-14).
+                _t50_auto_set_state(consecutive_fail_count=0,
+                                    log=status.upper() + ' ' + pid)
+            elif status == 'skip':
+                # Bỏ qua có chủ đích (nguồn có gaiji, chờ Admin duyệt): vào hàng chờ, KHÔNG tính
+                # là lỗi liên tiếp nên không làm worker dừng.
+                _t50_auto_upsert_waitlist(conn, pid, result.get('reason'), result.get('detail'))
+                _t50_auto_increment(skip_count=1)
+                _t50_auto_set_state(consecutive_fail_count=0,
+                                    log='SKIP ' + pid + ' (' + str(result.get('reason')) + ')')
+            else:
+                _t50_auto_upsert_waitlist(conn, pid, result.get('reason'), result.get('detail'))
+                _t50_auto_increment(fail_count=1)
+                consec = _t50_auto_snapshot().get('consecutive_fail_count', 0) + 1
+                _t50_auto_set_state(
+                    consecutive_fail_count=consec,
+                    log='FAIL ' + pid + ' (' + str(result.get('reason')) + ') -> hàng chờ')
+                # Dừng guard (Admin yêu cầu 2026-11-14): N lỗi FAIL liên tiếp (không
+                # tính quota, vì nhánh quota ở trên đã `continue` trước khi tới đây)
+                # -> dừng worker ngay, KHÔNG xử lý ID tiếp theo. Admin phải kiểm tra
+                # thủ công trước khi bấm Start lại (lúc đó bộ đếm mới reset về 0).
+                if consec >= _T50AUTO_MAX_CONSECUTIVE_FAIL:
+                    _t50_auto_set_state(
+                        phase='stopped',
+                        log='Dừng: {} ID lỗi liên tiếp, kiểm tra admin'.format(
+                            _T50AUTO_MAX_CONSECUTIVE_FAIL))
+                    break
+
+            if stop_event.wait(0.3):
+                break
+    finally:
+        with _T50AUTO_LOCK:
+            if _T50AUTO_STATE.get('phase') != 'completed':
+                _T50AUTO_STATE['phase'] = 'stopped'
+            _T50AUTO_STATE['current_id'] = None
+            _T50AUTO_STATE['thread_alive'] = False
+            snap = dict(_T50AUTO_STATE)
+        # 2026-11-15: báo Admin khi 1 lượt dịch tự động KẾT THÚC (hoàn tất hoặc dừng do lỗi),
+        # KHÔNG báo khi Admin tự bấm Dừng (stop_event đã set).
+        if not stop_event.is_set():
+            if snap.get('phase') == 'completed':
+                _notify_translate_done(
+                    'Dịch tự động: xong 1 lượt',
+                    'Đạt {} ID, lỗi {} (vào hàng chờ). Vào Dịch ID Person để kiểm tra.'.format(
+                        snap.get('pass_count', 0), snap.get('fail_count', 0)))
+            elif snap.get('phase') == 'stopped':
+                _notify_translate_done(
+                    'Dịch tự động: đã dừng',
+                    'Dừng do lỗi liên tiếp hoặc hết quota. Đạt {}, lỗi {}. Vào Dịch ID Person để kiểm tra.'.format(
+                        snap.get('pass_count', 0), snap.get('fail_count', 0)))
+        conn.close()
+
+
+def _t50_auto_start_worker():
+    global _T50AUTO_THREAD, _T50AUTO_STOP_EVENT
+    with _T50AUTO_LOCK:
+        if _T50AUTO_STATE.get('phase') in ('running', 'waiting_quota'):
+            return False, 'Worker đang chạy'
+        # 2026-11-15: không Start worker khi tốp 20 thủ công đang gọi Codex.
+        if _T50AUTO_STATE.get('manual_inflight', 0) > 0:
+            return False, 'Đang có lượt dịch thủ công (tốp 20) chạy — thử lại sau vài giây'
+        stop_event = _t50auto_threading.Event()
+        _T50AUTO_STOP_EVENT = stop_event
+        _T50AUTO_STATE.update({
+            'phase': 'running', 'current_id': None, 'stop_requested': False,
+            'started_at': datetime.utcnow().isoformat(), 'retry_at': None,
+            'thread_alive': True,
+            # Start lại coi như admin đã xem xét -> reset bộ đếm lỗi liên tiếp.
+            # KHÔNG reset calls_in_window/window_started_at — đó đếm theo cửa sổ
+            # 5h thật của Codex, không theo lần bấm Start/Stop.
+            'consecutive_fail_count': 0,
+        })
+    t = _t50auto_threading.Thread(target=_t50_auto_worker_loop, args=(stop_event,), daemon=True)
+    _T50AUTO_THREAD = t
+    t.start()
+    return True, None
+
+
+def _t50_auto_stop_worker():
+    with _T50AUTO_LOCK:
+        if _T50AUTO_STATE.get('phase') not in ('running', 'waiting_quota'):
+            return False, 'Không có worker đang chạy'
+        _T50AUTO_STATE['stop_requested'] = True
+        stop_event = _T50AUTO_STOP_EVENT
+    if stop_event:
+        stop_event.set()
+    return True, None
+
+
+@app.route('/daoanh/api/admin/person_auto_translate', methods=['POST'])
+def api_admin_person_auto_translate():
+    """POST {action: 'start'|'stop'} — khởi động/dừng worker dịch tự động Person (nền,
+    thread daemon, tuần tự). Xem comment khối 'T-AUTO' phía trên cho hợp đồng đầy đủ."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    body = request.get_json(silent=True) or {}
+    action = (body.get('action') or '').strip().lower()
+    if action == 'start':
+        ok, err = _t50_auto_start_worker()
+        if not ok:
+            return jsonify({'ok': False, 'error': err}), 409
+        return jsonify({'ok': True, 'status': _t50_auto_snapshot()})
+    if action == 'stop':
+        ok, err = _t50_auto_stop_worker()
+        if not ok:
+            return jsonify({'ok': False, 'error': err}), 409
+        return jsonify({'ok': True, 'status': _t50_auto_snapshot()})
+    return jsonify({'ok': False, 'error': "action phải là 'start' hoặc 'stop'"}), 400
+
+
+@app.route('/daoanh/api/admin/person_auto_translate/status', methods=['GET'])
+def api_admin_person_auto_translate_status():
+    """GET — trạng thái worker + số liệu hàng chờ/còn lại (Zero-RAM: chỉ COUNT(*) có
+    điều kiện, không tải bảng people vào RAM)."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    snap = _t50_auto_snapshot()
+    waitlist_count = None
+    remaining_fresh = None
+    try:
+        conn = get_db_connection()
+        _t50_auto_ensure_schema(conn)
+        waitlist_count = conn.execute(
+            "SELECT COUNT(*) FROM t50_auto_translate_waitlist WHERE status='pending'"
+        ).fetchone()[0]
+        remaining_fresh = conn.execute(
+            "SELECT COUNT(*) FROM people p WHERE NOT EXISTS ("
+            "  SELECT 1 FROM translation_cache tc WHERE tc.entity_id=p.id AND tc.source_type='dila_card'"
+            ") AND NOT EXISTS ("
+            "  SELECT 1 FROM t50_auto_translate_waitlist w WHERE w.person_id=p.id)"
+        ).fetchone()[0]
+        conn.close()
+    except Exception:
+        pass
+    return jsonify({
+        'ok': True,
+        'phase': snap.get('phase', 'idle'),
+        'current_id': snap.get('current_id'),
+        'pass_count': snap.get('pass_count', 0),
+        'fail_count': snap.get('fail_count', 0),
+        'remaining_fresh': remaining_fresh,
+        'waitlist_pending': waitlist_count,
+        'started_at': snap.get('started_at'),
+        'retry_at': snap.get('retry_at'),
+        'last_update_at': snap.get('last_update_at'),
+        'log': snap.get('last_log', []),
+        # Thêm 2026-11-14: số lượt gọi Codex trong cửa sổ 5h hiện tại + mốc bắt đầu
+        # cửa sổ đó (xem _t50_auto_record_call()). Không phải số lần START/STOP.
+        'calls_in_window': snap.get('calls_in_window', 0),
+        'window_started_at': snap.get('window_started_at'),
+    })
+
+
+@app.route('/daoanh/api/admin/person_auto_translate/waitlist', methods=['GET'])
+def api_admin_person_auto_translate_waitlist():
+    """GET — xem hàng chờ (ID lỗi/thiếu trường, chưa ghi cache). ?status=pending|resolved|all
+    (mặc định pending). ?limit=200 mặc định, tối đa 1000."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 403
+    status = (request.args.get('status') or 'pending').strip().lower()
+    try:
+        limit = max(1, min(1000, int(request.args.get('limit', 200))))
+    except (TypeError, ValueError):
+        limit = 200
+    conn = get_db_connection()
+    try:
+        _t50_auto_ensure_schema(conn)
+        if status == 'all':
+            rows = conn.execute(
+                "SELECT * FROM t50_auto_translate_waitlist ORDER BY id DESC LIMIT ?",
+                (limit,)).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM t50_auto_translate_waitlist WHERE status=? ORDER BY id DESC LIMIT ?",
+                (status, limit)).fetchall()
+        return jsonify({'ok': True, 'items': [dict(r) for r in rows], 'count': len(rows)})
     finally:
         conn.close()
 
@@ -22173,9 +25219,10 @@ def translate_han_vi(conn, source_text, source_type, entity_id=None, label='văn
 
     # Cache miss thật, hoặc force=True ("Dịch lại") → gọi AI qua cổng (có rules).
     prompt = _t73_build_style_prompt(text_in, lock, label=label, json_mode=json_mode)
-    text_out, model_id, err = _t73_call_gemini(
-        prompt, source_type=source_type, source_text=text_in, conn=conn,
-        constitution_hash=c_hash)
+    # 2026-11-16: Codex qua cổng T167 (Groq cũ: _t73_call_gemini vẫn còn, cờ tắt).
+    text_out, model_id, err = _t167_codex_text(
+        prompt, source_type or 'han_vi', f'{source_type or "han_vi"}:{entity_id or src_hash[:16]}',
+        timeout=120)
     used_fallback = False
     if not text_out:
         # Dự phòng: hàm AI trực tiếp cũ (không có rules) khi cổng lỗi hẳn —
@@ -22488,6 +25535,22 @@ def api_admin_save_person_dila_vi(person_id):
     if not updates:
         return jsonify({"ok": False, "error": "Không có field nào để lưu"}), 400
 
+    # BUG-person-dila-vi-save (2026-11-20): trước đây thiếu translation_id khiến
+    # khối "if translation_id:" dưới đây bị bỏ qua hoàn toàn -> mọi field edit
+    # (trừ bio_concise_vi, ghi thẳng people.bio_vi) KHÔNG được ghi vào
+    # translation_cache, nhưng route vẫn trả ok:true "status: edited" (false-
+    # positive, UI hiện "Đã lưu" dù DB không đổi). Nguồn gốc translation_id rỗng
+    # đã sửa ở GET /dila_translate (2 nhánh fallback/stale giờ trả kèm id có
+    # sẵn); guard này chặn trường hợp còn lại (chưa từng dịch — không có
+    # translation_cache row nào) để báo lỗi rõ thay vì âm thầm không ghi.
+    _non_bio_updates = {k: v for k, v in updates.items() if k != 'bio_concise_vi'}
+    if not translation_id and _non_bio_updates:
+        return jsonify({
+            "ok": False,
+            "error": "Chưa có bản dịch DILA (translation_id) để lưu — hãy bấm 'AI Dịch DILA' "
+                     "hoặc tải lại trang rồi thử lại."
+        }), 409
+
     import json as _j
     conn = get_db_connection()
     try:
@@ -22545,12 +25608,53 @@ def api_admin_save_person_dila_vi(person_id):
         conn.close()
 
 
+def _t_person_approve_write_name_vi(conn, person_id, name_zh, name_vi, new_origin,
+                                     editor_email, now):
+    """[Phương án B, 2026-11-20] Ghi tên Việt qua ĐIỂM GHI DUY NHẤT
+    person_name_writer.set_person_name_vi (people, name_vi_map, vn_person_authority,
+    lịch sử, hanviet debug), rồi khóa canonical_lock ngay trong cùng connection.
+    KHÔNG tự commit. Ném NameViConflict nếu UNIQUE(name_vi, name_zh) đụng người khác
+    (không còn fallback âm thầm).
+    Trả {'locked', 'lock_warning', 'lock_conflicts'}.
+    """
+    set_person_name_vi(conn, person_id, name_vi, approved_by=editor_email,
+                       on_conflict='raise', name_zh=name_zh, now=now)
+    conn.execute("UPDATE people SET source_origin=? WHERE id=?", (new_origin, person_id))
+    locked, lock_warning, lock_conflicts = _t_person_approve_guard_locks(
+        conn, name_zh, name_vi, written_zh=name_zh)
+    return {'locked': locked, 'lock_warning': lock_warning, 'lock_conflicts': lock_conflicts}
+
 @app.route('/daoanh/api/admin/person/<person_id>/name_vi', methods=['POST'])
 def api_admin_save_person_name_vi(person_id):
     """POST /daoanh/api/admin/person/<person_id>/name_vi
     Body: {name_vi: str}
-    Lưu tên tiếng Việt (name_vi) vào bảng people.
+    Lưu tên tiếng Việt (name_vi) vào bảng people, VÀ (T-person-approve, 2026-11-18,
+    Admin chốt) đồng thời ghi name_vi_map (upsert theo dila_id=person_id) để nguồn
+    LOCK thật của canonical_lock (SOURCE_LEVELS['name_vi_map.final+approved']=1.0)
+    nhận diện lần duyệt này — trước đây endpoint CHỈ ghi people.name_vi (level
+    0.7, không thuộc _LOCK_FLAGS) nên Admin duyệt trên person.html không có tác
+    dụng với guard; phải sang namevimap.html mới LOCK được.
+    approved_by lấy THẬT từ session (_t427_session_email), KHÔNG hard-code.
     Header: X-Session-Token (bắt buộc).
+
+    [RỦI RO 1 fix, 2026-11-18] Response `approved` CHỈ true khi dòng
+    name_vi_map vừa ghi thực sự thoả điều kiện khớp của
+    canonical_lock._query_all_sources (#6: name_zh IN (han_runs) — bắt buộc
+    name_zh có giá trị thật). Nếu name_zh rỗng/NULL hoặc nhánh fallback
+    UNIQUE(name_vi,name_zh) phải bỏ name_zh, response trả approved=false kèm
+    `warning` giải thích.
+
+    [T-person-approve, chặn mất khoá người khác, Admin chốt 2026-11-18]
+    TRƯỚC khi ghi thật: mô phỏng việc ghi trong SAVEPOINT rồi ROLLBACK
+    (`canonical_lock.simulate_write_lock_impact`) để kiểm việc ghi này có làm
+    người KHÁC (đang LOCKED, dùng chung chữ Hán — đồng âm hoặc còn sót
+    name_zh lệch gốc từ nhánh fallback UNIQUE) từ LOCKED chuyển sang
+    CONFLICT/không khoá được không. Nếu CÓ: KHÔNG ghi gì cả (DB giữ nguyên
+    100%, không name_vi_map, không people, không source_origin) — trả 409
+    `error_type='would_break_other_lock'` kèm danh sách người bị ảnh hưởng,
+    hướng dẫn Admin xử lý qua namevimap.html. Nếu KHÔNG: ghi THẬT (gọi lại
+    đúng logic ghi lần 2, ngoài savepoint) rồi commit, giữ nguyên hành vi A
+    (approved theo guard thật) như trước.
     """
     token = request.headers.get('X-Session-Token', '')
     if not verify_session(token):
@@ -22561,21 +25665,237 @@ def api_admin_save_person_name_vi(person_id):
     if not name_vi:
         return jsonify({"ok": False, "error": "name_vi không được để trống"}), 400
 
+    editor_email = _t427_session_email(token)
+    now = datetime.now().isoformat(timespec='seconds')
+
     conn = get_db_connection()
     try:
-        conn.execute("UPDATE people SET name_vi=? WHERE id=?", (name_vi, person_id))
-        # Sync person_hanviet_debug: legacy + match_status + validation_status + reason
-        conn.execute(
-            "UPDATE person_hanviet_debug "
-            "SET han_viet_legacy=?, "
-            "    legacy_match_status=CASE WHEN lower(han_viet_charwise)=lower(?) THEN 'ok' ELSE 'differs' END, "
-            "    han_viet_validation_status=CASE WHEN lower(han_viet_charwise)=lower(?) THEN 'valid' ELSE han_viet_validation_status END, "
-            "    han_viet_validation_reason=CASE WHEN lower(han_viet_charwise)=lower(?) THEN '' ELSE 'legacy name_vi khác charwise' END "
-            "WHERE person_id=?",
-            (name_vi, name_vi, name_vi, name_vi, person_id)
-        )
-        conn.commit()
-        return jsonify({"ok": True})
+        prow = conn.execute(
+            "SELECT name_zh, source_origin FROM people WHERE id=?", (person_id,)
+        ).fetchone()
+        if not prow:
+            return jsonify({"ok": False, "error": "Không tìm thấy person"}), 404
+        name_zh = prow['name_zh']
+        old_origin = prow['source_origin'] or 'DILA'
+        # Giữ nguyên nguồn gốc dữ liệu (DILA), chỉ THÊM cờ approved — KHÔNG xoá
+        # 'DILA' để không phá quy tắc "name_zh luôn gốc DILA" (data-integrity.md).
+        new_origin = old_origin if 'approved' in old_origin.lower() else (old_origin + '+person_approved')
+
+        # Đọc TRƯỚC khi ghi gì: name_zh HIỆN TẠI trên dòng name_vi_map riêng
+        # của người này (nếu có) — nhánh fallback UNIQUE có thể giữ nguyên
+        # giá trị này (có thể là Hán danh của MỘT NGƯỜI KHÁC còn sót lại từ
+        # một lần đụng UNIQUE trước đó) nhưng vẫn nâng approved_by/name_vi_final
+        # lên mức LOCK — cần theo dõi cả giá trị này, không chỉ Hán danh gốc.
+        nrow_before = conn.execute(
+            "SELECT name_zh FROM name_vi_map WHERE dila_id = ? "
+            "ORDER BY confidence DESC, id ASC LIMIT 1",
+            (person_id,)
+        ).fetchone()
+        candidate_zh = [name_zh]
+        if nrow_before and nrow_before['name_zh']:
+            candidate_zh.append(nrow_before['name_zh'])
+
+        def _do_write(c):
+            return _t_person_approve_write_name_vi(
+                c, person_id, name_zh, name_vi, new_origin, editor_email, now)
+
+        # [BUG A016682 fix, 2026-11-24] UNIQUE(name_vi, name_zh) trên
+        # name_vi_map (đồng âm Hán — vd A016682 '令遵' muốn đổi thành "Linh
+        # Tuân" nhưng A019830 cũng '令遵' đã khoá đúng cặp "Linh Tuân"+"令遵"
+        # trước đó) khiến set_person_name_vi(on_conflict='raise') ném
+        # NameViConflict/sqlite3.IntegrityError NGAY TRONG mô phỏng savepoint.
+        # Trước fix này route KHÔNG bắt exception đó -> Flask trả 500 HTML
+        # (không phải JSON) -> fetch().then(r.json()) ở admin/person.html
+        # (saveNameEdit) ném SyntaxError -> rơi vào .catch() -> alert "Lỗi
+        # kết nối" (tên gây hiểu lầm: không phải lỗi mạng/proxy, mà lỗi 500
+        # chưa được bọc JSON). Theo đúng pattern đã có ở route
+        # namevimap.html (xem app.py dòng ~17623-17655): bọc try/except
+        # (sqlite3.IntegrityError, NameViConflict) quanh CẢ mô phỏng lẫn lần
+        # ghi thật, trả 409 JSON rõ ràng thay vì để exception rơi tự do.
+        def _name_vi_conflict_response():
+            conflict = conn.execute(
+                "SELECT dila_id FROM name_vi_map WHERE name_vi = ? AND name_zh = ? AND dila_id != ?",
+                (name_vi, name_zh, person_id)
+            ).fetchone()
+            conflict_id = conflict['dila_id'] if conflict else 'một ID khác'
+
+            # [BUG A016682 fix phase 3, 2026-11-24, Admin chốt] Thay vì MỘT gợi ý
+            # (phase 2), liệt kê DANH SÁCH mọi biến thể 4 ký tự hợp lệ lấy từ
+            # "TÊN KHÁC (DILA)" (alt_names) của CHÍNH person_id, để Admin chọn —
+            # tái dùng _t530_dila_altname_4char_list (xem định nghĩa phía trên,
+            # cùng file: biến thể LIỆT KÊ không tie-break của
+            # _t530_dila_altname_4char đã có từ BUG-057/059 — chỉ tra bảng
+            # Hán-Việt sẵn có trong RAM, KHÔNG dùng LLM/suy đoán). Mỗi ứng viên
+            # trả về PHẢI được kiểm trùng lại bằng CHÍNH câu UNIQUE(name_vi,
+            # name_zh) ở trên trước khi đưa ra, để không đề xuất một tên cũng đã
+            # bị dùng (vd nếu alt_names có 2 biến thể cùng dịch ra 1 tên Việt đã
+            # bị người khác chiếm, biến thể đó bị loại khỏi danh sách).
+            #
+            # `suggested_name` (số ít, phase 2) ĐƯỢC GIỮ LẠI = phần tử đầu của
+            # `suggested_names` (hoặc None nếu rỗng) — chỉ để tương thích ngược
+            # với client cũ còn đọc field số ít; không có logic nào khác dựa
+            # vào riêng field này nữa. Field chính cho UI danh sách là
+            # `suggested_names`.
+            suggested_names = []
+            try:
+                cand_list = _t530_dila_altname_4char_list(conn, person_id)
+            except Exception:
+                cand_list = []
+            for cand in cand_list:
+                cand_vi = (cand.get('full_vi') or '').strip()
+                if not cand_vi or cand_vi == name_vi or cand_vi in suggested_names:
+                    continue
+                cand_dup = conn.execute(
+                    "SELECT 1 FROM name_vi_map WHERE name_vi = ? AND name_zh = ? AND dila_id != ? LIMIT 1",
+                    (cand_vi, name_zh, person_id)
+                ).fetchone()
+                if not cand_dup:
+                    suggested_names.append(cand_vi)
+            suggested_name = suggested_names[0] if suggested_names else None
+
+            if suggested_names:
+                names_list = '; '.join(suggested_names)
+                error_msg = (
+                    f"Tên \"{name_vi}\" đã dùng cho {conflict_id} (cùng tên Hán "
+                    f"{name_zh}). Hãy chọn 1 trong các tên Việt sau cho ID này: "
+                    f"{names_list} — hoặc nhập tên khác."
+                )
+            else:
+                error_msg = (
+                    f"Tên \"{name_vi}\" đã dùng cho {conflict_id} (cùng tên Hán "
+                    f"{name_zh}). Chưa tìm được gợi ý tự động từ alt_names DILA — "
+                    "vui lòng nhập tên Việt khác cho ID này, hoặc xử lý trùng qua "
+                    "Name-VI Map (namevimap.html)."
+                )
+
+            return jsonify({
+                "ok": False,
+                "error_type": "name_vi_zh_conflict",
+                "error": error_msg,
+                "suggested_name": suggested_name,
+                "suggested_names": suggested_names,
+            }), 409
+
+        try:
+            sim = _t_person_approve_simulate_impact(conn, person_id, candidate_zh, _do_write)
+        except (sqlite3.IntegrityError, NameViConflict):
+            # simulate_write_lock_impact đã tự ROLLBACK TO/RELEASE savepoint
+            # trong finally trước khi exception nổi lên tới đây — DB chưa
+            # đổi gì (chưa commit gì). Vẫn rollback connection cho chắc.
+            conn.rollback()
+            return _name_vi_conflict_response()
+
+        if sim['blocked']:
+            # Mô phỏng đã tự ROLLBACK savepoint — connection ở trạng thái y hệt
+            # trước khi gọi hàm này (0 thay đổi). KHÔNG ghi gì thêm, KHÔNG commit.
+            # [QA6 Lỗi 2 fix, 2026-11-18] `peer['name_vi']` là people.name_vi
+            # của người peer (có thể lệch/khác dấu, vd "Lieu Nhien" không dấu)
+            # — KHÔNG phải tên đang bị khoá thật. Tên đang khoá thật là
+            # `item['locked_value']` (canonical_value snapshot TRƯỚC khi mô
+            # phỏng ghi, xem simulate_write_lock_impact) — dùng đúng giá trị
+            # này để Admin thấy chữ Hán đang khoá tên gì (vd "Liễu Nhiên").
+            affected = []
+            for item in sim['affected']:
+                for peer in item['peers']:
+                    affected.append({
+                        "id": peer['id'],
+                        "name_vi_locked": item['locked_value'],
+                        "name_zh": item['name_zh'],
+                    })
+            return jsonify({
+                "ok": False,
+                "error_type": "would_break_other_lock",
+                "error": (
+                    "Không thể lưu: việc này sẽ làm MẤT khoá tên đã duyệt của "
+                    "người khác đang dùng chung chữ Hán. Vui lòng xử lý qua "
+                    "trang Name-VI Map (namevimap.html) để tránh phá khoá của họ."
+                ),
+                "affected": affected,
+            }), 409
+
+        # Không chặn -> ghi THẬT (gọi lại đúng logic ghi, ngoài savepoint throwaway
+        # ở trên) rồi commit.
+        try:
+            write_result = _do_write(conn)
+            conn.commit()
+        except (sqlite3.IntegrityError, NameViConflict):
+            # Lần ghi thật (ngoài savepoint mô phỏng) vẫn có thể đụng UNIQUE
+            # nếu có ghi khác chen giữa 2 lần gọi _do_write — cùng guard như
+            # nhánh mô phỏng ở trên, không để exception rơi tự do thành 500.
+            conn.rollback()
+            return _name_vi_conflict_response()
+
+        locked = write_result['locked']
+        lock_warning = write_result['lock_warning']
+        lock_conflicts = write_result['lock_conflicts']
+
+        # [QA6 Lỗi 1 phần 2, 2026-11-18] Khi `sim['self_locked']` có entry
+        # (broke=True nhưng KHÔNG có peer nào — không chặn, xem
+        # simulate_write_lock_impact) mà khoá đó đến từ 1 nguồn authority
+        # RIÊNG của chính người này (vn_person_authority.verified hoặc
+        # person_name_correction.applied — KHÔNG phải name_vi_map/people do
+        # chính endpoint này ghi), guard_locks_name sau khi ghi thật sẽ thấy
+        # CONFLICT và trả về message CHUNG (không nói rõ đây là nguồn của
+        # chính người này). Ghi đè bằng câu cụ thể theo yêu cầu Admin, chỉ
+        # khi thật sự không khoá được (locked=False) để không che mất 1 lần
+        # locked=True hợp lệ.
+        # [QA8 fix, 2026-11-19, Admin chốt — Lỗi 2] Trước đây chỉ lọc theo
+        # TÊN NGUỒN (`authority_source` bắt đầu bằng 1 trong 2 prefix) —
+        # không hề kiểm `owner` có đúng là `person_id` không, nên 1 self_locked
+        # entry có authority_source khớp prefix nhưng chủ khoá THẬT (owner)
+        # KHÔNG xác định được (hoặc do _query_all_sources khác version trả
+        # sai) vẫn bị gán nhầm câu "chính người này". Theo quy tắc Admin chốt:
+        # câu "nguồn riêng của chính người này" CHỈ dùng khi
+        # `sl['owner'] == person_id` — canonical_lock.py đã đảm bảo điều này
+        # (owner=None khi không xác định được chủ), kiểm lại ở đây cho chắc.
+        # [QA9 fix, 2026-11-19, Admin chốt bổ sung] 2 thay đổi ở
+        # `canonical_lock.simulate_write_lock_impact` làm câu này LUÔN đúng
+        # nguồn của chính `person_id`, không cần sửa gì thêm ở đây:
+        #   (1) `sl['owner']` giờ LUÔN = `person_id` khi entry này còn nằm
+        #       trong `self_locked` (owner rỗng/không xác định không còn rơi
+        #       vào `self_locked` nữa — đã chuyển sang `affected` → 409 thẳng,
+        #       không bao giờ chạy tới đoạn code này — ca 5a/5b/5c/5d).
+        #   (2) `sl['authority_source']` giờ lấy từ `_own_source_for` (ĐÚNG
+        #       dòng mà owner là `person_id`), KHÔNG còn là nguồn "đứng đầu"
+        #       nhóm theo SOURCE_PRIORITY (trước đây có thể là 1 nguồn KHÁC
+        #       owner rỗng đứng cao hơn trong CÙNG nhóm giá trị, khiến câu
+        #       cảnh báo trích dẫn sai — ca 5d: nêu `vn_person_authority` của
+        #       chủ rỗng trong khi nguồn thật của A5 là `person_name_correction`).
+        _OWN_SOURCE_PREFIXES = ('vn_person_authority', 'person_name_correction')
+        if not locked:
+            own_conflict = next(
+                (sl for sl in (sim.get('self_locked') or [])
+                 if sl.get('owner') == person_id
+                 and (sl.get('authority_source') or '').startswith(_OWN_SOURCE_PREFIXES)),
+                None)
+            if own_conflict:
+                lock_warning = (
+                    'Tên này đang bị khoá bởi nguồn riêng của chính người này '
+                    f"({own_conflict['authority_source']} = \"{own_conflict['locked_value']}\"); "
+                    'cần sửa nguồn đó trước khi tên mới được khoá.'
+                )
+
+        resp = {
+            "ok": True,
+            "name_vi": name_vi,
+            "approved": locked,
+            "approved_by": editor_email,
+            "approved_at": now,
+        }
+        if locked:
+            resp["source_of_name_vi"] = "Đã duyệt"
+            resp["confidence_name_vi"] = 1.0
+            resp["badge_color_name_vi"] = "green"
+        else:
+            resp["source_of_name_vi"] = "Đã lưu, chưa khóa guard"
+            resp["confidence_name_vi"] = 0.7
+            resp["badge_color_name_vi"] = "yellow"
+            if lock_conflicts:
+                resp["lock_conflicts"] = lock_conflicts
+            resp["warning"] = lock_warning or (
+                "Đã lưu name_vi_map nhưng không thoả điều kiện LOCK của canonical_lock."
+            )
+        return jsonify(resp)
     finally:
         conn.close()
 
@@ -22870,6 +26190,14 @@ def api_admin_translation_rules_list():
         cache_stats = conn.execute(
             "SELECT status, COUNT(*) as cnt FROM translation_cache GROUP BY status"
         ).fetchall()
+        # Thuật ngữ đã khoá/ghi nhận ở translation_glossary (chỉ đọc, hiển thị cùng bảng thuật ngữ)
+        try:
+            glossary_terms = [dict(r) for r in conn.execute(
+                "SELECT id, term_zh, term_vi, source_label, is_locked, created_at "
+                "FROM translation_glossary ORDER BY is_locked DESC, id"
+            ).fetchall()]
+        except Exception:
+            glossary_terms = []
         return jsonify({
             "ok": True,
             "rules": all_rules,
@@ -22878,20 +26206,119 @@ def api_admin_translation_rules_list():
             "active_count": len(rules),
             "rules_version": rv,
             "cache_stats": {r['status']: r['cnt'] for r in cache_stats},
+            "glossary_terms": glossary_terms,
         })
+    finally:
+        conn.close()
+
+
+# T167: trang chỉ đọc "Hiến chương dịch" (Translation Constitution). Route này KHÔNG
+# ghi gì — chỉ SELECT ruleset/rule/segment counts đã có sẵn trong DB, để admin/giáo thọ
+# xem rules canonical đang áp dụng mà không cần sửa translation_rules.html hiện có.
+_T167_CANONICAL_RULESET_ID = 't167-constitution-v1'
+
+
+@app.route('/daoanh/api/admin/translation-constitution')
+def api_admin_translation_constitution():
+    """GET /daoanh/api/admin/translation-constitution — T167 Hiến chương dịch (read-only).
+
+    Trả:
+      - rulesets: toàn bộ translation_rulesets (đánh dấu is_canonical)
+      - canonical_rules: rules của ruleset canonical t167-constitution-v1
+        (15 RULE-* + các rule T123 đã nối, join translation_ruleset_rules + translation_rules)
+      - segment_counts: số translation_segments theo ruleset_id (bỏ nhóm rỗng)
+      - legacy_segment_count / legacy_note: nhóm ruleset_id rỗng = bản dịch cũ, trước T167
+
+    Chỉ SELECT — không có câu lệnh ghi nào trong route này.
+    """
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    conn = sqlite3.connect(f'file:{DB_PATH}?mode=ro', uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        rulesets = [dict(r) for r in conn.execute(
+            "SELECT ruleset_id, ruleset_version, description, is_canonical, created_at "
+            "FROM translation_rulesets ORDER BY is_canonical DESC, created_at DESC"
+        ).fetchall()]
+
+        canonical_rules = [dict(r) for r in conn.execute(
+            "SELECT trr.rule_code AS rule_code, trr.priority AS priority, "
+            "       trr.is_active AS is_active, tr.rule_type AS rule_type, "
+            "       tr.rule_text AS rule_text, tr.status AS status, "
+            "       tr.description AS description "
+            "FROM translation_ruleset_rules trr "
+            "LEFT JOIN translation_rules tr ON tr.rule_code = trr.rule_code "
+            "WHERE trr.ruleset_id = ? "
+            "ORDER BY trr.priority ASC, trr.rule_code ASC",
+            (_T167_CANONICAL_RULESET_ID,)
+        ).fetchall()]
+
+        seg_rows = conn.execute(
+            "SELECT ruleset_id, COUNT(*) AS cnt FROM translation_segments "
+            "GROUP BY ruleset_id ORDER BY cnt DESC"
+        ).fetchall()
+        segment_counts = []
+        legacy_count = 0
+        for r in seg_rows:
+            rid = r['ruleset_id']
+            if rid is None or rid == '':
+                legacy_count += r['cnt']
+            else:
+                segment_counts.append({"ruleset_id": rid, "count": r['cnt']})
+
+        return jsonify({
+            "ok": True,
+            "canonical_ruleset_id": _T167_CANONICAL_RULESET_ID,
+            "rulesets": rulesets,
+            "canonical_rules": canonical_rules,
+            "canonical_rule_count": len(canonical_rules),
+            "segment_counts": segment_counts,
+            "legacy_segment_count": legacy_count,
+            "legacy_note": "Bản dịch cũ, trước T167 (ruleset_id rỗng)",
+        })
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/translation-rules/<int:rule_id>/check', methods=['GET', 'POST'])
+def api_admin_translation_rule_check(rule_id):
+    """GET/POST — Kiểm tra Hán Văn một rule đề xuất (CHỈ ĐỌC, không ghi DB)."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT id, rule_text FROM translation_rules WHERE id=?",
+                           (rule_id,)).fetchone()
+        if not row:
+            return jsonify({"ok": False, "error": "Không tìm thấy rule"}), 404
+        import rule_check as _rule_check
+        res = _rule_check.check_rule(conn, row['rule_text'], rule_id=rule_id)
+        return jsonify({"ok": True, "rule_id": rule_id, **res})
     finally:
         conn.close()
 
 
 @app.route('/daoanh/api/admin/translation-rules/<int:rule_id>/approve', methods=['POST'])
 def api_admin_translation_rule_approve(rule_id):
-    """POST — Admin phê chuẩn rule đề xuất (pending→active)."""
+    """POST — Admin phê chuẩn rule đề xuất (pending→active).
+    Chạy lại kiểm tra Hán Văn phía server; nếu có lỗi CHẶN thì từ chối, không phụ thuộc nút trên trang."""
     # T269 B1: bắt buộc admin session trước khi đổi status rule.
     token = request.headers.get('X-Session-Token', '')
     if not verify_session(token):
         return jsonify({"ok": False, "error": "Unauthorized"}), 403
     conn = get_db_connection()
     try:
+        row = conn.execute("SELECT rule_text FROM translation_rules WHERE id=? AND status='pending'",
+                           (rule_id,)).fetchone()
+        if not row:
+            return jsonify({"ok": False, "error": "Không tìm thấy rule pending"}), 404
+        import rule_check as _rule_check
+        chk = _rule_check.check_rule(conn, row['rule_text'], rule_id=rule_id)
+        if chk['blocking']:
+            return jsonify({"ok": False, "error": "Kiểm tra Hán Văn chặn duyệt: " + chk['status'],
+                            "check": chk}), 422
         now = datetime.now().isoformat()
         n = conn.execute(
             "UPDATE translation_rules SET status='active', is_active=1, updated_at=? "
@@ -23049,7 +26476,9 @@ def api_place_translate(dila_id):
         src_hash = _t73_source_hash(note_zh)
         # T165: lock trước → source_text lọc rules/glossary + resolver + hash post-merge (#5a)
         lock = _t73_style_lock(conn, source_text=note_zh)
-        rv = lock['rules_version']
+        # T167 bước 5b: rules_version của cache = hash bộ 139 rule đưa vào cổng (đồng nhất cả GET/POST).
+        g_rules = _t167.load_active_rules() if _T167_APP_OK else []
+        rv = _t167.rules_version(g_rules) if _T167_APP_OK else lock['rules_version']
 
         # GET → chỉ trả cache, không dịch (T165 dual-key lookup)
         if request.method == 'GET':
@@ -23095,24 +26524,22 @@ def api_place_translate(dila_id):
         _p8_assertion_status = None
         _p8_types_covered = None
 
-        prompt = _t73_build_style_prompt(note_zh, lock, label='mô tả địa danh')
-
+        # T167 bước 5b: dịch qua cổng chung (kind=place). Chỉ lưu khi PASS (D2).
+        # Chế độ P8 pilot (entity XML) không chạy cùng cổng nên bị tắt khi cổng bật.
         if _p8_active:
-            _identity_lock = lock.get('t166_identity_lock') or []
-            _p8_key_map = _p8_build_entity_key_map(_identity_lock)
-            _entity_instr = _p8_build_entity_prompt_instruction(_p8_key_map)
-            if _entity_instr:
-                prompt = prompt + '\n\n' + _entity_instr
-            _p8_alignment_method = 'xml'
-
-        note_vi_raw, model_id, err_type = _t73_call_gemini(
-            prompt, source_type='place_note', source_text=note_zh, conn=conn,
-            constitution_hash=lock.get('constitution_hash'))
-        if not note_vi_raw:
-            return jsonify({"ok": False, "error_type": err_type or 'api_error',
-                            "error": "Dịch thất bại — thử lại sau"}), 503
-
-        note_vi = note_vi_raw  # default: raw LLM output
+            return jsonify({"ok": False, "error": "Chế độ P8 pilot không hỗ trợ khi cổng T167 bật"}), 409
+        if not _T167_APP_OK:
+            return jsonify({"ok": False, "error": "Cổng dịch T167 không khả dụng"}), 503
+        # Admin 2026-11-12: nút Dịch dùng Codex thay Groq (Codex không cần key API).
+        res = _t167.translate_unit('place', note_zh, f'dila:{dila_id}', 'codex',
+                                   rules=g_rules, timeout=180)
+        prov = res['provenance']
+        model_id = prov['model_id']
+        if not (res['ok'] and res['write_allowed']):
+            status = res['validation']['status'] if res['validation'] else 'ERROR'
+            return jsonify({"ok": False, "status": status, "rules_version": rv,
+                            "error": res['error'] or f'Cổng không đạt ({status}) — chưa lưu'}), 422
+        note_vi = res['text_vi']
 
         if _p8_active and _p8_key_map:
             # Parse entity XML markers from LLM output
@@ -23256,7 +26683,7 @@ def _t85_get_segments(conn, units):
 
 
 def _t85_translate_unit(conn, u, key, model, total, force):
-    """Dịch 1 unit text_passages bằng Groq, lưu vào translation_segments (T85 v2).
+    """Dịch 1 unit text_passages qua cổng T167 (Codex), lưu vào translation_segments (T85 v2).
     Pattern mirror T96 (/api/segments/translate): queued → translating → done/failed.
     Khi force=True → đánh dấu bản 'done' cũ là superseded, tạo bản mới revision_no+1."""
     import uuid as _uuid
@@ -23290,13 +26717,16 @@ def _t85_translate_unit(conn, u, key, model, total, force):
         f"Đoạn {u['sequence_no']}/{total} — {u['canonical_ref']}:\n{zh}",
         lock, label='đoạn kinh', json_mode=True)
     prompt_version = lock['rules_version'] or 't96v1'
+    # 2026-11-14 (T167 Codex/Groq split): translator_type/provider đổi 'ai_groq'/'groq'
+    # → 'ai_codex'/'codex' — đây là provenance thật (đường dịch dưới đã luôn là codex từ
+    # 2026-11-12; nhãn cũ sai, không phản ánh nhà cung cấp thật sự gọi).
     conn.execute(
         """INSERT INTO translation_segments
            (translation_id, work_id, language, translation_text, translator_type,
             model_name, prompt_version, source_passage_ids, translation_status,
             passage_id, provider, source_original_hash, quality_status, revision_no,
             supersedes_translation_id, created_at, updated_at)
-           VALUES (?, ?, 'vi', '', 'ai_groq', ?, ?, ?, 'queued', ?, 'groq', ?,
+           VALUES (?, ?, 'vi', '', 'ai_codex', ?, ?, ?, 'queued', ?, 'codex', ?,
                    'unreviewed', ?, ?, ?, ?)""",
         (tid, u['work_id'], model, prompt_version, unit_id, unit_id, u['raw_zh_hash'],
          rev, old_tid, now, now)
@@ -23308,22 +26738,19 @@ def _t85_translate_unit(conn, u, key, model, total, force):
             "WHERE translation_id = ?", (now, tid)
         )
         conn.commit()
-        resp = requests.post(
-            GROQ_URL,
-            headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
-            json={'model': model, 'messages': [{'role': 'user', 'content': prompt}],
-                  'temperature': 0.2, 'max_tokens': 1024},
-            timeout=30
-        )
-        result = resp.json()
-        raw_content = result.get('choices', [{}])[0].get('message', {}).get('content', '')
-        vi = None
-        try:
-            vi = _json.loads(raw_content.strip()).get('translation_vi', '').strip()
-        except Exception:
-            vi = raw_content.strip()
-        if not vi:
-            raise ValueError("LLM trả về nội dung rỗng")
+        # T167 bước 5: dịch qua cổng. Chỉ ghi khi PASS (D2); REVIEW/FAIL/lỗi -> 'failed'.
+        if not _T167_APP_OK:
+            raise RuntimeError("Cổng dịch T167 không khả dụng")
+        # Admin 2026-11-12/14: T85 on-demand dùng Codex (không còn Groq) — xem T167-codex-translate-split.
+        res = _t167.translate_unit('passage', zh, f"{u['canonical_ref']}#{u['sequence_no']}",
+                                   'codex', key=key, timeout=30,
+                                   unit_id=unit_id, chunk_range=f"seq {u['sequence_no']}")
+        if not res['ok']:
+            raise ValueError(f"lỗi cổng: {res['error']}")
+        if not res['write_allowed']:
+            raise ValueError(f"cổng {res['validation']['status']}: không ghi (D2)")
+        vi = res['text_vi']
+        model = res['provenance']['model_id']
         conn.execute(
             "UPDATE translation_segments SET translation_text = ?, translation_status = 'done', "
             "model_name = ?, updated_at = ? WHERE translation_id = ?",
@@ -23342,13 +26769,19 @@ def _t85_translate_unit(conn, u, key, model, total, force):
 
 
 def _t85_post_segments(conn, legacy_pid, units, force=False, max_units=40):
-    """POST on-demand cho passage có text_passages: dịch các unit còn thiếu qua Groq,
-    ghi translation_segments, phản chiếu passage.vi_text. Partial khi passage quá dài."""
+    """POST on-demand cho passage có text_passages: dịch các unit còn thiếu qua Codex
+    (qua cổng T167 — xem _t85_translate_unit), ghi translation_segments, phản chiếu
+    passage.vi_text. Partial khi passage quá dài.
+    2026-11-14: gate cũ đòi GROQ_API_KEY đã SAI từ khi đổi sang Codex (2026-11-12) —
+    _t85_translate_unit không còn dùng `key`/`model` để gọi nhà cung cấp (Codex không
+    cần key); đổi điều kiện sang _T167_APP_OK. `key`/`model` giữ lại chỉ để không đổi
+    chữ ký _t85_translate_unit (dùng làm model_name khởi tạo trước khi ghi đè bằng
+    provenance thật của Codex)."""
     cfg = _llm_config_read()
     key = cfg.get('groq_key') or GROQ_KEY
     model = cfg.get('groq_model') or GROQ_MODEL
-    if not key:
-        return jsonify({'ok': False, 'error': 'GROQ_API_KEY chưa cấu hình'}), 503
+    if not _T167_APP_OK:
+        return jsonify({'ok': False, 'error': 'Cổng dịch T167 không khả dụng'}), 503
     total = len(units)
     slice_units = units[:max_units]
     out_units = []
@@ -23409,9 +26842,9 @@ def _t85_post_segments(conn, legacy_pid, units, force=False, max_units=40):
 
 @app.route('/daoanh/api/passage/<passage_id>/translate', methods=['GET', 'POST'])
 def api_passage_translate(passage_id):
-    """GET = cache-only, POST = cache + Groq call on miss (T85).
+    """GET = cache-only, POST = cache + Codex call on miss (T85).
     Passage có text_passages (schema T94/T95) → dịch qua translation_segments (SSOT).
-    Passage chưa có text_passages → dịch TOÀN PHẦN passage bằng Groq (legacy, vi_text)."""
+    Passage chưa có text_passages → dịch TOÀN PHẦN passage qua cổng T167 (legacy, vi_text)."""
     conn = get_db_connection()
     try:
         p = conn.execute(
@@ -23429,11 +26862,14 @@ def api_passage_translate(passage_id):
             body = request.get_json(silent=True) or {}
             return _t85_post_segments(conn, passage_id, units, bool(body.get('force')))
         # --- Legacy fallback: passage chưa có text_passages (vd T51n2076) ---
-        # Dịch TOÀN PHẦN passage bằng Groq (giữ hành vi endpoint cũ /daoanh/api/passage/<int>/translate)
-        # + cache bằng passage.vi_text. force=True → bỏ qua cached, dịch lại.
-        cfg = _llm_config_read()
-        key = cfg.get('groq_key') or GROQ_KEY
-        model = cfg.get('groq_model') or GROQ_MODEL
+        # Dịch TOÀN PHẦN passage qua cổng T167 (Codex) (giữ hành vi endpoint cũ
+        # /daoanh/api/passage/<int>/translate) + cache bằng passage.vi_text.
+        # force=True → bỏ qua cached, dịch lại.
+        # 2026-11-14 (T167 Codex/Groq split): nhánh này TRƯỚC ĐÓ gọi Groq TRỰC TIẾP
+        # qua requests.post, không qua cổng t167_gateway và KHÔNG đọc cờ nào — lỗ hổng
+        # phát hiện khi audit đường dịch (mọi đường dịch phải luôn là Codex). Đã chuyển
+        # sang _t167.translate_unit(..., 'codex', ...) cho nhất quán với nhánh text_passages
+        # (_t85_translate_unit) ở trên. Xem docs/<slug>_REPORT.md.
         body = request.get_json(silent=True) or {}
         force = bool(body.get('force'))
         cached_vt = None
@@ -23455,27 +26891,16 @@ def api_passage_translate(passage_id):
                 "ok": True, "mode": "legacy", "from_cache": True,
                 "vi_text": cached_vt, "translation_id": None, "status": "cached",
             })
-        if not key:
-            return jsonify({'ok': False, 'error': 'GROQ_API_KEY chưa cấu hình'}), 503
+        if not _T167_APP_OK:
+            return jsonify({'ok': False, 'error': 'Cổng dịch T167 không khả dụng'}), 503
         preview = raw_text[:4000]
-        try:
-            # T123 — Style Constitution unified builder (thay system tĩnh _BUDDHIST_SYSTEM_PROMPT)
-            prompt = _t73_build_style_prompt(preview, _t73_style_lock(conn, source_text=preview),
-                                             label='passage')
-            resp = requests.post(
-                GROQ_URL,
-                headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
-                json={'model': model,
-                      'messages': [{'role': 'user', 'content': prompt}],
-                      'temperature': 0.1, 'max_tokens': 2048},
-                timeout=30
-            )
-            result = resp.json()
-        except Exception as e:
-            return jsonify({"ok": False, "error": f"Groq error: {str(e)}"}), 500
-        if not result.get('choices'):
-            return jsonify({'ok': False, 'error': f'Groq API lỗi: {result.get("error", {}).get("message", "unknown")}'}), 500
-        vi_text = result['choices'][0]['message']['content'].strip()
+        res = _t167.translate_unit('passage', preview, f'passage:{passage_id}', 'codex', timeout=60)
+        if not res['ok']:
+            return jsonify({"ok": False, "error": f"Dịch thất bại: {res['error']}"}), 503
+        if not res['write_allowed']:
+            status = res['validation']['status'] if res['validation'] else 'ERROR'
+            return jsonify({"ok": False, "error": f'Cổng không đạt ({status})'}), 503
+        vi_text = res['text_vi']
         if not vi_text:
             return jsonify({"ok": False, "error": "Dịch thất bại — kết quả rỗng"}), 500
         conn.execute(
@@ -25732,15 +29157,16 @@ def api_segments_list(canonical_ref):
 @app.route('/daoanh/api/segments/translate', methods=['POST'])
 def api_segment_translate():
     """POST /daoanh/api/segments/translate
-    Dịch 1 segment text_passages bằng Groq. Lưu vào translation_segments.
+    Dịch 1 segment text_passages qua cổng T167 (Codex). Lưu vào translation_segments.
     Body: {"passage_id": "daoanh:cbeta:T50n2060:0457a:p0001"}
     Dedup: nếu đã có bản dịch status=done thì trả ngay, không gọi API.
+    2026-11-14 (T167 Codex/Groq split): route T96 này TRƯỚC ĐÓ gọi Groq TRỰC TIẾP qua
+    requests.post, không qua cổng t167_gateway và KHÔNG đọc cờ nào — lỗ hổng phát hiện
+    khi audit đường dịch. Đã chuyển sang _t167.translate_unit(..., 'codex', ...) như
+    T85 (_t85_translate_unit) để nhất quán.
     """
-    cfg = _llm_config_read()
-    _groq_key = cfg.get('groq_key') or GROQ_KEY
-    _groq_model = cfg.get('groq_model') or GROQ_MODEL
-    if not _groq_key:
-        return jsonify({'ok': False, 'error': 'GROQ_API_KEY chưa cấu hình'}), 503
+    if not _T167_APP_OK:
+        return jsonify({'ok': False, 'error': 'Cổng dịch T167 không khả dụng'}), 503
     body = request.get_json(silent=True) or {}
     passage_id = (body.get('passage_id') or '').strip()
     if not passage_id:
@@ -25792,52 +29218,28 @@ def api_segment_translate():
                (translation_id, work_id, language, translation_text, translator_type,
                 model_name, prompt_version, source_passage_ids, translation_status,
                 passage_id, created_at, updated_at)
-               VALUES (?, ?, 'vi', '', 'ai_groq', ?, 't96v1', ?, 'queued', ?, ?, ?)""",
-            (tid, seg['work_id'], _groq_model, passage_id, passage_id, now, now)
+               VALUES (?, ?, 'vi', '', 'ai_codex', 'codex-cli', 't96v1', ?, 'queued', ?, ?, ?)""",
+            (tid, seg['work_id'], passage_id, passage_id, now, now)
         )
         conn.commit()
-        # Gọi Groq
-        total_count = conn.execute(
-            "SELECT COUNT(*) FROM text_passages WHERE canonical_ref = ?",
-            (seg['canonical_ref'],)
-        ).fetchone()[0]
-        prompt = (
-            f"Bạn là dịch giả Hán-Việt chuyên ngành Phật học. Dịch đoạn Hán văn sau sang tiếng Việt.\n\n"
-            f"Quy tắc:\n"
-            f"- Chỉ dịch đoạn này, không giải thích thêm\n"
-            f"- Giữ nguyên tên riêng Hán-Việt phổ thông (Thiếu Lâm, Bồ Đề Đạt Ma, Huyền Trang, v.v.)\n"
-            f"- Không dịch ID hay mã kỹ thuật\n"
-            f"- Trả về JSON: {{\"translation_vi\": \"...\"}}\n\n"
-            f"Đoạn {seg['sequence_no']}/{total_count} — {seg['canonical_ref']}:\n{zh_text}"
-        )
         try:
             conn.execute(
                 "UPDATE translation_segments SET translation_status='translating', updated_at=? "
                 "WHERE translation_id=?", (datetime.now().isoformat(), tid)
             )
             conn.commit()
-            import json as _json
-            resp = requests.post(
-                GROQ_URL,
-                headers={'Authorization': f'Bearer {_groq_key}', 'Content-Type': 'application/json'},
-                json={'model': _groq_model, 'messages': [{'role': 'user', 'content': prompt}],
-                      'temperature': 0.2, 'max_tokens': 1024},
-                timeout=30
-            )
-            result = resp.json()
-            raw_content = result.get('choices', [{}])[0].get('message', {}).get('content', '')
-            vi_text = None
-            try:
-                parsed = _json.loads(raw_content.strip())
-                vi_text = parsed.get('translation_vi', '').strip()
-            except Exception:
-                vi_text = raw_content.strip()
-            if not vi_text:
-                raise ValueError("LLM trả về nội dung rỗng")
+            res = _t167.translate_unit('passage', zh_text, passage_id, 'codex', timeout=30,
+                                       unit_id=seg['work_id'], chunk_range=f"seq {seg['sequence_no']}")
+            if not res['ok']:
+                raise ValueError(f"lỗi cổng: {res['error']}")
+            if not res['write_allowed']:
+                raise ValueError(f"cổng {res['validation']['status']}: không ghi (D2)")
+            vi_text = res['text_vi']
+            model_id = res['provenance']['model_id']
             conn.execute(
                 "UPDATE translation_segments SET translation_text=?, translation_status='done', "
                 "model_name=?, updated_at=? WHERE translation_id=?",
-                (vi_text, _groq_model, datetime.now().isoformat(), tid)
+                (vi_text, model_id, datetime.now().isoformat(), tid)
             )
             conn.commit()
             return jsonify({
@@ -25845,7 +29247,7 @@ def api_segment_translate():
                 'passage_id': passage_id,
                 'translation_id': tid,
                 'translation_vi': vi_text,
-                'model_name': _groq_model,
+                'model_name': model_id,
                 'status': 'done',
             })
         except Exception as e:
@@ -25856,7 +29258,7 @@ def api_segment_translate():
             )
             conn.commit()
             app.logger.error(f"[T96] translate segment {passage_id} failed: {e}")
-            return jsonify({'ok': False, 'error': f'Groq error: {str(e)}', 'passage_id': passage_id}), 500
+            return jsonify({'ok': False, 'error': f'Lỗi dịch: {str(e)}', 'passage_id': passage_id}), 500
     finally:
         conn.close()
 
@@ -26162,7 +29564,16 @@ def _t126_build_qa_prompt(question, evidence, entities, lock):
 
 
 def _t126_call_groq(prompt):
-    """Gọi Groq QA. Trả về (text, model, error) — error None=ok."""
+    """Gọi Groq QA. Trả về (text, model, error) — error None=ok.
+    2026-11-14 (T167 Codex/Groq split): "chức năng khác" (hỏi đáp công khai
+    /daoanh/api/daitang/qa, KHÔNG có kiểm tra đăng nhập) — điều khiển bằng CẢ
+    HAI cờ: chỉ gọi Groq khi LEGACY_GROQ_FEATURES=1 VÀ LEGACY_LLM_DISABLED
+    không chặn (=0) — mặc định cả hai đều tắt nên hàm này vẫn tắt.
+    CẢNH BÁO: route này không có auth — bật cả hai cờ sẽ tiêu quota Groq cho
+    MỌI người gọi được route công khai; chưa có giới hạn, Admin chưa chọn
+    cách bảo vệ (xem báo cáo T167-codex-translate-split)."""
+    if (not LEGACY_GROQ_FEATURES) or LEGACY_LLM_DISABLED:
+        return None, None, 'legacy_llm_disabled'
     cfg = _llm_config_read()
     key = cfg.get('groq_key') or GROQ_KEY
     model = cfg.get('groq_model') or GROQ_MODEL
@@ -26993,8 +30404,11 @@ def admin_list_lineages():
     """Trả danh sách tông phái và Khai Tổ từ bảng lineage_founders."""
     try:
         conn = get_db()
+        # BUG-059 Phiên 5 (2026-11-21, Admin chốt): thêm khai_to_id vào SELECT
+        # + JSON trả về — admin cần thấy ID DILA thật (hay slug nội bộ chưa
+        # đổi) của từng Khai Tổ để kiểm/đối chiếu, không đổi logic nào khác.
         rows = conn.execute("""
-            SELECT lineage_name, khai_to_name_vi, khai_to_gen, lineage_key
+            SELECT lineage_name, khai_to_name_vi, khai_to_gen, lineage_key, khai_to_id
             FROM lineage_founders
             ORDER BY khai_to_gen ASC
         """).fetchall()
@@ -27093,7 +30507,8 @@ def admin_run_etl_gen():
         result = _sp.run(
             ['python', script],
             capture_output=True, text=True, timeout=120,
-            cwd=_os.path.dirname(__file__)
+            cwd=_os.path.dirname(__file__),
+            creationflags=getattr(_sp, 'CREATE_NO_WINDOW', 0)  # không bung console (fix popup)
         )
         if result.returncode != 0:
             return jsonify({"ok": False, "error": result.stderr[-500:]}), 500
@@ -27256,6 +30671,10 @@ app.register_blueprint(create_ttl_profile_blueprint(
 # T275: chuỗi neo số đời lấy từ TTL local (chỉ đọc, không ghi DB).
 from api_ttl_anchor import create_ttl_anchor_blueprint
 app.register_blueprint(create_ttl_anchor_blueprint(os.path.dirname(__file__), get_db_connection))
+
+# T380: số đời nhập tay (Admin) cho người chưa có số đời theo code.
+from api_manual_generation import create_manual_generation_blueprint
+app.register_blueprint(create_manual_generation_blueprint(os.path.dirname(__file__), get_db_connection))
 
 # ─────────────── T445: Wizard endpoints (B0-B9) ───────────────
 # NOTE: WebSocket real-time monitoring was specified but not implemented.

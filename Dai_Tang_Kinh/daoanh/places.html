@@ -94,6 +94,15 @@
 .dt-resizer{width:6px;flex-shrink:0;background:var(--da-border);cursor:col-resize;transition:background .15s;position:relative;z-index:1}
 .dt-resizer:hover,.dt-resizer.dragging{background:var(--da-gold)}
 .dt-resizer::after{content:'';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:2px;height:32px;border-radius:2px;background:rgba(255,255,255,.18)}
+/* fix_left_panel_resize (2026-11-16): handle kéo resize Panel trái (aside.pp-sidebar) / Center (main) */
+.da-left-resizer{width:6px;flex-shrink:0;cursor:col-resize;user-select:none;touch-action:none;background:transparent;position:relative;z-index:50;transition:background .15s}
+.da-left-resizer:hover,.da-left-resizer.dragging{background:var(--da-gold)}
+.da-left-resizer:focus-visible{outline:2px solid var(--da-gold);outline-offset:-2px;background:var(--da-gold)}
+.da-left-resizer::after{content:'';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:2px;height:32px;border-radius:2px;background:rgba(255,255,255,.18)}
+.pp-sidebar.sidebar-collapsed + .da-left-resizer{display:none}
+body.da-resizing-left{cursor:col-resize!important}
+body.da-resizing-left,body.da-resizing-left *{user-select:none!important}
+@media(max-width:680px){.da-left-resizer{display:none}}
 .dt-pane-hd{display:flex;align-items:center;justify-content:space-between;padding:7px 14px;background:var(--da-panel);border-bottom:1px solid var(--da-border);flex-shrink:0;gap:8px}
 .dt-pane-body{flex:1;overflow-y:auto;padding:14px;scrollbar-width:thin;scrollbar-color:var(--da-border) transparent}
 .dt-pane-body::-webkit-scrollbar{width:4px}
@@ -198,6 +207,22 @@
 .qa-text .qa-question{--qa-accent:var(--accent-question)}
 .qa-text .qa-answer{--qa-accent:var(--accent-answer)}
 @media(max-width:639px){.qa-text{font-size:15px;max-width:100%;margin:16px auto;padding:0 4px}.qa-text .qa-turn{padding-left:.7rem}}
+/* T_LINEAGE_LIGHT_BG (2026-11-13, sửa lại cùng ngày): bản trước ở đây ĐỊNH NGHĨA
+   LẠI CỨNG các biến --pp-dark-bg/--da-*/--edge-* trên #lineage-main-panel và
+   #lineage-content, LUÔN sáng bất kể nút Toggle theme (ref #themeBtn, xem
+   script "Theme toggle (sáng/tối)" cuối file) đang ở trạng thái nào — vì
+   selector ID có specificity cao hơn :root[data-theme], nên khi bấm lại nút
+   về tối, tab Truyền Thừa vẫn kẹt sáng. Admin xác nhận yêu cầu THẬT là:
+   chọn sáng → Truyền Thừa sáng; chọn tối → Truyền Thừa vẫn tối (không phải
+   luôn-sáng cố định). Đã xoá bỏ block ép cứng này vì KHÔNG CẦN THIẾT —
+   --pp-dark-bg (dòng 23-26) và --da-bg/--da-* (styles/daoanh-design.css,
+   :root mặc định + :root:not([data-theme="light"]) + :root[data-theme="dark"])
+   đã tự đổi đúng theo [data-theme] trên <html> rồi; đã xác minh trực tiếp
+   bằng JS trên trình duyệt (getComputedStyle) — panel/sidebar/header/inspector
+   của Truyền Thừa đều chuyển sáng đúng khi bật light. Phần CÒN THIẾU duy nhất
+   là #lineage-canvas hard-code nền #0a1422 (không đọc biến nào) — xem fix
+   var(--da-bg,#0a1422) ở phần tử #lineage-canvas bên dưới và trong JS resetLineageView
+   (tìm "cv.style.background"). */
 </style></head>
 <body class="overflow-hidden" style="display:flex;flex-direction:column;height:100vh">
     <nav data-nav style="height:70px;background:#020617;border-bottom:1px solid rgba(255,255,255,0.05);display:flex;align-items:center;justify-content:space-between;padding:0 32px;z-index:1001;position:relative;flex-shrink:0">
@@ -550,11 +575,7 @@
           <div id="persons-content" style="display:none;padding:0 16px 24px"></div>
         </div>
         <div class="da-tab-panel" id="tp-lineage" style="display:none;display:flex;flex-direction:column;height:100%">
-          <div id="lineage-placeholder" style="padding:32px 24px;text-align:center;color:var(--da-muted);font-size:13px">
-            <div style="font-size:15px;color:var(--da-text);margin-bottom:8px">Chưa có tăng nhân được chọn</div>
-            <div>Chọn một tăng nhân tại tab Nhân Vật để xem pháp hệ truyền thừa.</div>
-            <button id="lineage-go-persons" onclick="window._goTab && window._goTab('persons')" style="margin-top:14px;font-size:12px;color:#1a1a28;background:var(--da-gold,#ad7c1c);border:none;border-radius:6px;padding:8px 16px;cursor:pointer;font-weight:700">Tới tab Nhân Vật</button>
-          </div>
+          <div id="lineage-placeholder" style="display:none;padding:32px 24px;text-align:center;color:var(--da-muted);font-size:13px"></div>
           <!-- Picker nhân vật — hiện khi có địa danh, ở place mode -->
           <div id="lineage-picker-panel" style="display:none;flex:1;overflow-y:auto;padding:0 0 16px"></div>
           <!-- Sidebar trái: filter / search / quicklist — hiện khi đã chọn người -->
@@ -562,12 +583,26 @@
             <div id="lineage-sidebar" style="border:1px solid var(--da-border);border-radius:8px;background:var(--da-card);padding:12px">
               <div style="font-size:15px;font-weight:800;color:var(--da-text);margin-bottom:6px" id="lineage-sidebar-title">Pháp hệ truyền thừa</div>
               <!-- T232: số đời inline (từ places-generation-v2.js, thay corner panel) -->
+              <!-- fix_lineage22_duplicate_text (2026-11-15): đã bỏ dòng tiêu đề tĩnh
+                   "Pháp mạch · theo từng hệ truyền thừa" theo yêu cầu Admin — nội dung dòng
+                   này + dòng "Chưa xác định số đời: ..." (sinh động trong
+                   admin/places-generation-v2.js) bị coi là dư thừa ở vị trí ngay dưới tiêu đề
+                   "Pháp hệ · ..." khi popup "❓ Chú giải" đã có đủ "Cách đọc cây truyền thừa".
+                   Vẫn giữ #lineage-gen-v2-body để hiển thị "Truyền Thừa X · Đời thứ N" (thông
+                   tin số đời hữu ích) khi tính được — xem renderInto() trong file JS đó. -->
               <div id="lineage-gen-v2-inline" style="display:none;margin-bottom:8px;padding-bottom:10px;border-bottom:1px solid var(--da-border)">
-                <div style="font-size:10px;font-weight:700;color:var(--da-muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:5px">Pháp mạch · theo từng hệ truyền thừa</div>
                 <div id="lineage-gen-v2-body"></div>
               </div>
-              <!-- T410 (2026-10-19): "Cách đọc cây truyền thừa" — MÀU THEO NGUỒN -->
-              <div id="lineage-edge-legend" style="margin:10px 0 5px;padding:8px 9px;border:1px solid var(--da-border);border-radius:6px;background:var(--da-panel,#0b1220)">
+              <!-- T410 (2026-10-19): "Cách đọc cây truyền thừa" — MÀU THEO NGUỒN.
+                   remove_left_panel_legend_text (2026-11-16): ẨN khối này khỏi Panel trái
+                   bằng display:none (không xóa DOM) để tiết kiệm không gian theo yêu cầu
+                   Admin. KHÔNG xóa hẳn vì _t410RenderEdgeLegend() (xem ~dòng 6828) đọc
+                   div:nth-child(2)/(3) của #lineage-edge-legend và #lineage-edge-warning
+                   bên trong làm NGUỒN SỰ THẬT DUY NHẤT để copy nội dung sang popup nổi
+                   "❓ Chú giải" (#lineage-edge-legend-float / -body / -warning-float) —
+                   xóa DOM sẽ làm popup mất nội dung. Nội dung/text giữ nguyên, chỉ không
+                   hiển thị trong Panel trái nữa. -->
+              <div id="lineage-edge-legend" style="display:none;margin:10px 0 5px;padding:8px 9px;border:1px solid var(--da-border);border-radius:6px;background:var(--da-panel,#0b1220)">
                 <div style="font-size:11px;font-weight:700;color:var(--da-muted);margin:0 0 6px;text-transform:uppercase;letter-spacing:.05em">Cách đọc cây truyền thừa</div>
                 <div style="display:flex;flex-direction:column;gap:5px;font-size:11.5px;color:var(--da-text);line-height:1.45">
                   <div style="display:flex;align-items:center;gap:7px">
@@ -596,7 +631,7 @@
                   </div>
                 </div>
                 <div style="margin-top:6px;font-size:10.5px;color:var(--da-muted)">Trục tổ sư chính chỉ vẽ <b>dày nét hơn</b> — không dùng màu riêng.</div>
-                <div id="lineage-edge-warning" style="margin-top:7px;font-size:11px;color:#fbbf24"></div>
+                <div id="lineage-edge-warning" style="margin-top:7px;font-size:11px;color:var(--da-amber,#fbbf24)"></div>
               </div>
               <div id="lineage-quicklist" style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:10px"></div>
               <!-- T410: đã gỡ legend cũ (màu theo số nguồn) — thay bằng "Cách đọc cây truyền thừa" -->
@@ -686,6 +721,11 @@
         </div>
           </div><!-- /da-tab-scroll -->
         </aside>
+        <!-- fix_left_panel_resize (2026-11-16): handle kéo resize Panel trái (240–640px, mặc định 360px).
+             Center (main, flex:1) co/giãn theo; Panel phải (#lineage-inspector) không đổi. -->
+        <div id="left-panel-resizer" class="da-left-resizer" role="separator" aria-orientation="vertical"
+             aria-label="Kéo để đổi kích thước panel trái" aria-valuemin="240" aria-valuemax="640" aria-valuenow="360"
+             tabindex="0" title="Kéo để đổi kích thước panel trái (mũi tên trái/phải khi focus)"></div>
         <main style="flex:1;display:flex;flex-direction:column;min-height:0;position:relative">
           <!-- Sidebar toggle tab — góc 1h của panel trái, works for Nexus + Truyền Thừa tabs -->
           <button id="sidebar-toggle-btn" onclick="_toggleMainSidebar()" title="Ẩn/hiện panel danh sách" style="position:absolute;top:8px;left:0;z-index:300;background:var(--da-card);border:1px solid var(--da-border);border-left:none;border-radius:0 4px 4px 0;color:var(--da-muted);cursor:pointer;font-size:13px;padding:5px 8px;line-height:1;white-space:nowrap">◀</button>
@@ -714,9 +754,17 @@
                   <button data-ts="ttl" class="lineage-tree-btn" style="background:transparent;color:var(--da-muted);border:none;padding:6px 11px;cursor:pointer">Cây TTL</button>
                   <button data-ts="overlay" class="lineage-tree-btn" style="background:transparent;color:var(--da-muted);border:none;padding:6px 11px;cursor:pointer">Chồng cây</button>
                 </div>
+                <!-- T523-lineage22 (2026-11-10): nút tổng quan 22 dòng thiền — độc lập với luồng
+                     chọn tăng nhân (không nằm trong #lineage-mode nên không bị disable khi
+                     chưa chọn người). Dữ liệu tĩnh: /daoanh/static/data/lineage22.json. -->
+                <button id="lineage-22-btn" title="Xem tổng quan 22 dòng thiền Việt Nam (dữ liệu tĩnh)" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:6px 11px;cursor:pointer;margin-left:8px;font-weight:700">🌳 22 Dòng Thiền</button>
                 <button id="lineage-fit" title="Vừa khung" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:4px 9px;cursor:pointer">⤢ Fit</button>
                 <button id="lineage-center" title="Canh giữa tăng nhân đang chọn" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:4px 9px;cursor:pointer">◎ Tâm</button>
                 <button id="lineage-fullscreen" title="Toàn màn hình" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:4px 9px;cursor:pointer">⛶</button>
+                <!-- T523-lineage22-layout2 (2026-11-12): nút hiện/ẩn khối "Cách đọc cây truyền thừa"
+                     nổi trên canvas — mặc định ẨN (xem #lineage-edge-legend-float display:none
+                     ở dưới) để đỡ che cây; Admin bấm nút này khi cần xem lại chú giải màu. -->
+                <button id="lineage-legend-toggle-btn" title="Hiện/ẩn chú giải Cách đọc cây truyền thừa" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:4px 9px;cursor:pointer">❓ Chú giải</button>
                 <span style="flex:1"></span>
                 <button id="lineage-toggle-right" title="Ẩn/hiện panel chi tiết bên phải" style="font-size:11px;color:var(--da-muted);background:var(--da-card);border:1px solid var(--da-border);border-radius:4px;padding:4px 9px;cursor:pointer">Chi tiết ▶</button>
               </div>
@@ -726,21 +774,25 @@
               <!-- Breadcrumb + summary header (T140) -->
               <div id="lineage-header" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 14px;border-bottom:1px solid var(--da-border);flex-shrink:0;font-size:11px;background:rgba(173,124,28,.06);color:var(--da-text);min-height:28px;box-sizing:border-box"></div>
               <!-- Alias-resolve banner: shown when user searched by appellation ≠ canonical name -->
-              <div id="aliasResolveLineageBanner" hidden style="padding:6px 14px;background:#f59e0b18;border-bottom:1px solid #f59e0b40;font-size:11px;color:#f59e0b;line-height:1.5;flex-shrink:0"></div>
+              <div id="aliasResolveLineageBanner" hidden style="padding:6px 14px;background:#f59e0b18;border-bottom:1px solid #f59e0b40;font-size:11px;color:var(--da-amber,#f59e0b);line-height:1.5;flex-shrink:0"></div>
               <!-- From-place context banner: shown when lineage opened from entity tab persons list -->
-              <div id="lineageFromPlaceBanner" hidden style="padding:5px 14px;background:#3a9e6e18;border-bottom:1px solid #3a9e6e40;font-size:10px;color:#5dbf88;line-height:1.5;flex-shrink:0"></div>
+              <div id="lineageFromPlaceBanner" hidden style="padding:5px 14px;background:#3a9e6e18;border-bottom:1px solid #3a9e6e40;font-size:10px;color:var(--da-green,#5dbf88);line-height:1.5;flex-shrink:0"></div>
               <!-- Canvas + Inspector row. T410: wrapper này là containing block cho chú thích nổi -->
               <div style="flex:1;display:flex;min-height:0;position:relative">
-                <div id="lineage-canvas" style="flex:1;min-width:0;background:#0a1422;position:relative;overflow:hidden"></div>
+                <div id="lineage-canvas" style="flex:1;min-width:0;background:var(--da-bg,#0a1422);position:relative;overflow:hidden"></div>
                 <!-- T410 (2026-10-19): chú thích nổi trên giao diện cây (thu gọn/mở được, không che nút).
                      ĐẶT NGOÀI #lineage-canvas vì code cũ gán canvas.innerHTML = '' ở mỗi lần render
                      (xem 6326/6340/6794/7887/8417/8426) — đặt bên trong sẽ bị xoá mất. -->
-                <div id="lineage-edge-legend-float" style="position:absolute;left:10px;bottom:10px;z-index:8;max-width:290px;background:var(--da-card,#0b1220ee);border:1px solid var(--da-border);border-radius:8px;padding:6px 8px;font-size:11px;box-shadow:0 4px 14px rgba(0,0,0,.35)">
+                <div id="lineage-edge-legend-float" style="display:none;position:absolute;left:10px;bottom:10px;z-index:8;max-width:290px;background:var(--da-card,#0b1220ee);border:1px solid var(--da-border);border-radius:8px;padding:6px 8px;font-size:11px;box-shadow:0 4px 14px rgba(0,0,0,.35)">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
                     <span style="font-weight:700;color:var(--da-muted);text-transform:uppercase;letter-spacing:.05em;font-size:10.5px">Cách đọc cây truyền thừa</span>
                     <button id="lineage-edge-legend-toggle" style="background:none;border:1px solid var(--da-border);border-radius:4px;color:var(--da-text);font-size:10px;padding:1px 6px;cursor:pointer">–</button>
                   </div>
                   <div id="lineage-edge-legend-body" style="margin-top:6px"></div>
+                  <!-- fix_popup_legend_content (2026-11-15): mirror #lineage-edge-warning (mục 8,
+                       cảnh báo đồng thuận) từ Panel trái vào popup nổi — cùng 1 nguồn dữ liệu,
+                       không hard-code lại câu chữ. Xem _t410RenderEdgeLegend(). -->
+                  <div id="lineage-edge-warning-float" style="margin-top:7px;font-size:11px;color:var(--da-amber,#fbbf24);overflow-wrap:break-word"></div>
                 </div>
                 <div id="lineage-inspector" style="flex:0 0 300px;border-left:1px solid var(--da-border);background:var(--da-card);display:flex;flex-direction:column;min-height:0;align-self:stretch">
                   <div style="flex:1 1 50%;min-height:0;overflow-y:auto;padding:12px;box-sizing:border-box">
@@ -1244,7 +1296,7 @@
             ['cbeta','daitang','graph','persons','lineage','timeline','giaoly','thuvien','nghile','giaoduc','sukien','bandoo','dulieu','hinhanh','nghethuat'].forEach(t => {
                 const ph = document.getElementById(t + '-placeholder');
                 const ct = document.getElementById(t + '-content');
-                if (ph) { ph.style.display = ''; ph.textContent = t === 'lineage' ? 'Chọn 1 tăng nhân (tab Nhân Vật) để xem phả hệ truyền thừa.' : 'Đang tải...'; }
+                if (ph && t !== 'lineage') { ph.style.display = ''; ph.textContent = 'Đang tải...'; }
                 // graph-content/lineage-content have persistent child elements
                 // (canvas/empty divs) that render*Tab() reuse — clearing innerHTML
                 // would delete them before the renderer runs. Only innerHTML-reset
@@ -2511,12 +2563,7 @@ function loadTabData(tab, placeId) {
                 fetch(baseUrl + '/daoanh/api/places/' + placeId + '/persons')
                     .then(r => r.json()).then(renderPersonsTab).catch(() => {});
             } else if (tab === 'lineage') {
-                if (_currentEntityType !== 'person') {
-                    const ph = document.getElementById('lineage-placeholder');
-                    if (ph) { ph.style.display = ''; ph.textContent = 'Chọn 1 tăng nhân ở tab 🧑 Nhân Vật để xem phả hệ truyền thừa.'; }
-                } else {
-                    loadLineageTree(placeId);
-                }
+                if (_currentEntityType === 'person') loadLineageTree(placeId);
             } else if (tab === 'nexus') {
                 // Nexus hoạt động cho cả địa danh lẫn tăng nhân (event-centric).
                 const entType = _currentEntityType || 'place';
@@ -2586,7 +2633,7 @@ function loadTabData(tab, placeId) {
             ['cbeta','graph','persons','lineage','timeline'].forEach(t => {
                 const ph = document.getElementById(t + '-placeholder');
                 const ct = document.getElementById(t + '-content');
-                if (ph) { ph.style.display = ''; ph.textContent = t === 'lineage' ? 'Đang tải...' : 'Không áp dụng cho tăng nhân — xem tab 🌳 Truyền Thừa.'; }
+                if (ph && t !== 'lineage') { ph.style.display = ''; ph.textContent = 'Không áp dụng cho tăng nhân — xem tab 🌳 Truyền Thừa.'; }
                 if (ct) { ct.style.display = 'none'; if (t !== 'graph' && t !== 'lineage') ct.innerHTML = ''; }
             });
             if (_graphNetwork) { _graphNetwork.destroy(); _graphNetwork = null; }
@@ -6183,7 +6230,12 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             // Prefer TTL verified formal name when available
             var base;
             if (n.display_name && n.display_name.is_formal_name && n.display_name.primary)
-                base = n.display_name.primary;
+                // Task 2026-11-26: panel (tiêu đề "Pháp hệ · …") đọc panel_label
+                // (tên 4 chữ tính từ DILA alt_names, KHÔNG copy nhãn TTL) nếu
+                // backend đã gắn; không có thì fallback về primary như cũ. Cây/
+                // canvas KHÔNG đọc hàm này cho nhãn node (xem TREE_LABEL — vẫn
+                // giữ nguyên primary), nên 2 nơi vẫn tách bạch.
+                base = n.display_name.panel_label || n.display_name.primary;
             else
                 base = _fmtPersonName(n.name_zh, n.name_vi) || n.id;
             // T507: CHỈ tab Cây TTL — đánh dấu nhân vật chưa có tên đầy đủ 4 chữ TTL.
@@ -6202,12 +6254,20 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
         // fetch /ancestor-spine (server đi bộ teacher-chain tới hết, lọc rejected, safety 80 hops)
         // → merge các node/edge chưa có vào st.nodes/st.edges → renderer vẽ trọn chuỗi.
         // break_reason: 'root' (hết thầy) | 'rejected' (mạch thiếu cạnh xác minh) | 'safety' (giới hạn hops).
+        // BUG (2026-11-26): spine phải theo ĐÚNG nguồn cây đang xem (Cây DILA/Marcus/TTL/overlay),
+        // không trộn cạnh 1 nguồn của nguồn khác. Trả chuỗi query tương ứng với _currentTreeSource.
+        function _lineageSpineTreeQuery() {
+            const src = (typeof window._currentTreeSource !== 'undefined') ? window._currentTreeSource : 'consensus';
+            if (src === 'overlay') return '&overlay=1';
+            if (src && src !== 'consensus') return '&trees=' + encodeURIComponent(src);
+            return '';
+        }
         async function _lineageMergeAncestorSpine(pid) {
             const st = _lineageState;
             if (!st || !st.d || !pid) return;
             let sp = null;
             try {
-                const r = await fetch('/daoanh/api/monk/' + encodeURIComponent(pid) + '/ancestor-spine?max_hops=80');
+                const r = await fetch('/daoanh/api/monk/' + encodeURIComponent(pid) + '/ancestor-spine?max_hops=80' + _lineageSpineTreeQuery());
                 sp = await r.json();
             } catch (e) { sp = null; }
             if (!sp || !sp.ok) { st._spine = { break_reason: 'error', ancestors: [], has_more_up: false }; return; }
@@ -6241,7 +6301,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             if (!st || st._ancFetching) return;
             st._ancFetching = true;
             try {
-                const r = await fetch('/daoanh/api/monk/' + encodeURIComponent(topId) + '/ancestor-spine?max_hops=1');
+                const r = await fetch('/daoanh/api/monk/' + encodeURIComponent(topId) + '/ancestor-spine?max_hops=1' + _lineageSpineTreeQuery());
                 const sp = await r.json();
                 if (!sp || !sp.ok) { st._spine = { break_reason: 'error', has_more_up: false }; return; }
                 const nm = st.nodes || (st.nodes = {});
@@ -6259,6 +6319,48 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 st._spine = { break_reason: 'error', has_more_up: false };
             } finally {
                 st._ancFetching = false;
+            }
+        }
+
+        // BUG (2026-11-13, Admin "Hi Vận không có dấu +"): node còn đệ tử đời sau (API
+        // lineage-tree đã trả has_more_down=true, app.py :7481 / :7360-7361) nhưng ở
+        // biên độ sâu depth===down của BFS nên cạnh đệ tử thật CHƯA nằm trong st.edges —
+        // _ftHasKids trước đây chỉ đọc kidsOf (dựng từ st.edges) nên không hiện "+" (VD
+        // Hi Vận A000490, 12 đệ tử DILA thật trong v_tree_dila, đã kiểm trực tiếp DB/API).
+        // Hàm này tải ĐÚNG 1 đời con của nodeId (up=0&down=1, giữ nguyên tree source đang
+        // chọn — dila/marcus/ttl/overlay/consensus), merge vào st.nodes/st.edges (dedup
+        // theo from/to/direction, cùng cách _lineageFetchOneMoreAncestor làm cho chiều
+        // lên) — không centerLineageOn, không mất cây đang dựng. Caller (onNodeClick)
+        // tự expanded.add(nodeId) + rerender().
+        async function _lineageFetchOneMoreGenDown(nodeId) {
+            const st = _lineageState;
+            if (!st || st._genFetching) return false;
+            st._genFetching = true;
+            try {
+                let treeParams = 'up=0&down=1&include_single=1';
+                if (typeof window._currentTreeSource !== 'undefined' && window._currentTreeSource !== 'consensus') {
+                    if (window._currentTreeSource === 'overlay') treeParams += '&overlay=1';
+                    else treeParams += '&trees=' + window._currentTreeSource;
+                }
+                const r = await fetch('/daoanh/api/monk/' + encodeURIComponent(nodeId) + '/lineage-tree?' + treeParams);
+                const d = await r.json();
+                if (!d || !d.ok) return false;
+                const nm = st.nodes || (st.nodes = {});
+                const es = st.edges || (st.edges = []);
+                // Ghi đè (không chỉ setdefault) để nodeId tự cập nhật has_more_down mới nhất.
+                (d.nodes || []).forEach(n => { if (n && n.id) nm[n.id] = n; });
+                (d.edges || []).forEach(e => {
+                    if (e && e.from && e.to) {
+                        const dup = es.some(x => x.from === e.from && x.to === e.to && x.direction === e.direction);
+                        if (!dup) es.push(e);
+                    }
+                });
+                st._labelCompact = undefined;
+                return true;
+            } catch (e) {
+                return false;
+            } finally {
+                st._genFetching = false;
             }
         }
 
@@ -6294,6 +6396,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             ph.style.display = 'none'; ct.style.display = 'block';
             emptyBox.style.display = 'none'; canvas.style.display = 'block';
             if (_lineageNetwork) { _lineageNetwork.destroy(); _lineageNetwork = null; }
+            if (typeof _lineage22DeactivateVisual === 'function') _lineage22DeactivateVisual(); // T523-lineage22: rời chế độ tổng quan khi chọn người
             _lineageState = { d: null, up: 2, down: 2, mode: 'tree', zoom: 1, _labelCompact: undefined,
                               selectedNode: null, selectedEdge: null, nodes: {}, edges: [], _spine: null };
             document.getElementById('lineage-inspector-body').innerHTML = 'Đang tải...';
@@ -6390,6 +6493,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 '<div style="font-size:11px;margin-top:4px">Người có <span style="color:var(--da-gold,#e6b422);font-weight:700">🌳 TRUYỀN THỪA</span> có dữ liệu pháp hệ Marcus.</div>' +
                 '</div>';
             if (_lineageNetwork) { _lineageNetwork.destroy(); _lineageNetwork = null; }
+            if (typeof _lineage22DeactivateVisual === 'function') _lineage22DeactivateVisual(); // T523-lineage22: rời chế độ tổng quan khi mở picker theo địa danh
             // Vô hiệu hoá tạm các nút chế độ (chỉ dùng sau khi chọn được tăng nhân)
             document.querySelectorAll('#lineage-mode .lineage-mode-btn').forEach(b => {
                 b.disabled = true; b.style.opacity = '0.5'; b.style.cursor = 'not-allowed';
@@ -6471,13 +6575,68 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
         // Root mặc định là Huệ Năng (A001719) — BFS lên tới đây để hiển thị chuỗi truyền thừa
         var _LINEAGE_ROOT_ID = 'A001719';
 
+        // BUG-060 (2026-11-21): quicklist "Pháp hệ" (_renderLineageAncestorChain) chỉ gắn
+        // 🔱 cho idx===0 (root cố định của BFS, Huệ Năng) — không đánh dấu các vị Khai Tổ
+        // KHÁC xuất hiện giữa chuỗi (vd Mã Tổ Đạo Nhất mở Tông Hồng Châu ở Đời 35). Nguồn
+        // danh sách Khai Tổ: bảng lineage_founders (cột khai_to_id = canonical DILA/VN ID
+        // hoặc slug nội bộ tuỳ dòng — xem docs/BUG-060_REPORT.md).
+        //
+        // CHẶN HIỆN TẠI (đã xác minh bằng curl + browser fetch, KHÔNG đoán): route
+        // GET /daoanh/api/admin/lineages (app.py, admin_list_lineages(), dòng ~28721-28736)
+        // CHỈ SELECT lineage_name, khai_to_name_vi, khai_to_gen, lineage_key — KHÔNG có cột
+        // khai_to_id trong SELECT dù bảng lineage_founders có cột này. Vì vậy Set dưới đây
+        // LUÔN RỖNG với API hiện tại — code này chỉ là phần cắm sẵn (no-op an toàn, không
+        // regression), sẽ tự chạy đúng ngay khi app.py thêm khai_to_id vào SELECT (1 dòng).
+        // KHÔNG tự sửa app.py ở đây vì BUG-057/058/059 đang sửa cùng file (xem ràng buộc
+        // nhiệm vụ BUG-060) — đã dừng và báo lại trong report thay vì tự ý đổi.
+        //
+        // Dự kiến khi API được bổ sung: CHỈ nhận khai_to_id có đúng dạng canonical "A" + số
+        // (regex /^[A-Z]\d{5,}$/) làm khoá khớp với n.id của path node — slug nội bộ (vd
+        // "lam_te_nghia_huyen", "hoang_long_hue_nam") bị bỏ qua, KHÔNG suy đoán node tương
+        // ứng bằng tên (quy tắc stable-identity — không merge bằng tên). Hệ quả: Nghĩa Huyền
+        // (A003627) và Huệ Nam (A003921) — 2 ví dụ Admin nêu — dùng slug trong lineage_founders
+        // nên vẫn KHÔNG được gắn 🔱 kể cả sau khi thêm khai_to_id vào API, trừ khi Admin duyệt
+        // chuẩn hoá khai_to_id của 2 dòng đó về canonical ID thật (ghi DB, ngoài phạm vi
+        // BUG-060 — xem docs/BUG-060_REPORT.md).
+        var _ptdaFounderIdSetPromise = null;
+        function _ptdaGetFounderIdSet() {
+            if (!_ptdaFounderIdSetPromise) {
+                _ptdaFounderIdSetPromise = fetch('/daoanh/api/admin/lineages')
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        var set = new Set();
+                        if (d && d.ok && Array.isArray(d.lineages)) {
+                            d.lineages.forEach(function (l) {
+                                var kid = l && l.khai_to_id;
+                                if (typeof kid === 'string' && /^[A-Z]\d{5,}$/.test(kid)) {
+                                    set.add(kid);
+                                }
+                            });
+                        }
+                        return set;
+                    })
+                    .catch(function () { return new Set(); });
+            }
+            return _ptdaFounderIdSetPromise;
+        }
+
         function _qlNodeLabel(n) {
             if (!n) return '';
             var dn = n.display_name || {};
-            return (dn.is_formal_name && dn.primary) || n.name_vi || n.name_zh || n.id || '';
+            // Task 2026-11-26: quicklist "Đời thứ N - …" là panel, không phải
+            // canvas — đọc panel_label (4 chữ từ DILA alt_names) nếu có, fallback
+            // primary như cũ khi không tính được (xem _t530_attach_panel_label).
+            return (dn.is_formal_name && (dn.panel_label || dn.primary)) || n.name_vi || n.name_zh || n.id || '';
         }
 
         // Fetch ancestor-path rồi render quicklist. Abort fetch cũ nếu đang chạy.
+        // BUG-054 (2026-11-19): quicklist (chuỗi Huệ Năng → ... → tâm) trước đây LUÔN
+        // gọi ancestor-path KHÔNG kèm trees=/overlay= -> API luôn trả theo
+        // lineage_edge_consensus (đa nguồn gộp), bất kể đang bấm tab "Cây DILA /
+        // Marcus / TTL / Chồng cây" nào -> panel trái trông như "đứng yên" khi đổi
+        // tab. Truyền window._currentTreeSource (cùng state mà loadLineageTree() và
+        // centerLineageOn() đã dùng, xem T426/BUG-T502) để chuỗi tổ sư khớp đúng
+        // nguồn đang xem.
         function _fetchAndRenderQuicklist(ql, pid) {
             if (_lineageState && _lineageState._qlFetchCtrl) {
                 _lineageState._qlFetchCtrl.abort();
@@ -6485,7 +6644,15 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             var ctrl = new AbortController();
             if (_lineageState) _lineageState._qlFetchCtrl = ctrl;
             ql.innerHTML = '<span style="font-size:10px;color:var(--da-muted)">Đang truy tìm pháp mạch…</span>';
-            fetch('/daoanh/api/monk/' + encodeURIComponent(pid) + '/ancestor-path?root=' + encodeURIComponent(_LINEAGE_ROOT_ID), { signal: ctrl.signal })
+            var qpParams = 'root=' + encodeURIComponent(_LINEAGE_ROOT_ID);
+            if (typeof window._currentTreeSource !== 'undefined' && window._currentTreeSource !== 'consensus') {
+                if (window._currentTreeSource === 'overlay') {
+                    qpParams += '&overlay=1';
+                } else {
+                    qpParams += '&trees=' + encodeURIComponent(window._currentTreeSource);
+                }
+            }
+            fetch('/daoanh/api/monk/' + encodeURIComponent(pid) + '/ancestor-path?' + qpParams, { signal: ctrl.signal })
                 .then(function(r){ return r.json(); })
                 .then(function(d){
                     if (!d.ok || !d.path || !d.path.length) { _renderLineageQuicklistFlat(ql, _lineageState); return; }
@@ -6502,8 +6669,35 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             _fetchAndRenderQuicklist(ql, st.d.center.id);
         }
 
+        // BUG-056 (2026-11-20): bộ đếm riêng cho fetch số đời của chuỗi tổ sư — dùng để
+        // bỏ qua kết quả về chậm/cũ khi render khác đã chạy sau (tránh gắn nhầm "Đời thứ N"
+        // của tâm trước vào chuỗi tên của tâm vừa đổi).
+        let _qlGenSerial = 0;
+        // Bug verify A000490 (2026-11-25): BUG-060 (2026-11-21) thêm khối fetch icon Khai Tổ
+        // ngay sau khối số đời ở trên và TÁI DÙNG chung biến _qlGenSerial để tự chống stale
+        // cho chính nó (++_qlGenSerial lần 2). Vì 2 lần ++ chạy ĐỒNG BỘ trong cùng 1 lần gọi
+        // _renderLineageAncestorChain() (không có await nào giữa 2 khối), token `_token` mà
+        // khối số đời vừa chụp ở dòng dưới LUÔN bị lệch 1 so với _qlGenSerial ngay khi khối
+        // Khai Tổ chạy xong — dẫn đến `if (_token !== _qlGenSerial ...) return;` ở callback
+        // của _ptdaGetGenerationNumbers() LUÔN đúng (early return) dù render chưa hề bị thay
+        // bởi lần gọi mới nào khác. Hậu quả: toàn bộ "Đời thứ N - " không bao giờ được gắn vào
+        // quicklist nữa — dù backend/generation_engine_v2 và window._ptdaGetGenerationNumbers()
+        // tính đúng (đã xác minh trực tiếp qua console: A000490 → {A001719:33,...,A000490:37},
+        // khớp đúng kỳ vọng Admin "Huệ Năng = Đời thứ 33"). Thêm bộ đếm RIÊNG cho khối icon
+        // Khai Tổ để 2 cơ chế chống-stale độc lập không còn giẫm lên nhau; không đổi hành vi
+        // chống-stale thật (mỗi khối vẫn tự phát hiện đúng lần gọi của chính nó).
+        let _qlFounderSerial = 0;
+
         function _renderLineageAncestorChain(ql, path, centerId, found) {
-            // path = [root, ..., center] — hiển thị dọc với mũi tên giữa
+            // path = [root, ..., center] — hiển thị dọc, mỗi đời một dòng, mũi tên giữa.
+            // BUG-056: trước đây container #lineage-quicklist là flex-wrap:wrap nên các
+            // dòng (div/row) ngắn (tên 2-3 chữ) bị gói chung 1 hàng ngang thay vì xuống
+            // dòng — vd "Đức Sơn Tuyên Giám" và "Toàn Khoát" (2 đời khác nhau) nằm chung
+            // 1 dòng. Ép cột dọc riêng cho renderer này (không đổi _renderLineageQuicklistFlat
+            // bên dưới — đó là layout chip ngang có chủ đích, giữ nguyên).
+            ql.style.flexDirection = 'column';
+            ql.style.flexWrap = 'nowrap';
+            ql.style.gap = '0';
             ql.innerHTML = '';
             if (!found) {
                 var note = document.createElement('div');
@@ -6511,6 +6705,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 note.textContent = '↑ Mạch pháp chưa nối tới Huệ Năng';
                 ql.appendChild(note);
             }
+            var buttonsByPid = {};
             path.forEach(function(n, idx) {
                 var isCenter = n.id === centerId;
                 var isRoot = idx === 0;
@@ -6528,7 +6723,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
 
                 // Button/chip
                 var b = document.createElement('button');
-                var baseStyle = 'font-size:10.5px;border-radius:4px;padding:2px 8px;cursor:pointer;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:140px;';
+                var baseStyle = 'font-size:10.5px;border-radius:4px;padding:2px 8px;cursor:pointer;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:200px;';
                 if (isCenter) {
                     b.style.cssText = baseStyle + 'color:var(--da-gold);background:rgba(217,119,6,0.12);border:1px solid var(--da-gold);font-weight:700';
                 } else if (isRoot) {
@@ -6543,6 +6738,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 }
                 row.appendChild(b);
                 ql.appendChild(row);
+                buttonsByPid[n.id] = { button: b, label: label, icon: icon, isRoot: isRoot };
 
                 // Arrow connector (trừ node cuối)
                 if (idx < path.length - 1) {
@@ -6552,10 +6748,59 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     ql.appendChild(arrow);
                 }
             });
+            // BUG-056: gắn "Đời thứ N - " trước tên mỗi đời. Số đời lấy từ ĐÚNG cùng
+            // generation engine mà panel "Truyền Thừa ... · Đời thứ N" (admin/places-
+            // generation-v2.js, generation_engine_v2.py) đã dùng — qua
+            // provenance.witnesses[number].person_ids (chuỗi anchor→center từng bước
+            // +1 đời, xem src_python/generation_engine_v2.py compute()) — KHÔNG tự suy
+            // số đời bằng offset tùy ý trong UI. Chạy async, không chặn việc render tên/
+            // mũi tên ở trên; nếu không lấy được (API lỗi, hệ chưa chốt số, hoặc người
+            // trong chuỗi không nằm trong witnesses) thì giữ nguyên tên không có số —
+            // không đoán số đời khi thiếu bằng chứng.
+            if (typeof window._ptdaGetGenerationNumbers === 'function') {
+                var _token = ++_qlGenSerial;
+                window._ptdaGetGenerationNumbers(centerId).then(function (info) {
+                    if (_token !== _qlGenSerial || !info || !info.map) return;
+                    Object.keys(buttonsByPid).forEach(function (pid) {
+                        var num = info.map[pid];
+                        if (num === undefined || num === null) return;
+                        var entry = buttonsByPid[pid];
+                        entry.button.textContent = 'Đời thứ ' + num + ' - ' + entry.label;
+                    });
+                }).catch(function () { /* im lặng: giữ tên không số, không chặn UI */ });
+            }
+            // BUG-060 (2026-11-21): gắn 🔱 + tên đậm cho node là Khai Tổ của một dòng
+            // thiền (ngoài root idx===0 đã có 🔱 sẵn — giữ nguyên, không đổi). Chạy async,
+            // không chặn render tên/mũi tên ở trên; nếu fetch lỗi thì giữ icon cũ (· / ◈),
+            // không suy đoán. Xem _ptdaGetFounderIdSet() phía trên để biết lý do chỉ nhận
+            // khai_to_id dạng canonical ID — KHÔNG đoán node theo tên khi khai_to_id là slug.
+            (function () {
+                // Bug verify A000490 (2026-11-25): dùng _qlFounderSerial RIÊNG (không
+                // phải _qlGenSerial) — xem comment khai báo _qlFounderSerial phía trên vì
+                // sao dùng chung từng gây mất "Đời thứ N - " trong quicklist.
+                var _tokenFounder = ++_qlFounderSerial;
+                _ptdaGetFounderIdSet().then(function (founderIds) {
+                    if (_tokenFounder !== _qlFounderSerial || !founderIds || !founderIds.size) return;
+                    Object.keys(buttonsByPid).forEach(function (pid) {
+                        var entry = buttonsByPid[pid];
+                        if (entry.isRoot) return; // root đã gắn 🔱 sẵn phía trên, không đổi
+                        if (founderIds.has(pid)) {
+                            entry.icon.textContent = '🔱';
+                            entry.button.style.fontWeight = '700';
+                        }
+                    });
+                }).catch(function () { /* im lặng: giữ icon cũ, không chặn UI */ });
+            })();
         }
 
         function _renderLineageQuicklistFlat(ql, st) {
-            // Fallback: flat chips như cũ khi API không có path
+            // Fallback: flat chips như cũ khi API không có path (không phải chuỗi đời có
+            // thứ tự xác nhận -> không gắn "Đời thứ N", tránh suy số đời không có bằng chứng).
+            // BUG-056: khôi phục layout chip ngang gốc (renderer trên đổi container sang
+            // flex-direction:column cho chuỗi tổ sư) — reset lại đây mỗi lần render.
+            ql.style.flexDirection = 'row';
+            ql.style.flexWrap = 'wrap';
+            ql.style.gap = '4px';
             ql.innerHTML = '';
             const chips = (st.d.nodes||[]).map(n => n.id);
             const order = [st.d.center.id].concat(chips.filter(c => c !== st.d.center.id).slice(0, 8));
@@ -6737,11 +6982,18 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
         // Legend tĩnh nằm trong #lineage-edge-legend (panel trái); khối nổi trên canvas
         // (#lineage-edge-legend-float) copy nội dung từ đó để chỉ có 1 nguồn sự thật.
         // Không tự suy đoán divergence ở client — chỉ đọc tree_status từ API.
+        // fix_popup_legend_content (2026-11-15): trước đây chỉ copy div:nth-child(2) (6 mục màu),
+        // thiếu mục 7 "Trục tổ sư chính..." (div:nth-child(3)) và mục 8 cảnh báo đồng thuận
+        // (#lineage-edge-warning) -> popup hiển thị thiếu/không khớp Panel trái. Nay copy thêm
+        // nth-child(3) một lần (tĩnh) và mirror textContent cảnh báo mỗi lần render (động) —
+        // vẫn 1 nguồn sự thật duy nhất, không hard-code lại câu chữ ở nơi khác.
         function _t410RenderEdgeLegend(treeStatus) {
-            const src = document.querySelector('#lineage-edge-legend > div:nth-child(2)');
             const body = document.getElementById('lineage-edge-legend-body');
-            if (src && body && !body.childElementCount) {
-                body.innerHTML = src.innerHTML;
+            if (body && !body.childElementCount) {
+                const items = document.querySelector('#lineage-edge-legend > div:nth-child(2)');
+                const note = document.querySelector('#lineage-edge-legend > div:nth-child(3)');
+                if (items) body.innerHTML = items.innerHTML;
+                if (note) body.insertAdjacentHTML('beforeend', note.outerHTML);
             }
             const warn = document.getElementById('lineage-edge-warning');
             if (warn) {
@@ -6750,6 +7002,10 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 warn.textContent = hasDiv
                     ? ('⚠ ' + n + ' cạnh trong pháp hệ đang xem chỉ được 1 nguồn ghi nhận (chưa đồng thuận).')
                     : '';
+            }
+            const floatWarn = document.getElementById('lineage-edge-warning-float');
+            if (floatWarn && warn) {
+                floatWarn.textContent = warn.textContent;
             }
         }
         // T410: nút thu gọn/mở khối chú thích nổi trên canvas (không che nút).
@@ -6763,6 +7019,24 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 btn.textContent = hide ? '+' : '–';
             });
             _t410RenderEdgeLegend(null);
+        })();
+        // T523-lineage22-layout2 (2026-11-12): nút "❓ Chú giải" trên toolbar — hiện/ẩn TOÀN BỘ
+        // khối #lineage-edge-legend-float (mặc định ẩn, xem style inline display:none ở HTML).
+        // window._lineageLegendVisible ghi nhớ ý muốn của user qua các lần đổi node/mode, vì
+        // _lineage22DeactivateVisual (rời chế độ tổng quan 22 dòng) cũng đọc/ghi display của
+        // cùng 1 phần tử — phải đồng bộ qua biến này, không hard-code lại '' (sẽ làm nó tự
+        // hiện lại mỗi khi chọn người, trái với yêu cầu "mặc định không hiện").
+        window._lineageLegendVisible = false;
+        (function () {
+            const btn = document.getElementById('lineage-legend-toggle-btn');
+            const box = document.getElementById('lineage-edge-legend-float');
+            if (!btn || !box) return;
+            btn.addEventListener('click', function () {
+                window._lineageLegendVisible = !window._lineageLegendVisible;
+                box.style.display = window._lineageLegendVisible ? '' : 'none';
+                btn.style.background = window._lineageLegendVisible ? 'var(--da-gold,#ad7c1c)' : 'var(--da-card)';
+                btn.style.color = window._lineageLegendVisible ? '#1a1a28' : 'var(--da-muted)';
+            });
         })();
         // T411/BUG-036 (2026-10-19): đã xóa hàm _t381PersonYForkBadges(pid) — khối text liệt kê
         // "Nguồn truyền thừa (Y-fork)" từng cạnh thầy/trò theo yêu cầu Admin (quá kỹ thuật/rối).
@@ -6780,7 +7054,11 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             };
             var def = map[token] || map.unknown;
             try {
-                var v = getComputedStyle(document.documentElement).getPropertyValue(def[0]).trim();
+                // T_LINEAGE_LIGHT_BG (2026-11-13): đọc var trên #lineage-main-panel (nếu có) trước
+                // document.documentElement — để lấy đúng giá trị edge color đã override SCOPED
+                // cho nền sáng của tab Truyền Thừa, không phụ thuộc theme toàn cục (vẫn tối).
+                var _scopeEl = document.getElementById('lineage-main-panel') || document.documentElement;
+                var v = getComputedStyle(_scopeEl).getPropertyValue(def[0]).trim();
                 return v || def[1];
             } catch (err) { return def[1]; }
         }
@@ -6913,7 +7191,18 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 visDiv.innerHTML = '<div style="padding:24px;font-size:12px;color:var(--da-muted)">Không có dữ liệu truyền thừa phù hợp bộ lọc để vẽ.</div>';
                 return null;
             }
-            if (_lineageNetwork) { _lineageNetwork.destroy(); _lineageNetwork = null; }
+            // BUG (2026-11-14, Admin "bung +1 đời tự nhảy về Root"): mỗi lần rerender (kể cả
+            // chỉ bung/thu 1 đời tại chỗ qua icon +/-) hàm này huỷ network cũ rồi luôn
+            // focus(center,...) — center là gốc cây (root), không phải node vừa bấm. Khi
+            // caller (onNodeClick/onOverflow/onAncestorMore trong _renderLineageChain) truyền
+            // options.focusNode = node vừa bấm, ưu tiên focus đúng node đó và giữ nguyên scale
+            // đang xem thay vì luôn ép về 0.8 — chỉ fallback về center+0.8 khi không có
+            // focusNode (tải cây mới, đổi nguồn cây, đổi chế độ…) để không đổi hành vi các luồng đó.
+            let _priorScale = null;
+            if (_lineageNetwork) {
+                try { _priorScale = _lineageNetwork.getScale(); } catch (e) { _priorScale = null; }
+                _lineageNetwork.destroy(); _lineageNetwork = null;
+            }
             const base = TREE_MODE_CONFIG[options.mode] || TREE_MODE_CONFIG.lineage;
             // Strip vis.js style properties — afterDrawing callback handles all rendering
             const cleanEdges = visEdges.map(function(e) { return { id: e.id, from: e.from, to: e.to, title: e.title }; });
@@ -6924,7 +7213,14 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 edges: { smooth: false, color: { opacity: 0 }, arrows: { to: { enabled: false } }, hoverWidth: 0, selectionWidth: 0 },
                 nodes: { shape: 'box', borderWidth: 1.5, widthConstraint: { minimum: base.lines.minW, maximum: base.lines.maxW }, heightConstraint: { minimum: base.lines.minH } }
             });
-            // T235: áp custom x-positions sau khi vis.js hierarchical layout xong, rồi focus center
+            const _doFocus = () => {
+                if (!_lineageNetwork) return;
+                const _fn = options.focusNode;
+                const _target = (_fn && network.body && network.body.nodes && network.body.nodes[_fn]) ? _fn : center;
+                const _scale = (_fn && _priorScale) ? _priorScale : 0.8;
+                _lineageNetwork.focus(_target, { scale: _scale, animation: false });
+            };
+            // T235: áp custom x-positions sau khi vis.js hierarchical layout xong, rồi focus
             if (options.mainChainX) {
                 let _t235xDone = false;
                 function _t235AfterDraw() {
@@ -6935,14 +7231,12 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                         network.redraw();
                     } else {
                         network.off('afterDrawing', _t235AfterDraw);
-                        if (_lineageNetwork) _lineageNetwork.focus(center, { scale: 0.8, animation: false });
+                        _doFocus();
                     }
                 }
                 network.on('afterDrawing', _t235AfterDraw);
             } else {
-                network.once('afterDrawing', () => {
-                    if (_lineageNetwork) _lineageNetwork.focus(center, { scale: 0.8, animation: false });
-                });
+                network.once('afterDrawing', _doFocus);
             }
             // Vẽ cạnh ống nước vuông góc (orthogonal/Manhattan routing) thay vis.js default
             network.on('afterDrawing', function(ctx) {
@@ -7981,6 +8275,12 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
         // === FAMILY TREE VIEW (Pháp mạch — vis.js hierarchical top-down tree) ===
         function _renderLineageChain() {
             const st = _lineageState;
+            // BUG (2026-11-14, Admin): node vừa bấm "+"/"-"/"tra thêm" tại chỗ (xem onNodeClick/
+            // onOverflow/onAncestorMore dưới) — đọc 1 lần rồi xoá ngay để KHÔNG rò rỉ sang các
+            // rerender khác không do click (đổi filter, merge ancestor-spine nền, v.v. vẫn giữ
+            // hành vi focus(center) cũ). Truyền xuống _renderHierarchyTree qua options.focusNode.
+            const _ftFocusNode = st._ftPendingFocus || null;
+            st._ftPendingFocus = null;
             const canvas = document.getElementById('lineage-canvas');
             canvas.innerHTML = '';
             canvas.style.overflow = 'hidden';
@@ -8079,7 +8379,16 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     const totalDesc = descCounts[pid] || 0;
                     const hasConflict = _t86NodeDirMismatchCount(pid) > 0;
                     const isMainChain = !isCenter && mainChainNodes.has(pid);
-                    const isSubBranch = !isCenter && !isMainChain && kids.length === 0 && totalDesc === 0;
+                    // BUG (2026-11-13, Admin): kids.length chỉ đếm đệ tử ĐÃ fetch trong
+                    // st.edges (tới depth 'down' hiện tại). Node ở biên độ sâu (depth===down,
+                    // VD Hi Vận A000490) có đệ tử thật nhưng API lineage-tree chưa trả cạnh —
+                    // chỉ trả cờ n.has_more_down=true (app.py :7481-7482/:7360-7361). Trước
+                    // đây frontend không đọc cờ này nên node không hiện "+" và còn bị tô
+                    // isSubBranch (nhánh cụt) sai. needsFetch/hasKidsOrMore gộp cả 2 nguồn —
+                    // dùng cho _ftHasKids (badge "+"/"−"), nhãn ▸/▾ và màu node.
+                    const needsFetch = kids.length === 0 && !!(n && n.has_more_down);
+                    const hasKidsOrMore = kids.length > 0 || needsFetch;
+                    const isSubBranch = !isCenter && !isMainChain && !hasKidsOrMore && totalDesc === 0;
                     const nodeColor = _t127NodeColor(n, {
                         center: isCenter,
                         selected: st.selectedNode === pid,
@@ -8089,13 +8398,14 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     const L = TREE_LABEL(n);
                     let label = L.vi + (isCenter ? ' ★' : (isMainChain ? ' ◉' : ''));
                     if (L.han) label += '\n\n<i>' + L.han + '</i>';
-                    if (kids.length && !isExp) label += '\n▸';
-                    else if (kids.length && isExp) label += '\n▾';
+                    if (hasKidsOrMore && !isExp) label += '\n▸';
+                    else if (hasKidsOrMore && isExp) label += '\n▾';
                     visNodes.push({
                         id: pid, label: label, level: depth,
                         _lblFull: label,
                         _lblShort: _treeShortLabel(n, L, kids.length, isExp),
-                        _ftHasKids: kids.length > 0,
+                        _ftHasKids: hasKidsOrMore,
+                        _ftNeedsFetch: needsFetch,
                         _ftExpanded: isExp,
                         title: _t129NodeTitle(n, { gen: depth, nT: nT[pid] || 0, nS: nS[pid] || 0, ev: evCnt(pid) }),
                         color: {
@@ -8119,7 +8429,7 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                         if (hidden.length > 0) {
                             const ovId = '__ov__' + pid;
                             visNodes.push({
-                                id: ovId, label: '+' + hidden.length + '\nđệ tử khác',
+                                id: ovId, label: 'Các đệ tử khác\n(+' + hidden.length + ')',
                                 level: depth + 1,
                                 title: 'Nhấn để xem thêm ' + hidden.length + ' đệ tử',
                                 color: { background: TREE_PALETTE.overflow.bg, border: TREE_PALETTE.overflow.border, highlight: { background: '#2d4a2d', border: '#6a9a6a' } },
@@ -8163,6 +8473,58 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     const edge = (st.edges || []).find(e => e.from === pid && e.to === childId);
                     visEdges.push(Object.assign({ id: eid++, from: pid, to: childId, _hasRef: !!(edge && edge.has_ref), _sources: edge ? (edge.edge_sources || edge.sources || []) : [], _edgeToken: _t410TokenForEdge(edge).token, _isSpine: !_t410TokenForEdge(edge).hasConsensus, _nSources: edge ? (edge.n_sources != null ? edge.n_sources : ((edge.edge_sources || edge.sources || []).length)) : 0, _edgeDashed: _t410TokenForEdge(edge).unknownDir, _isDivergence: _t410TokenForEdge(edge).oneSource, _isSingle: _t410TokenForEdge(edge).oneSource, _conflict: false, title: _t129EdgeTitle(pid, childId, edge) }, _t127EdgeStyle(edge, !!(edge && edge.has_ref), false)));
                 });
+                // FIX (2026-11-14, Admin BUG đa thầy Huyền Trang A000294): _lineageTreeParents()
+                // dùng par[e.to]=e.from — khi 1 đệ tử có >1 cạnh thầy hợp lệ trong st.edges (VD
+                // Huyền Trang: A002406 Giới Hiền + A002409 Thắng Quân, cả 2 đều dila_asserted=1,
+                // API trees=dila trả đủ cả 2), cạnh ghi sau đè cạnh trước → chain chỉ giữ 1 thầy.
+                // Vẽ thêm các thầy còn lại (đồng cấp, cùng childId) tại CÙNG level với thầy chính
+                // trong main chain — không đổi main chain/_ancTopId, không suy đoán cạnh mới,
+                // chỉ dùng cạnh đã có trong st.edges (giữ nguyên nguồn + source_badge gốc).
+                const extraAncSeen = new Set();
+                for (let i = 0; i < nAnc; i++) {
+                    const mainPid = ancestors[i];
+                    const exLevel = -(nAnc - i);
+                    const exChildId = i < nAnc - 1 ? ancestors[i + 1] : center;
+                    const extraEdges = (st.edges || []).filter(e =>
+                        (e.direction === 'student' || e.direction === 'teacher') &&
+                        e.to === exChildId && e.from !== mainPid);
+                    extraEdges.forEach(e => {
+                        const extraId = e.from;
+                        if (extraId === center || ancestors.includes(extraId)) return; // đã vẽ ở main chain
+                        if (extraAncSeen.has(extraId) || seen.has(extraId)) return;
+                        extraAncSeen.add(extraId); seen.add(extraId);
+                        const n2 = st.nodes[extraId] || { id: extraId };
+                        const L2 = TREE_LABEL(n2);
+                        const nodeColor2 = _t127NodeColor(n2, { role: 'ancestor', selected: st.selectedNode === extraId });
+                        let label2 = L2.vi;
+                        if (L2.han) label2 += '\n\n<i>' + L2.han + '</i>';
+                        // FIX (2026-11-14, Admin BUG nét đứt giả cho thầy phụ): trước đây node/cạnh
+                        // ở đây bị gắn cứng borderDashes:[4,3] / _isSpine:false / _edgeDashed:true /
+                        // _isAltTeacher:true — KHÔNG theo dữ liệu, chỉ vì cạnh này ghi sau trong
+                        // st.edges và bị _lineageTreeParents() đè mất khỏi chain chính. Theo quy
+                        // định dự án (T410, dòng ~6868-6898), nét đứt CHỈ dành cho cạnh 0 nguồn
+                        // (unknownDir) — Huyền Trang A002406/A002409 đều edge_dashed=false,
+                        // n_sources=1, cùng nguồn DILA. Dùng ĐÚNG công thức _t410TokenForEdge()
+                        // như cạnh main chain (dòng ~8277) để thầy phụ vẽ ngang hàng, nét liền
+                        // như mọi cạnh có nguồn khác — không suy đoán, không phân biệt chính/phụ.
+                        const _r410Extra = _t410TokenForEdge(e);
+                        visNodes.push({
+                            id: extraId, label: label2, level: exLevel,
+                            _lblFull: label2,
+                            _lblShort: _treeShortLabel(n2, L2, 0, false),
+                            title: _t129NodeTitle(n2, { gen: exLevel }) + '\n(Đồng thầy — nguồn: ' + (e.source_badge || 'DILA') + ')',
+                            color: { background: nodeColor2.bg, border: nodeColor2.border, highlight: { background: TREE_PALETTE.selected.bg, border: TREE_PALETTE.selected.border } },
+                            font: { color: nodeColor2.font, face: 'Inter', size: 13, multi: 'html',
+                                italic: { color: nodeColor2.font, size: 11, face: 'Inter' } },
+                            shape: 'box',
+                            margin: { top: 9, bottom: 9, left: 14, right: 14 },
+                            borderWidth: st.selectedNode === extraId ? 3 : 1.5,
+                            widthConstraint: { minimum: 150, maximum: 240 },
+                            heightConstraint: { minimum: 58 }
+                        });
+                        visEdges.push(Object.assign({ id: eid++, from: extraId, to: exChildId, _hasRef: !!e.has_ref, _sources: e.edge_sources || e.sources || [], _edgeToken: _r410Extra.token, _isSpine: !_r410Extra.hasConsensus, _nSources: e.n_sources != null ? e.n_sources : ((e.edge_sources || e.sources || []).length), _edgeDashed: _r410Extra.unknownDir, _isDivergence: _r410Extra.oneSource, _isSingle: _r410Extra.oneSource, _conflict: false, title: _t129EdgeTitle(extraId, exChildId, e) }, _t127EdgeStyle(e, !!e.has_ref, false)));
+                    });
+                }
                 // T276: Stop-at-broken HONEST — khi spine dừng vì thiếu cạnh xác minh (rejected) /
                 // chạm safety 80 hops, KHÔNG vẽ banner rời nữa — gắn icon "+"/"⋯" vào góc 1 giờ
                 // của chính node đầu mạch (xem _ancMode/_ancTopId áp dụng sau visit() dưới đây).
@@ -8218,18 +8580,59 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 // BUG-047: cùng lý do trên — ax() cũng đệ quy qua vk[] nên cần guard chống
                 // viếng lại node đang xử lý (cycle an toàn, không đổi kết quả cây hợp lệ).
                 var _axVisiting = new Set();
+                // BUG-031 / Admin 2026-11-12: trước đây dùng interl() xen 2 bên center theo
+                // subtreeWidth — khi "đệ tử khác" mang nhiều đời/hậu duệ, nhánh đó lại bị đặt
+                // LẪN vào Center (sai quy tắc Admin: chỉ 1 nhánh chính thật — nhiều hậu duệ
+                // nhất — được quyền ở Center; mọi đệ tử còn lại luôn dồn hẳn sang bên PHẢI,
+                // không interleave 2 bên). Không đổi dữ liệu/kidsOf — chỉ đổi thuật toán x.
                 function ax(p,cx){
                     if(_axVisiting.has(p))return; // cycle guard
                     _axVisiting.add(p);
                     var ks=(vk[p]||[]).slice().sort(function(a,b){return(descCounts[b.id]||0)-(descCounts[a.id]||0);});
                     if(!ks.length){_axVisiting.delete(p);return;}
-                    var ord=interl(ks),tw=ord.reduce(function(s,k){return s+w(k.id);},0),x=cx-(tw/2)*sp;
-                    ord.forEach(function(k){var kw=w(k.id),kx=x+(kw/2)*sp;xPos[k.id]=kx;x+=kw*sp;ax(k.id,kx);});
+                    var main=ks[0], rest=ks.slice(1);
+                    xPos[main.id]=cx; // nhánh chính (nhiều hậu duệ nhất) — thẳng cột, giữ Center
+                    ax(main.id,cx);
+                    var mainW=w(main.id), x=cx+(mainW/2)*sp; // mép phải nhánh chính
+                    rest.forEach(function(k){ // "các đệ tử khác" — dồn hết sang phải, tuần tự
+                        var kw=w(k.id),kx=x+(kw/2)*sp;xPos[k.id]=kx;x+=kw*sp;ax(k.id,kx);
+                    });
                     _axVisiting.delete(p);
                 }
                 ax(center,0);
-                // overflow node (__ov__<parentId>) theo x của parent
-                nodes.forEach(function(n){if(typeof n.id==='string'&&n.id.startsWith('__ov__')){var p=n.id.slice(6);if(xPos[p]!==undefined)xPos[n.id]=xPos[p];}});
+                // FIX (2026-11-14, Admin BUG chồng label Thắng Quân/Giới Hiền trên Cây DILA
+                // Huyền Trang A000294): node "thầy phụ" (đồng cấp thầy chính trên main chain,
+                // thêm ở _buildFtVisTree dòng ~8286-8330, level = exLevel = level của ancestors[i])
+                // KHÔNG nằm trong kidsOf/vk (không phải quan hệ cha-con của cây hậu duệ) nên ax()
+                // ở trên không gán x cho nó — nó giữ nguyên x do vis.js hierarchical tự tính
+                // (blockShifting/edgeMinimization/parentCentralization bật ở layout hierarchical,
+                // dòng ~7013), trong khi dòng ngay trên (ancestors.forEach ép xPos[p]=0) đã ép
+                // thầy chính cùng level về x=0 — 2 giá trị x khác nguồn, đo thực tế trên cổng 8080
+                // ra x=0 (Thắng Quân, main chain) và x=110 (Giới Hiền, thầy phụ), box rộng ~190
+                // world-unit/node → chồng lấn 80 world-unit (đã đo). Gán x cho node thầy phụ ở
+                // đây, dùng ĐÚNG công thức "rest sibling width=1" mà ax() dùng cho đệ tử phụ —
+                // không đổi main chain, không đổi dữ liệu, không đụng layout "tổng quan 22 dòng"
+                // (network riêng, dòng ~9152, không gọi hàm này).
+                var _ancestorSet = new Set(ancestors); _ancestorSet.add(center);
+                var _extraAncByLevel = {};
+                nodes.forEach(function(n){
+                    if (typeof n.level === 'number' && n.level < 0 && !_ancestorSet.has(n.id) && xPos[n.id] === undefined) {
+                        (_extraAncByLevel[n.level] = _extraAncByLevel[n.level] || []).push(n.id);
+                    }
+                });
+                Object.keys(_extraAncByLevel).forEach(function(lvl){
+                    _extraAncByLevel[lvl].forEach(function(id, idx){ xPos[id] = (idx + 1) * sp; });
+                });
+                // overflow node (__ov__<parentId>) — đặt bên PHẢI của mọi đệ tử hiển thị khác
+                // của cha, KHÔNG center theo cha (cùng quy tắc BUG-031 ở trên).
+                var _ovParents={};
+                nodes.forEach(function(n){if(typeof n.id==='string'&&n.id.startsWith('__ov__'))_ovParents[n.id.slice(6)]=n.id;});
+                Object.keys(_ovParents).forEach(function(p){
+                    var ovId=_ovParents[p], kidsVisible=(vk[p]||[]).map(function(k){return k.id;}), maxX=null;
+                    kidsVisible.forEach(function(kid){if(xPos[kid]!==undefined&&(maxX===null||xPos[kid]>maxX))maxX=xPos[kid];});
+                    if(maxX===null)maxX=(xPos[p]!==undefined?xPos[p]:0);
+                    xPos[ovId]=maxX+sp;
+                });
                 // trả về map id→x để _renderHierarchyTree áp sau khi vis.js hierarchical layout xong
                 return xPos;
             }
@@ -8325,12 +8728,28 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 ancestorBar: TREE_MODE_CONFIG.lineage.ancestorBar,
                 ancestors: ancestors,
                 controls: () => ctrlBar,
+                focusNode: _ftFocusNode,
                 onNodeClick: (pid) => {
                     const kids = kidsOf[pid] || [];
                     if (kids.length) {
                         if (expanded.has(pid)) { expanded.delete(pid); fullExp.delete(pid); }
                         else expanded.add(pid);
+                        // BUG (2026-11-14, Admin): giữ view tại node vừa bấm +/- , không
+                        // centerLineageOn/focus về root — xem _renderHierarchyTree.focusNode.
+                        st._ftPendingFocus = pid;
                         rerender();
+                    } else {
+                        // BUG (2026-11-13, Admin): node chưa có đệ tử trong kidsOf (depth===down
+                        // của BFS) nhưng API đã đánh dấu has_more_down=true (xem
+                        // _lineageFetchOneMoreGenDown) — tải đúng 1 đời tại nodeId rồi mở.
+                        const n = st.nodes[pid];
+                        if (n && n.has_more_down) {
+                            _lineageFetchOneMoreGenDown(pid).then(ok => {
+                                if (ok) expanded.add(pid);
+                                st._ftPendingFocus = pid;
+                                rerender();
+                            });
+                        }
                     }
                 },
                 onOverflow: (pid) => {
@@ -8338,11 +8757,15 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                     const parentId = pid.slice(6);
                     fullExp.add(parentId);
                     expanded.add(parentId);
+                    st._ftPendingFocus = parentId;
                     rerender();
                 },
                 // T276: click icon "+" (góc 1 giờ, node đầu mạch) — tra thêm 1 đời tổ sư tại chỗ.
                 onAncestorMore: (topId) => {
-                    _lineageFetchOneMoreAncestor(topId).then(rerender);
+                    _lineageFetchOneMoreAncestor(topId).then(() => {
+                        st._ftPendingFocus = topId;
+                        rerender();
+                    });
                 },
                 onEdgeClick: (edgeId) => {
                     // vis edge id = eid local (BFS thứ tự); map qua _eid về st.edges
@@ -8826,11 +9249,222 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             else if (window._goTab) { window._goTab('places'); if (window._loadPlace) window._loadPlace(placeId); }
         }
 
+        // T523-lineage22 (2026-11-10): tổng quan 22 dòng thiền Việt Nam — chế độ hiển thị
+        // TĨNH, độc lập với _lineageState (vốn gắn với 1 tăng nhân trung tâm). Dữ liệu lấy
+        // từ file JSON tĩnh /daoanh/static/data/lineage22.json (nguồn: LINEAGE_DATA trong
+        // thientong2-Tree-2-Doi-Phap-Phai.py, dòng 12-33 — niêm ấn gốc 22 dòng, không phải
+        // dữ liệu DILA/Marcus đã qua resolver). KHÔNG đụng _lineageState để không phá luồng
+        // chọn người hiện có — chỉ tái dùng #lineage-canvas/#lineage-inspector-body và biến
+        // _lineageNetwork (destroy/replace đúng như mọi mode khác đã làm).
+        let _lineage22Data = null;
+        let _lineage22Active = false;
+        function _lineage22DeactivateVisual() {
+            _lineage22Active = false;
+            const btn = document.getElementById('lineage-22-btn');
+            if (btn) { btn.style.background = 'var(--da-card)'; btn.style.color = 'var(--da-muted)'; }
+            const cv = document.getElementById('lineage-canvas');
+            if (cv) cv.style.background = 'var(--da-bg,#0a1422)';
+            const floatLegend22 = document.getElementById('lineage-edge-legend-float');
+            // T523-lineage22-layout2 (2026-11-12): không hard-code '' nữa — chỉ hiện lại nếu
+            // user đã bấm nút "❓ Chú giải" để mở (mặc định ẩn khi chọn người/rời tổng quan).
+            if (floatLegend22) floatLegend22.style.display = window._lineageLegendVisible ? '' : 'none';
+        }
+        async function _renderLineage22Overview() {
+            const ph = document.getElementById('lineage-placeholder');
+            const ct = document.getElementById('lineage-content');
+            const pickerPanel = document.getElementById('lineage-picker-panel');
+            const emptyBox = document.getElementById('lineage-empty');
+            const canvas = document.getElementById('lineage-canvas');
+            const inspector = document.getElementById('lineage-inspector');
+            const drawer = document.getElementById('lineage-drawer');
+            const lineageMain = document.getElementById('lineage-main-panel');
+            const hdrEl = document.getElementById('lineage-header');
+            const btn = document.getElementById('lineage-22-btn');
+            if (ph) ph.style.display = 'none';
+            if (pickerPanel) pickerPanel.style.display = 'none';
+            if (emptyBox) emptyBox.style.display = 'none';
+            if (drawer) drawer.style.display = 'none';
+            if (ct) ct.style.display = 'none'; // sidebar filter/quicklist của 1 người không áp dụng ở tổng quan
+            if (lineageMain) lineageMain.style.display = 'flex';
+            if (inspector) inspector.style.display = 'flex';
+            canvas.style.display = 'block';
+            canvas.style.background = 'var(--da-card)'; // cùng màu với panel trái/phải (chi tiết) của tổng quan 22 dòng; _lineage22DeactivateVisual trả lại nền tối
+            const floatLegend22 = document.getElementById('lineage-edge-legend-float');
+            if (floatLegend22) floatLegend22.style.display = 'none'; // chú thích nền tối che nhánh dưới của cây thác đổ; khôi phục khi rời chế độ 22 dòng
+            if (_lineageNetwork) { _lineageNetwork.destroy(); _lineageNetwork = null; }
+            _lineage22Active = true;
+            // Bỏ active nút chế độ (Pháp mạch/Phả hệ mở rộng/Niên đại) — tổng quan là chế độ riêng
+            document.querySelectorAll('#lineage-mode .lineage-mode-btn').forEach(b => {
+                b.style.background = 'transparent'; b.style.color = 'var(--da-muted)'; b.style.fontWeight = '400';
+            });
+            if (btn) { btn.style.background = 'var(--da-gold,#ad7c1c)'; btn.style.color = '#1a1a28'; }
+            if (hdrEl) hdrEl.innerHTML = '<span style="color:var(--da-muted)">Tổng quan</span> <span style="color:var(--da-gold,#e6b422)">›</span> <strong style="color:var(--da-dim)">22 Dòng Thiền Việt Nam</strong>';
+            document.getElementById('lineage-inspector-body').innerHTML = 'Đang tải...';
+            const sbTitle = document.getElementById('lineage-sidebar-title');
+            if (sbTitle) sbTitle.innerText = 'Tổng quan · 22 Dòng Thiền';
+            try {
+                if (!_lineage22Data) {
+                    const res = await fetch('/daoanh/static/data/lineage22.json');
+                    const d = await res.json();
+                    _lineage22Data = (d && d.items) || [];
+                }
+                const items = _lineage22Data;
+                const byId22 = {}; items.forEach(it => { byId22[it.id] = it; });
+                // T523-lineage22-layout2: vis.js hierarchical (sortMethod:'directed') tự suy level
+                // từ cạnh chỉ bảo đảm level >= parent.level+1 — node LÁ (không có con) bị đẩy
+                // xuống level sâu nhất của toàn cây (để giảm giao cắt cạnh), không giữ đúng
+                // level = parent.level+1. Hệ quả: Vân Môn/Pháp Nhãn (lá, con Thạch Đầu) bị vẽ
+                // ngang hàng với Tào Động Việt Nam (cháu Thạch Đầu qua Tào Động) thay vì ngang
+                // hàng với Tào Động. Fix: tính level thật từ chuỗi parent trong JSON rồi gán
+                // thẳng vào node — vis.js dùng level đã cho thay vì tự suy từ cạnh.
+                const _l22Level = (id, seen) => {
+                    seen = seen || new Set();
+                    if (seen.has(id)) return 0; // chặn vòng lặp parent hỏng dữ liệu
+                    seen.add(id);
+                    const it = byId22[id];
+                    if (!it || !it.parent || !byId22[it.parent]) return 0;
+                    return 1 + _l22Level(it.parent, seen);
+                };
+                const visNodes = items.map(it => ({
+                    id: it.id,
+                    level: _l22Level(it.id),
+                    label: it.label + (it.founder ? ('\n<i>' + it.founder + '</i>') : ''),
+                    shape: 'box',
+                    font: { multi: 'html', face: 'Inter', size: 13, color: '#0f172a', italic: { color: '#475569', size: 11 } },
+                    color: { background: '#ffffff', border: '#0369a1', highlight: { background: '#e0f2fe', border: '#0284c7' } },
+                    margin: { top: 8, bottom: 8, left: 12, right: 12 },
+                    widthConstraint: { minimum: 75, maximum: 105 }
+                }));
+                const visEdges = items.filter(it => it.parent).map(it => ({
+                    from: it.parent, to: it.id,
+                    arrows: { to: { enabled: true, scaleFactor: 0.5 } },
+                    color: { color: '#64748b', opacity: 0.9 }, width: 1.6,
+                    smooth: { type: 'cubicBezier', forceDirection: 'vertical', roundness: 0.5 }
+                }));
+                // T523-lineage22-layout2 round2 (2026-11-14): nodeSpacing/treeSpacing=60/50 (round1,
+                // commit 018b4191) đo lại bằng _lineageNetwork.getBoundingBox() trên cổng 8080 cho
+                // thấy box rộng ~166-174 world-unit nhưng nodeSpacing chỉ 60 — vis.js hierarchical
+                // đặt khoảng cách TÂM node đúng bằng nodeSpacing, không trừ theo bề rộng box thật,
+                // nên box chồng lấn ~100-110 world-unit bất kể scale xem (đã đo 15 cặp chồng lấn ở
+                // scale 0.915 trên viewport 1440px). Root cause: nodeSpacing/treeSpacing phải >= bề
+                // rộng box thật, nhưng box rộng (130-165) + hàng rộng nhất 6 node thì world-width cần
+                // để hết chồng lấn (~1050-1470) khiến fit() luôn thu scale < 0.5 trên canvas ~560px
+                // (đã đo: canvas thật ở layout mặc định = 560×452, baseline 60/50/100 fit ra scale
+                // 0.616 NHƯNG 15 cặp chồng lấn; xoá chồng lấn bằng nodeSpacing=180 → scale rơi về
+                // 0.44-0.48, dưới ngưỡng đọc được 0.6 mà Admin yêu cầu). Không thể vừa hết chồng lấn
+                // vừa đọc được bằng fit() mặc định (fit luôn co scale theo toàn bộ world-width).
+                // Fix 2 phần:
+                // 1) Thu hẹp widthConstraint 130-165 → 75-105 (label wrap nhiều dòng hơn, vẫn font
+                //    13px không đổi) + tăng nodeSpacing/treeSpacing 60/50 → 130/130, tắt blockShifting/
+                //    edgeMinimization/parentCentralization (các bước làm đẹp lặp theo thời gian của
+                //    vis.js có thể dịch node sát lại gần ngưỡng va chạm, không ổn định giữa các lần
+                //    fit — đã đo tái lập 3 lần liên tiếp sau khi tắt 3 cờ này, scale/overlap không đổi).
+                //    Kết quả đo tại cổng 8080: 0 cặp chồng lấn, ổn định.
+                // 2) fit() vẫn luôn co scale theo toàn bộ world-width để vừa khung — ở canvas hẹp
+                //    (~560px) scale sau fit chỉ ~0.46-0.48 (mờ). Thay vì để fit() tự chọn scale, chốt
+                //    sàn scale tối thiểu 0.62 (đọc được) sau fit — nếu fit() ra scale thấp hơn sàn thì
+                //    zoom lại đúng mức sàn, giữ nguyên tâm khung (network.getViewPosition()). Hệ quả:
+                //    trên màn rộng (≥ ~1300px canvas) vẫn thấy đủ 22 dòng không cần pan (đã đo scale
+                //    0.617-0.62); trên canvas hẹp mặc định (560px) không còn thấy hết chiều ngang
+                //    trong 1 khung (đã đo hụt ~32-64 world-unit mỗi bên trái/phải ở hàng rộng nhất) —
+                //    cần kéo ngang (dragView đã bật sẵn) để xem các dòng ở rìa. Không hụt theo chiều
+                //    dọc (đã đo dư ~31 world-unit trên/dưới, thấy đủ 7 tầng).
+                const network = new vis.Network(canvas, { nodes: visNodes, edges: visEdges }, {
+                    layout: { hierarchical: { enabled: true, direction: 'UD', sortMethod: 'directed', levelSeparation: 100, nodeSpacing: 130, treeSpacing: 130, blockShifting: false, edgeMinimization: false, parentCentralization: false } },
+                    physics: false,
+                    interaction: { hover: true, dragNodes: true, zoomView: true, dragView: true },
+                    nodes: { shape: 'box' },
+                    edges: { smooth: { type: 'cubicBezier', forceDirection: 'vertical', roundness: 0.5 } }
+                });
+                _lineageNetwork = network;
+                const showDetail22 = it => {
+                    const parentLabel = it.parent ? ((byId22[it.parent] || {}).label || it.parent) : null;
+                    document.getElementById('lineage-inspector-body').innerHTML =
+                        '<div style="font-size:14px;font-weight:700;margin-bottom:6px">' + _escHtml(it.label) + '</div>' +
+                        (it.founder ? '<div style="margin-bottom:4px"><b>Tổ sư:</b> ' + _escHtml(it.founder) + '</div>' : '') +
+                        (parentLabel ? '<div><b>Thuộc dòng:</b> ' + _escHtml(parentLabel) + '</div>' : '<div style="color:var(--da-muted)">Dòng gốc (không có dòng cha)</div>');
+                };
+                const focus22 = id => {
+                    network.selectNodes([id]);
+                    network.focus(id, { scale: 1.1, animation: true });
+                    showDetail22(byId22[id]);
+                };
+                // Click đơn: chỉ hiện chi tiết dòng.
+                network.on('click', params => {
+                    if (!params.nodes || !params.nodes.length || !byId22[params.nodes[0]]) return;
+                    showDetail22(byId22[params.nodes[0]]);
+                });
+                // Double-click: chuyển sang tab Cây DILA theo dila_id của dòng.
+                network.on('doubleClick', params => {
+                    if (!params.nodes || !params.nodes.length || !byId22[params.nodes[0]]) return;
+                    const it = byId22[params.nodes[0]];
+                    if (it.dila_id) { _openDilaFrom22(it); return; }
+                    showDetail22(it);
+                    const bodyEl = document.getElementById('lineage-inspector-body');
+                    if (bodyEl) bodyEl.innerHTML += '<div style="margin-top:8px;color:var(--da-muted)">Dòng này chưa có ID DILA nên chưa mở được Cây DILA.</div>';
+                });
+                if (pickerPanel) {
+                    const kids22 = {};
+                    items.forEach(it => { if (it.parent) (kids22[it.parent] = kids22[it.parent] || []).push(it.id); });
+                    const rows22 = [];
+                    const walk22 = (id, d) => { rows22.push({ id, d }); (kids22[id] || []).forEach(c => walk22(c, d + 1)); };
+                    items.filter(it => !it.parent).forEach(it => walk22(it.id, 0));
+                    pickerPanel.innerHTML = '<div style="padding:10px 12px;font-size:11px;font-weight:700;color:var(--da-muted);text-transform:uppercase;letter-spacing:.05em">22 dòng thiền · bấm để xem</div>' +
+                        rows22.map(r => '<div class="l22-row" data-id="' + _escHtml(r.id) + '" style="padding:6px 12px 6px ' + (12 + r.d * 14) + 'px;cursor:pointer;font-size:12.5px;color:var(--da-text);border-bottom:1px solid var(--da-border)">' + _escHtml(byId22[r.id].label) + '</div>').join('');
+                    pickerPanel.style.display = 'block';
+                    pickerPanel.querySelectorAll('.l22-row').forEach(row => row.addEventListener('click', () => focus22(row.dataset.id)));
+                }
+                // T523-lineage22-layout2 round2: fit() luôn co scale theo toàn bộ world-width —
+                // trên canvas hẹp (~560px) ra scale ~0.46-0.48 (mờ, đã đo). Chốt sàn 0.62 (đọc được,
+                // đã đo không chồng lấn) sau fit; nếu canvas đủ rộng để fit() tự ra scale cao hơn sàn
+                // thì giữ nguyên (vẫn thấy đủ 22 dòng không cần pan). Nếu phải zoom lên sàn, giữ
+                // nguyên tâm khung hiện tại (không đổi phần đang nhìn), chấp nhận cần kéo ngang để
+                // thấy hết các dòng ở rìa trái/phải — trade-off đã nêu với Admin.
+                const L22_MIN_READABLE_SCALE = 0.62;
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    if (_lineageNetwork !== network) return;
+                    network.fit({ animation: false });
+                    if (network.getScale() < L22_MIN_READABLE_SCALE) {
+                        const center = network.getViewPosition();
+                        network.moveTo({ position: center, scale: L22_MIN_READABLE_SCALE, animation: false });
+                    }
+                }));
+                document.getElementById('lineage-inspector-body').innerHTML = 'Nhấn vào một dòng/tông để xem chi tiết. Dữ liệu tĩnh — 22 dòng thiền (nguồn: tư liệu niêm ấn nội bộ truyền thừa, không qua resolver DILA/Marcus).';
+                const evEl = document.getElementById('lineage-inspector-evidence');
+                if (evEl) evEl.innerHTML = '<span style="color:var(--da-muted)">— Chế độ tổng quan không gắn với 1 nguồn chứng cứ cụ thể.</span>';
+            } catch (e) {
+                canvas.innerHTML = '<div class="da-warn" style="margin:16px">⚠ Lỗi tải dữ liệu 22 dòng thiền: ' + _escHtml(e && e.message ? e.message : e) + '</div>';
+            }
+        }
+
+        // Click node 22 dòng → chuyển sang tab Cây DILA, nạp cây theo DILA ID của dòng,
+        // focus vào node gốc (ROOT) có đúng ID đó và hiện ID trên header.
+        async function _openDilaFrom22(it) {
+            const dilaId = it.dila_id;
+            window._currentTreeSource = 'dila';
+            document.querySelectorAll('#lineage-tree-source .lineage-tree-btn').forEach(x => {
+                const active = x.getAttribute('data-ts') === 'dila';
+                x.style.background = active ? 'var(--edge-dila,#38bdf8)' : 'transparent';
+                x.style.color = active ? '#1a1a28' : 'var(--da-muted)';
+                x.style.fontWeight = active ? '700' : '400';
+            });
+            await loadLineageTree(dilaId);
+            if (_lineageNetwork && _lineageState && _lineageState.nodes && _lineageState.nodes[dilaId]) {
+                _lineageNetwork.selectNodes([dilaId]);
+                _lineageNetwork.focus(dilaId, { scale: 1.2, animation: true });
+            }
+            const hdrEl = document.getElementById('lineage-header');
+            if (hdrEl) hdrEl.innerHTML += ' <span style="color:var(--da-muted)">· DILA ID: <strong>' + _escHtml(dilaId) + '</strong></span>';
+        }
+
         // wire workspace controls (run once)
         (function _wireLineageControls(){
             const byId = id => document.getElementById(id);
             const modeBtns = document.querySelectorAll('#lineage-mode .lineage-mode-btn');
             modeBtns.forEach(b => b.addEventListener('click', () => _renderLineageMode(b.getAttribute('data-lm'))));
+            // T523-lineage22: nút tổng quan 22 dòng thiền — luôn bật, không phụ thuộc đã chọn người
+            const btn22 = byId('lineage-22-btn');
+            if (btn22) btn22.addEventListener('click', _renderLineage22Overview);
             // T426: tree source selector (Cây DILA / Marcus / TTL / Chồng cây)
             const treeSourceBtns = document.querySelectorAll('#lineage-tree-source .lineage-tree-btn');
             // BUG-T502 fix (2026-10-30): trước đây khai báo `let _currentTreeSource` cục bộ
@@ -8860,13 +9494,16 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             }));
             // T164: zoom-in/zoom-out buttons removed — vis.js scroll-wheel zoom is sufficient
             byId('lineage-fit').addEventListener('click', ()=>{
-                if (_lineageState && _lineageState.mode === 'tree' && _lineageNetwork) {
+                if (_lineage22Active && _lineageNetwork) {
+                    _lineageNetwork.fit({ animation: true });
+                } else if (_lineageState && _lineageState.mode === 'tree' && _lineageNetwork) {
                     _lineageNetwork.fit({ animation: { duration: 400, easingFunction: 'easeInOutQuad' } });
                 } else if (_lineageState && _lineageState.mode === 'network' && _lineageNetwork) {
                     _lineageNetwork.fit({ animation: true });
                 }
             });
             byId('lineage-center').addEventListener('click', ()=>{
+                if (_lineage22Active && _lineageNetwork) { _lineageNetwork.fit({ animation: true }); return; }
                 if (!_lineageState) return;
                 if ((_lineageState.mode === 'tree' || _lineageState.mode === 'network') && _lineageNetwork) {
                     // T129: Tâm hoạt động cả ở Phả hệ mở rộng (network) lẫn Pháp Mạch (tree)
@@ -11638,7 +12275,11 @@ window.onload = function() {
     loadInitialPlaces('');
     const up = new URLSearchParams(window.location.search);
     const flyParam  = up.get('fly');
-    const selectParam = up.get('select') || up.get('q');
+    // Bug Huyền Trang: trước đây `?q=<tên>` bị coi như ID thực thể → selectItem("Huyền Trang")
+    // → /entity/<tên>/unified 404 + /places/<tên> lỗi. Chỉ `select` mới là ID; `q` là từ khóa
+    // tìm kiếm → chạy doSearch như ô tìm kiếm.
+    const selectParam = up.get('select');
+    const qParam = up.get('q');
     // T92-P3: shared nexus link params
     const nexusRoot = up.get('nexus_root');
     const nexusType = up.get('nexus_type');
@@ -11664,6 +12305,9 @@ window.onload = function() {
         }, 800);
     } else if (selectParam) {
         selectItem(selectParam, null, null);
+    } else if (qParam && qParam.length >= 2) {
+        searchInput.value = qParam;
+        doSearch(qParam);
     }
 };
 
@@ -11732,6 +12376,120 @@ window.onload = function() {
         document.body.style.userSelect = '';
     });
 })();
+
+// ── fix_left_panel_resize (2026-11-16): resize Panel trái (aside.pp-sidebar) kéo biên phải,
+//    Center (main, flex:1) co/giãn theo. Panel phải (#lineage-inspector) không đổi — nằm
+//    trong luồng DOM riêng của #lineage-main-panel, không liên quan tới handle này.
+//    Dùng pointerdown/move/up (hỗ trợ touch), lưu localStorage, khôi phục khi reload. ──
+(function () {
+    "use strict";
+    var MIN_W = 240, MAX_W = 640, DEFAULT_W = 360, CENTER_MIN = 320, STEP = 16;
+    var KEY = 'da_left_panel_width';
+
+    var handle = document.getElementById('left-panel-resizer');
+    var aside = handle && handle.previousElementSibling; // aside.pp-sidebar
+    var container = handle && handle.parentElement;      // .flex wrapper quanh aside+handle+main
+    if (!handle || !aside || !container) return;
+
+    function containerWidth() {
+        // Dùng window.innerWidth làm cơ sở chính: container (.flex, flex:1, không margin)
+        // gần như luôn bằng bề rộng viewport, và innerWidth không phụ thuộc thời điểm layout
+        // đã "settle" hay chưa — tránh race lúc trang vừa tải (container có thể đo ra 0/nhỏ
+        // nếu CSS/Tailwind chưa áp dụng xong tại thời điểm script này chạy).
+        var cw = container.getBoundingClientRect().width;
+        var iw = window.innerWidth;
+        return Math.max(cw, iw) || iw || 1024;
+    }
+
+    // Kẹp width trong [MIN_W, MAX_W] và đảm bảo Center còn lại >= CENTER_MIN.
+    function clamp(w, cw) {
+        var maxByCenter = cw - handle.offsetWidth - CENTER_MIN;
+        var hardMax = Math.min(MAX_W, maxByCenter);
+        if (hardMax < MIN_W) hardMax = MIN_W; // viewport quá hẹp — không ép dưới MIN_W
+        if (w < MIN_W) return MIN_W;
+        if (w > hardMax) return hardMax;
+        return w;
+    }
+
+    var lastAppliedWidth = DEFAULT_W; // theo dõi trực tiếp — tránh phụ thuộc getBoundingClientRect()
+                                       // (có thể lệch nhịp với sự kiện pointerup/mouseup trên vài trình duyệt)
+    function applyWidth(w) {
+        aside.style.width = w + 'px';
+        handle.setAttribute('aria-valuenow', String(Math.round(w)));
+        lastAppliedWidth = w;
+    }
+
+    function loadSaved() {
+        var raw = null;
+        try { raw = localStorage.getItem(KEY); } catch (e) { /* noop */ }
+        var n = parseInt(raw, 10);
+        if (!raw || isNaN(n) || n < MIN_W || n > MAX_W) return DEFAULT_W;
+        return n;
+    }
+
+    function save(w) {
+        try { localStorage.setItem(KEY, String(Math.round(w))); } catch (e) { /* noop */ }
+    }
+
+    // Khởi tạo từ localStorage (hoặc 360px mặc định nếu không hợp lệ/chưa có)
+    applyWidth(clamp(loadSaved(), containerWidth()));
+
+    var dragging = false, startX = 0, startW = 0, pointerId = null;
+
+    function onPointerMove(e) {
+        if (!dragging) return;
+        applyWidth(clamp(startW + (e.clientX - startX), containerWidth()));
+    }
+
+    function endDrag() {
+        if (!dragging) return;
+        dragging = false;
+        handle.classList.remove('dragging');
+        document.body.classList.remove('da-resizing-left');
+        document.removeEventListener('pointermove', onPointerMove);
+        document.removeEventListener('pointerup', endDrag);
+        document.removeEventListener('pointercancel', endDrag);
+        if (pointerId !== null) {
+            try { handle.releasePointerCapture(pointerId); } catch (e) { /* noop */ }
+            pointerId = null;
+        }
+        save(lastAppliedWidth);
+    }
+
+    handle.addEventListener('pointerdown', function (e) {
+        dragging = true;
+        startX = e.clientX;
+        startW = aside.getBoundingClientRect().width;
+        pointerId = e.pointerId;
+        handle.classList.add('dragging');
+        document.body.classList.add('da-resizing-left');
+        try { handle.setPointerCapture(e.pointerId); } catch (err) { /* noop */ }
+        document.addEventListener('pointermove', onPointerMove);
+        document.addEventListener('pointerup', endDrag);
+        document.addEventListener('pointercancel', endDrag);
+        e.preventDefault();
+    });
+
+    // Khôi phục ArrowLeft/ArrowRight khi handle đang focus (bước STEP = 16px mỗi lần bấm)
+    handle.addEventListener('keydown', function (e) {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        var cur = aside.getBoundingClientRect().width;
+        var delta = e.key === 'ArrowRight' ? STEP : -STEP;
+        var next = clamp(cur + delta, containerWidth());
+        applyWidth(next);
+        save(next);
+        e.preventDefault();
+    });
+
+    // Co lại nếu viewport hẹp đi khiến Center < CENTER_MIN (không lưu lại — chỉ là ràng buộc hiển thị)
+    window.addEventListener('resize', function () {
+        var cw = containerWidth();
+        var cur = aside.getBoundingClientRect().width;
+        var next = clamp(cur, cw);
+        if (Math.abs(next - cur) > 0.5) applyWidth(next);
+    });
+})();
+
 dtInitBilingualReader();
     </script>
 

@@ -135,6 +135,14 @@ def llm_key_model():
 def call_groq(system, user, key, model, retries=MAX_RETRIES, timeout=120):
     """Gọi Groq, trả (text, model_id, error_type). error_type: None ok |
     'key_error' | 'rate_limit' | 'api_error' | 'http_error'."""
+    # 2026-11-14: nhánh legacy (T167_LEGACY_WORKER=1) đã tắt — dự án chuyển sang
+    # Codex. Đặt LEGACY_LLM_DISABLED=0 trong env để bật lại khi cần.
+    # LƯU Ý (T167 Codex/Groq split): worker này là ĐƯỜNG DỊCH, KHÔNG đọc
+    # LEGACY_GROQ_FEATURES (cờ đó chỉ cho "chức năng khác" ở app.py) — luôn
+    # Codex, nhánh legacy ở đây chỉ còn bật qua LEGACY_LLM_DISABLED=0 khi
+    # rollback khẩn cấp (admin chủ ý), không có đường nào khác.
+    if os.environ.get('LEGACY_LLM_DISABLED', '1') != '0':
+        return None, model, 'legacy_llm_disabled'
     if not requests:
         return None, model, 'http_error'
     last = None
@@ -250,7 +258,10 @@ def expand_scope(con, work_id, scope='untranslated'):
 
 
 # ---------------------------------------------------------------- DB: job
-def create_job(work_id, scope='untranslated', provider='groq', model=None, requested_by=None):
+# 2026-11-14 (T167 Codex/Groq split): default đổi 'groq' → 'codex' — đường mặc định
+# (_worker_via_gateway) đã luôn gọi codex; nhãn provider trong translation_jobs phải
+# phản ánh nhà cung cấp THẬT SỰ sẽ gọi (provenance), không phải Groq cũ.
+def create_job(work_id, scope='untranslated', provider='codex', model=None, requested_by=None):
     con = _con()
     items = expand_scope(con, work_id, scope)
     if not items:
@@ -307,13 +318,15 @@ def commit_translation(con, job_id, work_id, item, passage, vi, model, raw_path,
             "WHERE translation_id=?", (_now(), cur[0]))
     seq = passage['sequence_no']
     tid = f'cbeta:{work_id}:t{seq:06d}:r{rev:03d}'
+    # 2026-11-14 (T167 Codex/Groq split): provider literal 'groq' → 'codex' (provenance
+    # thật — đường mặc định _worker_via_gateway đã luôn gọi codex từ bước này).
     con.execute(
         "INSERT INTO translation_segments "
         "(translation_id, work_id, language, translation_text, translator_type, model_name, "
         " prompt_version, source_passage_ids, translation_status, review_status, "
         " created_at, updated_at, passage_id, provider, source_original_hash, "
         " quality_status, created_by_job_id, revision_no, supersedes_translation_id, ruleset_id) "
-        "VALUES (?,?,'vi',?,?,?,?,?,'completed','pending',?,?,?,'groq',?, 'unreviewed', ?, ?, ?, ?)",
+        "VALUES (?,?,'vi',?,?,?,?,?,'completed','pending',?,?,?,'codex',?, 'unreviewed', ?, ?, ?, ?)",
         (tid, work_id, vi, 'ai', model, PROMPT_VERSION, item['passage_id'],
          _now(), _now(), item['passage_id'], src_hash, job_id, rev,
          cur[0] if cur and mode == 'revise' else None, ruleset_id))
@@ -346,6 +359,42 @@ def save_raw(job_id, item_id, request_data, response_dict):
 
 
 # ---------------------------------------------------------------- worker loop
+# T167 bước 4: cổng dịch chung (scripts/t167_gateway.py). Mặc định đi qua cổng;
+# đặt T167_LEGACY_WORKER=1 để quay lại gọi Groq theo lô như cũ.
+try:
+    import t167_gateway as _t167
+    _T167_OK = True
+except Exception:
+    _t167 = None
+    _T167_OK = False
+
+
+def _worker_via_gateway(con, order, passages, work_id, key, model):
+    """Dịch từng đoạn trong lô qua cổng, kèm đuôi đoạn liền trước làm ngữ cảnh (D5).
+    Đoạn nào cổng không cho ghi (FAIL/REVIEW) trả về chuỗi rỗng để validate_unit
+    đánh dấu lỗi và xếp lại hàng chờ (D2). Trả (parsed, err_type, model)."""
+    g_rules = _t167.load_active_rules()
+    out = []
+    for pid in order:
+        p = passages[pid]
+        prev_row = con.execute(
+            "SELECT original_zh FROM text_passages WHERE work_id=? AND sequence_no=?",
+            (work_id, p['sequence_no'] - 1)).fetchone()
+        ctx = ((prev_row['original_zh'] or '') if prev_row else '')[-200:]
+        # Admin 2026-11-14 (T167 Codex/Groq split): đường dịch luôn Codex, không còn 'groq'.
+        res = _t167.translate_unit(
+            'passage', p['original_zh'], str(pid), 'codex', rules=g_rules, key=key,
+            timeout=120, context_tail=ctx, unit_id=str(work_id),
+            chunk_range=f"seq {p['sequence_no']}")
+        if not res['ok']:
+            err_type = 'rate_limit' if res['error'] == 'http_429' else 'api_error'
+            return None, err_type, model
+        out.append({'passage_id': pid,
+                    'translation_vi': res['text_vi'] if res['write_allowed'] else ''})
+        model = res['provenance']['model_id']
+    return out, None, model
+
+
 def worker_run(job_id, mock=False, max_items=None, profile=True):
     con = _con()
     job = con.execute("SELECT * FROM translation_jobs WHERE job_id=?", (job_id,)).fetchone()
@@ -357,7 +406,12 @@ def worker_run(job_id, mock=False, max_items=None, profile=True):
                 (_now(), _now(), job_id))
     con.commit()
     key, model = llm_key_model()
-    if not key and not mock:
+    # 2026-11-14 (T167 Codex/Groq split): đường mặc định dịch qua cổng (_worker_via_gateway)
+    # dùng Codex, không cần GROQ key — chỉ đòi key khi chạy nhánh legacy
+    # (T167_LEGACY_WORKER=1, và khi đó cũng cần LEGACY_LLM_DISABLED=0 ở call_groq mới
+    # thật sự gọi được).
+    _legacy_default = (not _T167_OK) or os.environ.get('T167_LEGACY_WORKER') == '1'
+    if not key and not mock and _legacy_default:
         print('❌ Thiếu GROQ_API_KEY (env) hoặc groq_key (data/llm_config.json). Dùng --mock để test khô.')
         con.execute("UPDATE translation_jobs SET status='paused', last_error='key_error: thiếu GROQ key', updated_at=? WHERE job_id=?", (_now(), job_id))
         con.commit(); con.close(); return
@@ -432,7 +486,10 @@ def worker_run(job_id, mock=False, max_items=None, profile=True):
             parsed, err_type = items, None
         else:
             parsed, err_type = None, None
-            for _try in range(MAX_RETRIES + 1):
+            _legacy = (not _T167_OK) or os.environ.get('T167_LEGACY_WORKER') == '1'
+            if not _legacy:
+                parsed, err_type, model = _worker_via_gateway(con, order, passages, work_id, key, model)
+            for _try in (range(MAX_RETRIES + 1) if _legacy else []):
                 text, model, err_type = call_groq(system, user_payload, key, model)
                 if not text:
                     break

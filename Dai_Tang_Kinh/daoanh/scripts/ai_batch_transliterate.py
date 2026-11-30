@@ -221,7 +221,19 @@ def call_gemini(batch: list) -> dict:
     return {}
 
 # ── Main ─────────────────────────────────────────────────────────────────────
+# 2026-11-14: script này được app.py gọi qua subprocess (POST
+# /daoanh/api/admin/ai-transliterate/run) và gọi Gemini trực tiếp (call_gemini).
+# Dự án đã chuyển sang Codex — TẮT theo mặc định, không xoá code.
+# Đặt LEGACY_LLM_DISABLED=0 trong env để bật lại khi cần rollback khẩn cấp.
+LEGACY_LLM_DISABLED = os.environ.get('LEGACY_LLM_DISABLED', '1') != '0'
+
+
 def run(limit=None):
+    if LEGACY_LLM_DISABLED:
+        log("TẮT: ai_batch_transliterate (Gemini) đã tắt — dự án chuyển sang Codex "
+            "(cổng dịch chung T167). Đặt LEGACY_LLM_DISABLED=0 trong env để bật lại.",
+            'ERROR')
+        return
     ensure_table()
 
     done_before, total = count_done()

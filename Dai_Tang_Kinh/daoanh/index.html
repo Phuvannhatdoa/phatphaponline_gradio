@@ -1206,14 +1206,20 @@ function handleSearch(e) {
       const monks = (d && d.monks) || [];
       const works = (d && d.works) || [];
       const places = (d && d.places) || [];
-      if (places.length) { window.location.href = placesUrl; return; }
+      // Admin 2026-11: có catalog DILA thì LIST hết ở trang chủ (kèm link "Xem Pháp Hệ →"),
+      // không tự nhảy sang trang địa danh nữa. Chỉ nhảy khi có địa danh mà KHÔNG có catalog.
+      const hasCatalog = dWorks.length > 0 || dPeople.length > 0;
+      if (places.length && !hasCatalog) { window.location.href = placesUrl; return; }
       document.getElementById('dilaWorks').innerHTML = ''; // xóa kết quả tìm trước (2 renderer dùng chung khung #dilaWorks)
-      if (dWorks.length || dPeople.length) renderDilaWorks(dWorks, q, placesUrl, dPeople, d.dila_works_total);
-      if (!monks.length && !works.length) {
-        if (!dWorks.length && !dPeople.length) window.location.href = placesUrl; // không có gì để hiện → đi trang địa danh như cũ
+      if (hasCatalog) renderDilaWorks(dWorks, q, placesUrl, dPeople, d.dila_works_total);
+      // Tránh trùng thẻ: người đã nằm trong khung catalog DILA (dPeople) thì không vẽ lại từ danh sách monks.
+      const dPeopleIds = new Set(dPeople.map(p => p.person_id));
+      const monksExtra = monks.filter(m => !dPeopleIds.has(m.id));
+      if (!monksExtra.length && !works.length) {
+        if (!hasCatalog) window.location.href = placesUrl; // không có gì để hiện → đi trang địa danh như cũ
         return;
       }
-      renderSearchResults(monks, works, q, placesUrl);
+      renderSearchResults(monksExtra, works, q, placesUrl);
     })
     .catch(() => { window.location.href = placesUrl; });
 }
@@ -1322,9 +1328,8 @@ function _sgSelect(idx) {
   if (!it) return;
   closeSuggest();
   if (it.type === 'person') {
-    // Pattern URL đã có sẵn trong trang (xem sr-btn "Xem chi tiết" phía trên):
-    // /daoanh/places.html?select=<DILA id>
-    window.location.href = '/daoanh/places.html?select=' + encodeURIComponent(it.data.id);
+    // Admin 2026-11: chọn nhân vật → mở ĐÚNG trang truyền thừa của ID đó (không phải bản đồ).
+    window.location.href = lineageUrlFor(it.data.id);
   } else {
     // Chưa có trang chi tiết từng bộ kinh theo ID (chỉ có route liệt kê
     // /daoanh/dai-tang-kinh, đã tồn tại sẵn trong app.py). Điều hướng tới đó
@@ -1468,6 +1473,10 @@ document.addEventListener('click', e => {
   const b = e.target.closest('.dw-btn');
   if (b) loadAllWorks(b);
 });
+/* Trang truyền thừa của đúng một ID (places.html?mode=lineage&focus=<ID>). */
+function lineageUrlFor(personId) {
+  return '/daoanh/places.html?mode=lineage&focus=' + encodeURIComponent(personId);
+}
 function renderDilaWorks(works, q, placesUrl, people, total) {
   total = total || works.length;
   const countText = total > works.length
@@ -1504,7 +1513,7 @@ function renderDilaWorks(works, q, placesUrl, people, total) {
     </div>`;
   }).join('');
   box.innerHTML = `<div class="dw-head"><span>Kinh lục DILA: ${countText}</span>
-    <a href="${placesUrl}">Tìm địa danh →</a></div>${renderDilaPeople(people || [])}${items}`;
+    <a href="${(people && people.length === 1) ? lineageUrlFor(people[0].person_id) : placesUrl}">Xem Pháp Hệ →</a></div>${renderDilaPeople(people || [])}${items}`;
   box.hidden = false;
   box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }

@@ -1,0 +1,26 @@
+@prefix bkg: <http://www.phatphaponline.org/ontology/buddhist-kg#> .
+@prefix crm: <http://www.cidoc-crm.org/cidoc-crm/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<ex:monk/thiet_duyet_lieu_quan> a <bkg:Monk> ;
+    rdfs:label "Thiệt Duyệt Liễu Quán"@vi ;
+    crm:P1_is_identified_by <ex:monk/thiet_duyet_lieu_quan> ;
+    bkg:biographicalNote """
+Tổ sư Liễu Quán (1667 - 1742)
+Khai Tổ dòng Lâm Tế Liễu Quán Việt Nam.
+Ngài họ Lê, sinh năm Đinh Mùi (1667) tại làng Bạch Mã, huyện Đồng Xuân, Phú Yên.
+Thọ giới với Hòa thượng Tử Dung Minh Hoằng — đệ tử của Tổ Nguyên Thiều Siêu Bạch.
+Năm Nhâm Tuất (1742) viên tịch, thọ 76 tuổi.
+Dòng kệ Liễu Quán: Thiệt Tế Đại Đạo / Tánh Hải Thanh Trừng / Tâm Nguyên Quảng Nhuận / Đức Bổn Từ Phong...
+Môn đồ đệ tử truyền bá khắp miền Trung và Nam Việt Nam.
+    """@vi ;
+    bkg:birthEvent <ex:monk/thiet_duyet_lieu_quan_birthEvent> ;
+    bkg:deathEvent <ex:monk/thiet_duyet_lieu_quan_deathEvent> ;
+    bkg:dharmaLineageName "Dòng Lâm Tế Liễu Quán Việt Nam"@vi ;
+    bkg:gender <bkg:Male> ;
+    bkg:generationOrder 72 ;
+    bkg:hasTeacher <ex:monk/tu_dung_minh_hoang> ;
+    bkg:isLineageFounder true .
+
+<ex:monk/tu_dung_minh_hoang> rdfs:label "Tử Dung Minh Hoằng"@vi .

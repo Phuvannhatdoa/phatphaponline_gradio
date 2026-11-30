@@ -62,8 +62,20 @@
           <button onclick="cancelNameEdit()"
             class="text-[11px] mono text-slate-500 hover:text-slate-300 border border-slate-800/60
                    hover:border-slate-600 transition-all rounded-lg px-3 py-1.5 shrink-0">Hủy</button>
-          <span id="hdr-name-msg" hidden class="text-[10px] mono"></span>
         </div>
+        <!-- QA fix 1 (2026-11-18): hdr-name-msg phải nằm NGOÀI #hdr-name-edit.
+             cancelNameEdit() ẩn #hdr-name-edit (hidden=true) để đóng ô sửa tên sau
+             khi lưu xong; trước đây span này nằm lồng trong #hdr-name-edit nên dù
+             flash() set span.hidden=false, span vẫn vô hình vì cha nó bị hidden
+             (thuộc tính [hidden] ẩn cả subtree, không phải chỉ phần tử). Đưa ra
+             làm sibling để cảnh báo "CHƯA khoá guard" hiện được sau khi lưu. -->
+        <span id="hdr-name-msg" hidden class="text-[10px] mono"></span>
+        <!-- [BUG A016682 fix phase 3, 2026-11-24] Danh sách gợi ý tên Việt 4 ký tự
+             (từ alt_names DILA của chính ID, đã loại tên trùng) khi backend trả
+             409 error_type='name_vi_zh_conflict' kèm suggested_names. Admin bấm 1
+             nút để điền vào ô sửa tên và lưu lại ngay — xem renderNameSuggestions()
+             và saveNameEdit() bên dưới. -->
+        <div id="hdr-name-suggest" hidden class="flex items-center gap-1.5 flex-wrap mt-1.5"></div>
         <div id="hdr-zh" class="text-slate-400 text-lg mt-1" style="font-family:serif" hidden></div>
       </div>
       <div class="flex gap-3 items-center shrink-0 mt-1">
@@ -809,7 +821,16 @@ var _nameViBadgeExplain = {
   'ZQ tự động': 'Tên Việt này do ZQ phiên âm/sinh tự động từ tên Hán, chưa được DILA/TTL hoặc Admin xác nhận trực tiếp.',
   'TTL xác nhận': 'Tên Việt này đã được đối chiếu/khớp qua TTL (ontology biên tập nội bộ).',
   'Admin chỉnh sửa': 'Tên Việt này đã được Admin kiểm tra và chỉnh sửa trực tiếp.',
-  'DILA chính thức': 'Tên Việt này gắn với bản ghi DILA chính thức (authority gốc).'
+  'DILA chính thức': 'Tên Việt này gắn với bản ghi DILA chính thức (authority gốc).',
+  // QA fix (T-person-approve, 2026-11-18): nhãn "Đã duyệt" trả về từ CẢ
+  // api_admin_save_person_name_vi (ngay sau khi lưu) VÀ _t360_resolve_person_name_vi_source
+  // (khi tải lại trang qua /api/persons/<id>) — phải có giải thích ở đây,
+  // nếu không toggleNameViBadgeInfo() hiện chuỗi fallback mơ hồ "Nguồn: Đã duyệt.".
+  'Đã duyệt': 'Tên Việt này đã được Admin duyệt trực tiếp trên trang này và khoá guard canonical_lock (name_vi_map.final+approved, mức 1.0) — cần có cả chữ Hán gốc (name_zh) và tên Việt hợp lệ (có dấu).',
+  // Nhãn tạm thời chỉ xuất hiện NGAY SAU một lượt lưu không thoả điều kiện LOCK
+  // (xem api_admin_save_person_name_vi `lock_warning`) — không phải badge bền
+  // vững qua lần tải lại trang (lúc đó sẽ rơi về nguồn thật kế tiếp, ví dụ "ZQ tự động").
+  'Đã lưu, chưa khóa guard': 'Đã lưu tên Việt vào people.name_vi + name_vi_map, nhưng CHƯA thoả điều kiện LOCK của canonical_lock (thiếu name_zh gốc, tên Việt chưa có dấu, hoặc đụng UNIQUE(name_vi, name_zh) với dòng khác) — xem cảnh báo chi tiết bên cạnh nút Lưu.'
 };
 function renderNameViBadge(label, confidence, color) {
   var el = document.getElementById('name-vi-badge');
@@ -849,6 +870,7 @@ function startNameEdit() {
   h1.hidden = true;
   if (btn) btn.hidden = true;
   editDiv.hidden = false;
+  renderNameSuggestions([]);
   inp.focus();
   inp.select();
 }
@@ -858,6 +880,38 @@ function cancelNameEdit() {
   document.getElementById('btn-name-edit').hidden = false;
   document.getElementById('hdr-name-edit').hidden = true;
   document.getElementById('hdr-name-msg').hidden = true;
+  renderNameSuggestions([]);
+}
+
+// [BUG A016682 fix phase 3, 2026-11-24] Hiện danh sách tên Việt gợi ý (4 ký tự,
+// đã loại tên trùng ở backend — xem app.py _name_vi_conflict_response) cho Admin
+// bấm chọn khi lưu bị 409 name_vi_zh_conflict. Bấm 1 nút = điền tên đó vào ô sửa
+// rồi gọi lại saveNameEdit() ngay (không cần gõ lại/bấm Lưu lần 2).
+function renderNameSuggestions(names) {
+  var box = document.getElementById('hdr-name-suggest');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!names || !names.length) { box.hidden = true; return; }
+  var label = document.createElement('span');
+  label.textContent = 'Gợi ý (TÊN KHÁC DILA):';
+  label.className = 'text-[10px] mono text-slate-500';
+  box.appendChild(label);
+  names.forEach(function (n) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = n;
+    b.title = 'Dùng tên này và lưu lại';
+    b.className = 'text-[11px] mono font-bold text-amber-300 border border-amber-500/30 bg-amber-500/10 ' +
+      'hover:bg-amber-500/20 transition-all rounded-lg px-2 py-1';
+    b.onclick = function () {
+      var inp = document.getElementById('hdr-name-input');
+      if (inp) inp.value = n;
+      renderNameSuggestions([]);
+      saveNameEdit();
+    };
+    box.appendChild(b);
+  });
+  box.hidden = false;
 }
 
 function saveNameEdit() {
@@ -878,10 +932,71 @@ function saveNameEdit() {
   })
     .then(function(r){ return r.json(); })
     .then(function(d){
-      if (!d.ok) { flash('Lỗi: ' + (d.error || 'không lưu được'), false); return; }
+      // [BUG A016682 fix phase 3, 2026-11-24] Xoá gợi ý cũ (nếu có) ở ĐẦU mỗi
+      // lần xử lý response mới — tránh còn sót nút gợi ý của lần lưu trước khi
+      // lần này không còn là 409 name_vi_zh_conflict (ok=true, hoặc lỗi khác).
+      renderNameSuggestions([]);
+      if (!d.ok) {
+        // [BUG A016682 fix phase 3, 2026-11-24] 409 name_vi_zh_conflict: backend
+        // KHÔNG ghi gì (xem app.py _name_vi_conflict_response) vì name_vi mới sẽ
+        // đụng UNIQUE(name_vi, name_zh) với người khác đồng âm Hán. Hiện danh
+        // sách suggested_names (nếu có) để Admin bấm chọn thay vì tự gõ lại;
+        // KHÔNG đóng khối sửa tên (không gọi cancelNameEdit()) để giữ input +
+        // danh sách gợi ý cho Admin chọn ngay.
+        if (d.error_type === 'name_vi_zh_conflict') {
+          flash(d.error || ('Tên "' + newName + '" đã dùng cho người khác cùng tên Hán.'), false);
+          var sugg = Array.isArray(d.suggested_names) && d.suggested_names.length
+            ? d.suggested_names
+            : (d.suggested_name ? [d.suggested_name] : []);
+          renderNameSuggestions(sugg);
+          return;
+        }
+        // [T-person-approve, chặn mất khoá người khác, 2026-11-18]
+        // error_type='would_break_other_lock': backend đã KHÔNG ghi gì (xem
+        // app.py api_admin_save_person_name_vi) vì việc lưu sẽ làm mất khoá
+        // của người khác đang dùng chung chữ Hán. Hiện rõ danh sách người bị
+        // ảnh hưởng + hướng dẫn qua namevimap.html, KHÔNG đóng khối sửa tên
+        // (không gọi cancelNameEdit()) để Admin còn thấy input đang sửa.
+        if (d.error_type === 'would_break_other_lock' && Array.isArray(d.affected) && d.affected.length) {
+          var who = d.affected.map(function(a){
+            return (a.id || '?') + ' (đang khoá "' + (a.name_vi_locked || '?') + '", chữ Hán ' + (a.name_zh || '?') + ')';
+          }).join('; ');
+          flash((d.error || 'Việc lưu này sẽ làm mất khoá của người khác.') + ' Người bị ảnh hưởng: ' + who, false);
+        } else if (d.error_type === 'would_break_other_lock') {
+          // [QA6 Lỗi 3 fix, 2026-11-18] 409 nhưng affected rỗng — không có
+          // "người khác" nào bị ảnh hưởng (backend không còn tự trả 409 kiểu
+          // này sau fix canonical_lock.py, nhưng giữ câu riêng ở đây để
+          // phòng trường hợp backend/endpoint khác vẫn trả dạng này): không
+          // được lặp lại d.error (câu đó nói "người khác" dù ở đây không có).
+          flash('Không lưu được: tên này đang bị khoá bởi nguồn của chính người này. Xem chi tiết trên namevimap.html.', false);
+        } else {
+          flash('Lỗi: ' + (d.error || 'không lưu được'), false);
+        }
+        return;
+      }
       document.getElementById('hdr-name').textContent = newName;
       if (_personData) _personData.name_vi = newName;
+      // T-person-approve (2026-11-18): lưu trên person.html giờ ĐỒNG THỜI ghi
+      // name_vi_map (approved_by thật từ session) — hiện badge ngay trên header
+      // (name-vi-badge, luôn hiển thị, không nằm trong hdr-name-edit nên không bị
+      // cancelNameEdit() ẩn đi), không cần sang namevimap.html hay reload trang.
+      //
+      // [RỦI RO 1 fix, 2026-11-18] Badge 🟢 "Đã duyệt" CHỈ hiện khi backend xác
+      // nhận d.approved === true (nghĩa là dòng name_vi_map vừa ghi thoả điều
+      // kiện LOCK thật của canonical_lock — xem app.py api_admin_save_person_name_vi).
+      // Khi d.approved === false (name_zh rỗng, hoặc đụng UNIQUE(name_vi,name_zh)),
+      // vẫn render badge nhưng theo field cảnh báo backend trả về (vàng, "Đã lưu,
+      // chưa khóa guard") — KHÔNG tự suy đoán thành công.
+      renderNameViBadge(d.source_of_name_vi, d.confidence_name_vi, d.badge_color_name_vi);
+      // cancelNameEdit() ẩn hdr-name-msg (hidden=true) — gọi TRƯỚC flash() để
+      // flash() (hidden=false) là lệnh set cuối cùng, nếu không cảnh báo sẽ bị
+      // ẩn ngay lập tức và Admin không bao giờ thấy được lý do chưa khoá guard.
       cancelNameEdit();
+      if (d.approved) {
+        flash('Đã lưu và khoá guard (🟢 Đã duyệt).', true);
+      } else {
+        flash('Đã lưu tên, nhưng CHƯA khoá guard: ' + (d.warning || 'điều kiện LOCK chưa thoả.'), false);
+      }
     })
     .catch(function(){ flash('Lỗi kết nối', false); });
 }

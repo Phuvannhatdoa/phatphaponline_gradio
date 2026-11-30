@@ -27,9 +27,9 @@
 
         /* ── TABBAR ── */
         .da-tabbar {
-            display: flex; gap: 0; border-bottom: 2px solid var(--border);
+            display: flex; flex-wrap: wrap; gap: 0; border-bottom: 2px solid var(--border);
             margin: 14px 0 0; background: var(--bg-sidebar);
-            border-radius: 8px 8px 0 0; overflow: hidden;
+            border-radius: 8px 8px 0 0;
         }
         .da-tab {
             font-size: 13px; font-weight: 600; padding: 10px 22px;
@@ -190,6 +190,27 @@
         .etl-ba-table tr:last-child td:last-child  { border-radius:0 0 5px 0; }
         .etl-ba-table tr:hover td { background:rgba(217,119,6,.05); }
 
+        /* ── Tab Catalog: ô sửa tên Kinh trước khi Pass (BUG: textbox quá ngắn, tên dài bị cắt) ── */
+        .catalog-pass-input {
+            display:block;
+            width:100%;
+            min-width:160px;
+            max-width:320px;
+            font-size:12px;
+            font-family:inherit;
+            line-height:1.4;
+            padding:4px 6px;
+            white-space:pre-wrap;
+            word-break:break-word;
+            overflow-wrap:break-word;
+            resize:vertical;
+            box-sizing:border-box;
+            background:var(--bg-sidebar);
+            color:var(--text-main);
+            border:1px solid var(--border);
+            border-radius:4px;
+        }
+
         /* ── Inline edit FLAG ── */
         .etl-dila-cell[contenteditable] { border-radius:3px; padding:2px 5px; cursor:text; outline:none; transition:background .15s; }
         .etl-dila-cell[contenteditable]:hover { background:#1a150a; outline:1px dashed var(--border); }
@@ -219,6 +240,7 @@
         <button class="da-tab"        onclick="switchTab('place', this)" id="place-tab-btn">🗺️ Place</button>
         <button class="da-tab"        onclick="switchTab('catalog', this)" id="catalog-tab-btn">📚 Catalog</button>
         <button class="da-tab"        onclick="switchTab('workverify', this)" id="workverify-tab-btn">✍️ Xác minh tác giả</button>
+        <button class="da-tab"        onclick="switchTab('lech', this)" id="lech-tab-btn">7075</button>
     </div>
 
     <div class="success-message" id="success-msg"></div>
@@ -757,8 +779,10 @@
 
         <div style="background:var(--bg-sidebar);border:1px solid var(--border);border-left:3px solid #3b82f6;border-radius:6px;padding:12px 16px;margin-bottom:16px;font-size:13px;color:var(--text-muted);line-height:1.6">
             <strong style="color:var(--text-main)">Xác Minh danh tính TTL → DILA.</strong>
-            Danh sách dưới đây gồm tất cả vị trong <code>vn_person_authority</code> <em>chưa được admin Pass</em>
-            (bao gồm cả đã Reject bằng nút "—"). Kiểm tra thủ công từ nguồn khác rồi:
+            Danh sách dưới đây chỉ gồm các vị có <strong>xung đột tên</strong> giữa <code>vn_person_authority</code>
+            (TTL, name_vi) và <code>people</code> (DILA, name_vi) — tức hai bên khác tên — và <em>chưa được admin
+            Pass</em> (bao gồm cả đã Reject bằng nút "—"). ID mà TTL và DILA đã khớp tên sẵn sẽ <strong>không hiện
+            ở đây</strong> (không có gì cần xác minh). Kiểm tra thủ công từ nguồn khác rồi:
             <br>• <strong style="color:var(--success)">✓ Pass</strong> — xác nhận TTL và DILA là cùng một người → tên TTL hiện trên Tree.
             <br>• <strong style="color:#ef4444">—</strong> — xác nhận là hai người khác nhau → Tree dùng tên DILA.
         </div>
@@ -825,6 +849,34 @@
         <div id="xcm-pagination" style="display:flex;gap:6px;align-items:center;justify-content:center;flex-wrap:wrap;margin-bottom:16px"></div>
 
     </div><!-- /tab-xcm -->
+
+    <!-- ════════════════════════════════════════
+         TAB 7075: dòng namevi_map_places lệch chữ Hán so với DILA
+         ════════════════════════════════════════ -->
+    <div id="tab-lech" class="tab-panel">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0">
+            <input id="lech-search" type="search" placeholder="🔍 DILA ID, Hán, tên Việt…"
+                   style="padding:6px 10px;min-width:260px" oninput="lechSearchDebounce(this.value)">
+            <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text-muted);cursor:pointer">
+                <input type="checkbox" id="lech-hide-pass" checked onchange="lechLoad(1)" style="accent-color:var(--primary)">
+                Ẩn đã Pass
+            </label>
+            <span id="lech-total" style="font-size:12px;color:var(--text-muted)"></span>
+        </div>
+        <p style="font-size:12px;color:var(--text-muted);margin:4px 0 10px">
+            Hán trong bảng khác Hán DILA cùng mã. Admin kiểm tay: sửa Hán và/hoặc tên Việt,
+            rồi bấm <b>Lưu</b> (chỉ ghi) hoặc <b>✓ Pass</b> (ghi + xác nhận).
+        </p>
+        <table class="etl-ba-table">
+            <thead><tr>
+                <th>DILA ID</th><th>Hán trong bảng (sửa)</th><th>Hán DILA (chuẩn)</th>
+                <th>Tên Việt (sửa)</th><th>Claude (Codex)</th><th>Gemini</th>
+                <th>Trạng thái</th><th>Hành động</th>
+            </tr></thead>
+            <tbody id="lech-body"><tr><td colspan="8">Đang tải…</td></tr></tbody>
+        </table>
+        <div id="lech-pager" style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin:12px 0"></div>
+    </div><!-- /tab-lech -->
 
     <!-- ════════════════════════════════════════
          TAB 5: PLACE (T427 — giai đoạn 1)
@@ -913,6 +965,10 @@
         </div>
 
         <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;align-items:center;">
+            <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text-muted);cursor:pointer">
+                <input type="checkbox" id="catalog-hide-pass" checked onchange="catalogLoad(1)" style="accent-color:var(--primary)">
+                Ẩn đã Pass
+            </label>
             <span id="catalog-total-label" style="color:#94a3b8;font-size:12px;padding:4px 8px;"></span>
             <button class="btn btn-sm" onclick="catalogGeminiRun()">▶ Dịch Gemini cả trang (lần lượt)</button>
             <span id="catalog-gemini-status" style="color:#94a3b8;font-size:12px;"></span>
@@ -1186,6 +1242,9 @@
         }
         if (name === 'catalog') {
             if (!_catalogLoaded) { _catalogLoaded = true; catalogLoad(1); }
+        }
+        if (name === 'lech') {
+            if (!_lechLoaded) { _lechLoaded = true; lechLoad(1); }
         }
         if (name === 'workverify') {
             if (!_wvLoaded) { _wvLoaded = true; wvLoad(1); }
@@ -2187,6 +2246,16 @@
         return `<span title="${tip}" style="display:inline-block;padding:2px 7px;border-radius:3px;font-size:11px;font-weight:700;background:${bg};color:${fg};white-space:nowrap">${n}%</span>`;
     }
 
+    // (BUG fix 2026-11-20) Cảnh báo chung khi backend trả 409
+    // error_type='would_break_other_lock' (namevi-map/update giờ chạy cùng
+    // guard an toàn như wvPassPerson/api_admin_work_verify_pass) — liệt kê
+    // người bị ảnh hưởng, giống alert của wvPassPerson (~dòng 3218-3224).
+    function _namevimapLockConflictAlert(d) {
+        const lines = (d.affected || []).map(a =>
+            `• ${a.id}${a.name_zh ? ' (' + a.name_zh + ')' : ''} — đang khoá "${a.name_vi_locked || ''}"`);
+        alert((d.error || 'Không thể lưu') + (lines.length ? '\n\nNgười bị ảnh hưởng:\n' + lines.join('\n') : ''));
+    }
+
     // ── ETL FLAG Pass (xác nhận phiên âm đúng, không cần edit) ──
     async function passEtlFlag(btn) {
         const tr      = btn.closest('tr');
@@ -2214,6 +2283,11 @@
                 if (document.getElementById('etl-flag-hide-done')?.checked !== false) {
                     setTimeout(() => { tr.style.transition = 'opacity .4s'; tr.style.opacity = '0'; setTimeout(() => tr.remove(), 400); }, 1500);
                 }
+            } else if (d.error_type === 'would_break_other_lock') {
+                // Chặn vì mất khoá người khác — KHÔNG xoá row, hiện cảnh báo rõ.
+                btn.textContent = '✓ Pass'; btn.classList.remove('err');
+                _namevimapLockConflictAlert(d);
+                return;
             } else { throw new Error(d.error || 'unknown'); }
         } catch(e) {
             btn.textContent = '✗'; btn.classList.add('err');
@@ -2343,6 +2417,7 @@
     // ════════════════════════════════════
     let _xcmLoaded = false, _xcmPage = 1, _xcmQ = '', _xcmSearchTimer = null;
     let _xcmFilter = '';   // '' = tất cả chưa pass | 'rejected' = chỉ đã từ chối
+    let _xcmReqSeq = 0;    // guard race: bỏ render phản hồi cũ khi đã có request mới hơn
 
     function xcmSearchDebounce() {
         clearTimeout(_xcmSearchTimer);
@@ -2408,6 +2483,7 @@
 
     async function xcmLoad(page) {
         _xcmPage = page;
+        const reqId = ++_xcmReqSeq;   // đánh dấu request này; phản hồi cũ hơn sẽ bị bỏ qua khi về
         const tbody  = document.getElementById('xcm-body');
         const pagEl  = document.getElementById('xcm-pagination');
         const totEl  = document.getElementById('xcm-total-label');
@@ -2432,14 +2508,27 @@
                 headers: {'X-Session-Token': getToken()}
             });
             const d = await r.json();
+            if (reqId !== _xcmReqSeq) return;   // đã có request mới hơn (đổi trang nhanh) — bỏ phản hồi cũ, không render
             if (!d.ok) throw new Error(d.error || 'API lỗi');
 
             if (totEl) totEl.textContent = `${d.total.toLocaleString()} mục`;
 
             if (!d.items.length) {
-                const emptyMsg = _xcmFilter === 'rejected'
-                    ? '✅ Không có mục nào đã từ chối'
-                    : (_xcmQ ? 'Không tìm thấy' : '✅ Tất cả đã được xác nhận!');
+                let emptyMsg;
+                if (_xcmFilter === 'rejected') {
+                    emptyMsg = '✅ Không có mục nào đã từ chối';
+                } else if (_xcmQ) {
+                    // Không tìm thấy trong danh sách FLAG (TTL≠DILA) — có thể ID/tên này
+                    // đã khớp tên sẵn (không cần xác minh) hoặc chưa có trong vn_person_authority.
+                    emptyMsg = `"${_esc(_xcmQ)}" không có xung đột — TTL và DILA đã khớp (hoặc chưa có trong danh sách).`;
+                    const idMatch = /^A\d{5,}$/i.test(_xcmQ.trim());
+                    if (idMatch) {
+                        const idVal = _xcmQ.trim().toUpperCase();
+                        emptyMsg += ` <a href="/daoanh/admin/person.html?id=${encodeURIComponent(idVal)}" target="_blank" style="color:#60a5fa;text-decoration:underline">Xem hồ sơ ${_esc(idVal)} →</a>`;
+                    }
+                } else {
+                    emptyMsg = '✅ Tất cả đã được xác nhận!';
+                }
                 tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px">${emptyMsg}</td></tr>`;
                 return;
             }
@@ -2519,6 +2608,7 @@
             }
 
         } catch(e) {
+            if (reqId !== _xcmReqSeq) return;   // request cũ lỗi sau khi đã có request mới hơn — không ghi đè
             if (tbody) tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--danger);padding:16px">Lỗi: ${e.message}</td></tr>`;
         }
     }
@@ -2878,6 +2968,8 @@
         _catalogAbortCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
         const params = new URLSearchParams({ page: String(page), size: '50' });
         if (_catalogQ) params.set('q', _catalogQ);
+        const hidePass = document.getElementById('catalog-hide-pass')?.checked !== false;
+        params.set('hide_pass', hidePass ? '1' : '0');
         try {
             const r = await fetch(API + '/daoanh/api/admin/catalog-works?' + params, {
                 headers: {'X-Session-Token': getToken()},
@@ -2894,7 +2986,7 @@
             tbody.innerHTML = d.items.map(it => {
                 const pass = it.admin_pass
                     ? `<span style="color:#22c55e;font-size:12px">✓ ${_esc(it.admin_pass.name_vi)}</span><div style="font-size:10px;color:var(--text-muted)">${_esc(it.admin_pass.editor)} · ${_esc(it.admin_pass.at)}</div>`
-                    : `<input type="text" class="catalog-pass-input" value="${_esc(it.phien_am_claude || '')}" style="width:200px;font-size:12px"> <button class="etl-flag-pass" onclick="catalogPassWork(this)">✓ Pass</button>`;
+                    : `<textarea class="catalog-pass-input" rows="2" title="${_esc(it.phien_am_claude || '')}">${_esc(it.phien_am_claude || '')}</textarea> <button class="etl-flag-pass" onclick="catalogPassWork(this)">✓ Pass</button>`;
                 const nmt = (it.muc_luc_nmt && it.muc_luc_nmt.length) ? it.muc_luc_nmt.join(' · ') : '';
                 return `<tr data-cbeta-id="${_esc(it.cbeta_id)}">
                     <td style="font-family:monospace;font-size:11px">${_esc(it.cbeta_id)}</td>
@@ -2907,6 +2999,14 @@
                     <td>${pass}</td>
                 </tr>`;
             }).join('');
+            // Tự giãn chiều cao ô tên Kinh theo đúng nội dung (BUG: textbox cố định
+            // 2 dòng vẫn cắt tên rất dài) — để nhìn trọn tên mà không cần cuộn/kéo tay.
+            tbody.querySelectorAll('.catalog-pass-input').forEach(ta => {
+                ta.style.height = 'auto';
+                // +2px bù border trên/dưới (box-sizing:border-box) để không bị
+                // thiếu đúng 1 dòng cuối do làm tròn scrollHeight/clientHeight.
+                ta.style.height = (Math.max(ta.scrollHeight, 32) + 2) + 'px';
+            });
             const mkBtn = (label, p, active) => {
                 const b = document.createElement('button');
                 b.className = 'btn btn-sm' + (active ? ' active' : '');
@@ -3180,7 +3280,21 @@
                 body: JSON.stringify({ name_vi: name })
             });
             const d = await r.json();
+            if (d.error_type === 'would_break_other_lock') {
+                // Pass = Lưu tên: chặn khi làm mất khoá của người khác (không ghi gì).
+                const lines = (d.affected || []).map(a =>
+                    `• ${a.id}${a.name_zh ? ' (' + a.name_zh + ')' : ''} — đang khoá "${a.name_vi_locked || ''}"`);
+                btn.disabled = false; btn.textContent = '✓ Pass';
+                alert((d.error || 'Không thể Pass') + (lines.length ? '\n\nNgười bị ảnh hưởng:\n' + lines.join('\n') : ''));
+                return;
+            }
             if (!d.ok) throw new Error(d.error || 'Không lưu được');
+            if (!d.approved) {
+                // Đã ghi nhưng guard chưa khoá được — giữ dòng, báo rõ lý do.
+                btn.disabled = false; btn.textContent = '✓ Pass';
+                alert('Đã lưu nhưng CHƯA khoá được tên này.\n' + (d.warning || ''));
+                return;
+            }
             // T503: sau khi API xác nhận thành công, ẩn NGAY dòng này khỏi
             // danh sách (remove() — không để lại khoảng trống/placeholder
             // rỗng, các dòng còn lại tự dồn lên). Không gọi lại wvLoad() —
@@ -3290,6 +3404,12 @@
                 btn.textContent = 'OK'; btn.classList.add('ok');
                 cell.dataset.original = name_vi; cell.classList.remove('dirty');
                 setTimeout(() => { btn.textContent = 'Lưu'; btn.classList.remove('ok'); }, 2500);
+            } else if (d.error_type === 'would_break_other_lock') {
+                // Chặn vì mất khoá người khác — KHÔNG xoá row, giữ ô ở trạng
+                // thái dirty để Admin thấy còn việc, hiện cảnh báo rõ.
+                btn.textContent = 'Lưu'; btn.classList.add('ready');
+                _namevimapLockConflictAlert(d);
+                return;
             } else { throw new Error(d.error || 'unknown'); }
         } catch(e) {
             btn.textContent = 'Lỗi'; btn.classList.add('err');
@@ -3300,5 +3420,107 @@
     // ── boot ──
     init();
     </script>
+
+<script>
+// ── TAB 7075 — kiểm tay chữ Hán + tên Việt lệch DILA, rồi Pass ──────────────
+let _lechLoaded = false, _lechPage = 1, _lechQ = '', _lechTimer = null;
+function lechEsc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function lechSearchDebounce(v) {
+    clearTimeout(_lechTimer);
+    _lechTimer = setTimeout(() => { _lechQ = (v || '').trim(); lechLoad(1); }, 400);
+}
+async function lechLoad(page) {
+    _lechPage = page;
+    const tb = document.getElementById('lech-body');
+    tb.innerHTML = '<tr><td colspan="8">Đang tải…</td></tr>';
+    const hidePass = document.getElementById('lech-hide-pass')?.checked !== false;
+    const params = new URLSearchParams({page: page, per_page: 50, q: _lechQ, hide_pass: hidePass ? '1' : '0'});
+    try {
+        const r = await fetch(API + '/daoanh/api/admin/namevi-map-places/lech?' + params, {
+            headers: {'X-Session-Token': getToken()}});
+        const d = await r.json();
+        if (!d.ok) { tb.innerHTML = `<tr><td colspan="8">Lỗi: ${lechEsc(d.error)}</td></tr>`; return; }
+        document.getElementById('lech-total').textContent = `Tổng ${d.total.toLocaleString()} dòng lệch chữ Hán`;
+        tb.innerHTML = d.items.length ? d.items.map(lechRowHtml).join('')
+                                      : '<tr><td colspan="8">Không còn dòng nào</td></tr>';
+        lechPager(d.total, page);
+    } catch (e) {
+        tb.innerHTML = `<tr><td colspan="8">Lỗi kết nối: ${lechEsc(e.message)}</td></tr>`;
+    }
+}
+function lechRowHtml(it) {
+    const id = lechEsc(it.dila_id);
+    const st = it.vn_name_status === 'reviewed' ? '✓ Đã Pass' : 'Chưa Pass';
+    return `<tr data-dila-id="${id}" data-zh-dila="${lechEsc(it.zh_dila)}">
+        <td>${id}</td>
+        <td><input class="lech-zh" value="${lechEsc(it.zh_cu)}" style="width:9em"></td>
+        <td>${lechEsc(it.zh_dila)}</td>
+        <td><input class="lech-vi" value="${lechEsc(it.name_vi)}" style="width:14em"></td>
+        <td>${lechEsc(it.codex_vi || '—')}</td>
+        <td>${lechEsc(it.ai_vi || '—')}</td>
+        <td>${st}</td>
+        <td style="white-space:nowrap">
+            <button onclick="lechSave(this)">💾 Lưu</button>
+            <button onclick="lechPass(this)" style="border-color:#22c55e;color:#22c55e">✓ Pass</button>
+        </td></tr>`;
+}
+async function lechSaveRow(tr) {
+    const id = tr.dataset.dilaId;
+    const zh = tr.querySelector('.lech-zh').value.trim();
+    const vi = tr.querySelector('.lech-vi').value.trim();
+    const hdr = {'Content-Type': 'application/json', 'X-Session-Token': getToken()};
+    const r1 = await fetch(API + '/daoanh/api/admin/namevi-map-places/zh-fix', {
+        method: 'POST', headers: hdr, body: JSON.stringify({dila_id: id, name_zh: zh})});
+    const d1 = await r1.json();
+    if (!d1.ok) throw new Error(d1.error || 'Lưu Hán thất bại');
+    if (vi) {
+        const r2 = await fetch(API + '/daoanh/api/places/vi-map/' + encodeURIComponent(id) + '/edit', {
+            method: 'POST', headers: hdr, body: JSON.stringify({name_vi: vi})});
+        const d2 = await r2.json();
+        if (!d2.ok) throw new Error(d2.error || 'Lưu tên Việt thất bại');
+    }
+    return {id, zh, vi};
+}
+async function lechSave(btn) {
+    const tr = btn.closest('tr');
+    btn.disabled = true;
+    try {
+        await lechSaveRow(tr);
+        tr.querySelector('td:nth-child(7)').textContent = 'Đã lưu, chưa Pass';
+    } catch (e) { alert('Lỗi: ' + e.message); }
+    finally { btn.disabled = false; }
+}
+async function lechPass(btn) {
+    const tr = btn.closest('tr');
+    btn.disabled = true;
+    try {
+        const {id} = await lechSaveRow(tr);
+        const r = await fetch(API + '/daoanh/api/places/vi-map/' + encodeURIComponent(id) + '/approve', {
+            method: 'POST', headers: {'Content-Type': 'application/json', 'X-Session-Token': getToken()}, body: '{}'});
+        const d = await r.json();
+        if (!d.ok) throw new Error(d.error || 'Pass thất bại');
+        tr.style.transition = 'opacity .4s'; tr.style.opacity = '0';
+        setTimeout(() => tr.remove(), 400);
+    } catch (e) { alert('Lỗi: ' + e.message); btn.disabled = false; }
+}
+function lechPager(total, page) {
+    const pages = Math.max(1, Math.ceil(total / 50));
+    const el = document.getElementById('lech-pager');
+    el.innerHTML = '';
+    const mk = (label, p, active) => {
+        const b = document.createElement('button');
+        b.textContent = label;
+        if (active) b.style.cssText = 'background:#d97706;color:#020617';
+        b.onclick = () => lechLoad(p);
+        el.appendChild(b);
+    };
+    if (page > 1) mk('‹ Trước', page - 1, false);
+    const s = Math.max(1, page - 2), e = Math.min(pages, page + 2);
+    for (let i = s; i <= e; i++) mk(String(i), i, i === page);
+    if (page < pages) mk('Sau ›', page + 1, false);
+}
+</script>
 </body>
 </html>

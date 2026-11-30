@@ -1,0 +1,17 @@
+{
+  "source_name": "DILA Buddhist Studies Place Authority",
+  "version": "2026-10",
+  "file": "Buddhist_Studies_Place_Authority.xml",
+  "restore_path": "daoanh/data/dila_import/Authority-Databases/authority_place/Buddhist_Studies_Place_Authority.xml",
+  "backup_origin": "E:\\DaoAnh-Backup\\data\\dila_import\\authority_place.2026-10\\Buddhist_Studies_Place_Authority.xml",
+  "size_bytes": 31121715,
+  "sha256": "1b1f4257e8c1aa6448de93059dc97aa2ff03377d70f53d612f51b67e403ad9e4",
+  "place_element_count": 117493,
+  "not_used_version": {
+    "note": "Bản cũ trong worktree tar-catfish (data/dila_temp) KHÔNG dùng; code đọc đường dẫn restore_path.",
+    "size_bytes": 31006737,
+    "sha256": "7717336b9a93e78f6133383d8d0bbaaad0838a8f61458e369dc6cfc0c70661f8",
+    "place_element_count": 117267
+  },
+  "note": "dila_import/ nằm trong .gitignore nên file XML không nằm trong git. Kiểm sha256 trước khi import."
+}

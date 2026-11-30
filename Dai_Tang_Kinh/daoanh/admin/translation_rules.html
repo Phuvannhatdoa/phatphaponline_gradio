@@ -66,7 +66,7 @@
 <div class="container">
 
   <div class="info-box">
-    <b>Cách hoạt động:</b> Mỗi lần user click "Tạm Dịch", hệ thống gửi toàn bộ rules đang <i>active</i> vào Gemini
+    <b>Cách hoạt động:</b> Mỗi lần dịch (Dịch ngay, Dịch Tuần Tự, hoặc Dịch tự động), hệ thống gửi toàn bộ rules đang <i>active</i> vào Codex
     cùng với nguyên bản chữ Hán. Rules được nhúng vào system prompt — thay đổi rules → chất lượng dịch thay đổi ngay.
     <br>
     <b>rules_version</b> là mã SHA256 của toàn bộ rules hiện tại. Khi admin cập nhật rules → rules_version thay đổi
@@ -91,6 +91,25 @@
         </tr>
       </thead>
       <tbody id="pending-tbody"></tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <div class="section-title">Danh sách thuật ngữ đã chuẩn hóa <span id="term-count" style="color:#64748b;font-weight:400;font-size:13px;"></span></div>
+    <div style="font-size:12px;color:#94a3b8;margin-bottom:6px;">
+      Mỗi dòng là một thuật ngữ Hán đã có cách gọi Việt. Trạng thái cho biết thuật ngữ có đang được áp dụng khi dịch hay không.
+    </div>
+    <table id="term-table">
+      <thead>
+        <tr>
+          <th style="width:50px">STT</th>
+          <th style="width:160px">Chữ Hán gốc</th>
+          <th>Việt dịch</th>
+          <th style="width:170px">Trạng thái</th>
+          <th style="width:170px">Mã quy tắc</th>
+        </tr>
+      </thead>
+      <tbody id="term-tbody"></tbody>
     </table>
   </div>
 
@@ -180,6 +199,63 @@ function matchTermsToDisplay(mt) {
   return String(mt);
 }
 
+// Bảng thuật ngữ đã chuẩn hóa: đọc từ các rule, theo đúng mẫu "Việt (漢字) là ..." của server.
+const TERM_RE = /^\s*([^()（）]+?)\s*[(（]([^()（）]+)[)）]\s*là\b/;
+const TERM_STATUS = {
+  active: ['✅ Đang áp dụng khi dịch', '#86efac'],
+  pending: ['🕒 Chờ Admin duyệt', '#fde68a'],
+  dismissed: ['⛔ Đã từ chối', '#fca5a5'],
+};
+function renderTermTable(rules, glossary) {
+  const tbody = document.getElementById('term-tbody');
+  const cnt = document.getElementById('term-count');
+  const rows = [];
+  // Nguồn 1: rule (translation_rules) — ép khi dịch nếu đúng mẫu và đang active
+  // Chỉ rule loại "terminology" mới cần mẫu "Việt (漢字) là ..."; style/grammar/forbidden không thuộc bảng này.
+  (rules || []).filter(rule => rule.rule_type === 'terminology').forEach(rule => {
+    const m = TERM_RE.exec(rule.rule_text || '');
+    const [label, color] = rule.is_active === 0 && rule.status === 'active'
+      ? ['⏸ Tạm tắt', '#cbd5e1']
+      : (TERM_STATUS[rule.status] || [rule.status, '#e5e7eb']);
+    rows.push({
+      han: m ? m[2].trim() : '—',
+      viet: m ? m[1].trim() : null,
+      rawText: rule.rule_text || '',
+      label, color, code: rule.rule_code || '',
+    });
+  });
+  // Nguồn 2: translation_glossary — đã khoá là người duyệt, chưa khoá là chỉ gợi ý
+  (glossary || []).forEach(g => {
+    const locked = !!g.is_locked;
+    rows.push({
+      han: g.term_zh || '—',
+      viet: g.term_vi || null,
+      rawText: '',
+      label: locked ? '🔒 Đã khoá (người duyệt)' : '👁 Chỉ gợi ý, chưa khoá',
+      color: locked ? '#86efac' : '#fde68a',
+      code: 'Bảng thuật ngữ' + (g.source_label ? ' · ' + g.source_label : ''),
+    });
+  });
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="5" style="color:#94a3b8;">Chưa có thuật ngữ nào.</td></tr>';
+    cnt.textContent = '(0)';
+    return;
+  }
+  tbody.innerHTML = rows.map((row, i) => {
+    const vietCell = row.viet
+      ? esc(row.viet)
+      : `<span style="color:#fca5a5">Chưa đúng mẫu — không được ép khi dịch</span><div style="font-size:12px;color:#94a3b8">${esc(row.rawText)}</div>`;
+    return `<tr>
+      <td style="color:#64748b">${i + 1}</td>
+      <td style="font-size:16px">${esc(row.han)}</td>
+      <td>${vietCell}</td>
+      <td style="color:${row.color};font-weight:600;white-space:nowrap">${row.label}</td>
+      <td style="font-family:monospace;font-size:12px">${esc(row.code)}</td>
+    </tr>`;
+  }).join('');
+  cnt.textContent = `(${rows.length} dòng: ${(rules || []).length} rule + ${(glossary || []).length} thuật ngữ)`;
+}
+
 async function loadRules() {
   const token = localStorage.getItem('admin_session') || '';
   const r = await fetch('/daoanh/api/admin/translation-rules', {
@@ -187,6 +263,7 @@ async function loadRules() {
   });
   if (r.status === 403) { showMsg('Phiên admin hết hạn hoặc chưa đăng nhập. Hãy đăng nhập lại.', 'err'); return; }
   const d = await r.json();
+  renderTermTable(d.rules || [], d.glossary_terms || []);
   document.getElementById('rv-display').textContent = 'v.' + (d.rules_version || '').slice(0, 8);
   const displayed = (d.rules || []).filter(rule => rule.status !== 'pending' && rule.status !== 'dismissed');
   document.getElementById('active-count').textContent = `(${displayed.length} rules, ${d.active_count} active)`;
@@ -259,9 +336,11 @@ async function loadRules() {
         <td>
           <div style="font-size:12px;color:#92400e;margin-bottom:2px">${esc(rule.description || '')}</div>
           <div style="font-size:13px;line-height:1.5;color:#d4a017">${esc(rule.rule_text)}</div>
+          <div id="chk-${rule.id}" style="margin-top:6px"></div>
         </td>
         <td style="font-size:11px;color:#78350f">${esc(src)}</td>
         <td>
+          <button class="btn" style="padding:4px 10px;font-size:12px;margin-right:4px;background:#065f46;color:#ecfdf5" onclick="checkRule(${rule.id})">🔎 Check Hán Văn</button>
           <button class="btn btn-primary" style="padding:4px 10px;font-size:12px;margin-right:4px" onclick="approveRule(${rule.id})">✅ Phê chuẩn</button>
           <button class="btn btn-danger" style="padding:4px 10px;font-size:12px;margin-top:0" onclick="dismissRule(${rule.id})">✕ Từ chối</button>
         </td>
@@ -389,6 +468,33 @@ async function invalidateAll() {
   el.style.color = d.ok ? '#4ade80' : '#f87171';
   el.textContent = d.ok ? `Đã invalidate ${d.invalidated_count} bản dịch.` : ('Lỗi: ' + d.error);
   if (d.ok) { window.scrollTo({top: 0, behavior: 'smooth'}); }
+}
+
+// Kiểm tra Hán Văn (chỉ đọc). Kết quả hiển thị ngay dưới rule; nút Phê chuẩn vẫn do server chặn lại.
+const CHK_LABEL = {
+  PASS: ['✅ Đạt', '#86efac'],
+  BAD_FORMAT: ['⛔ Sai mẫu "Việt (漢字) là ..." — không được duyệt', '#fca5a5'],
+  CONFLICT_ACTIVE: ['⛔ Xung đột với rule active — không được duyệt', '#fca5a5'],
+  CONFLICT_HUMAN: ['⛔ Xung đột với nguồn human — không được duyệt', '#fca5a5'],
+  NO_HUMAN_EVIDENCE: ['⚠️ Chưa có nguồn human — Admin quyết định', '#fde68a'],
+};
+
+async function checkRule(id) {
+  const token = localStorage.getItem('admin_session') || '';
+  const box = document.getElementById('chk-' + id);
+  if (box) box.textContent = 'Đang kiểm tra…';
+  const r = await fetch(`/daoanh/api/admin/translation-rules/${id}/check`, {
+    headers: {'X-Session-Token': token}
+  });
+  if (r.status === 403) { showMsg('Phiên admin hết hạn hoặc chưa đăng nhập. Hãy đăng nhập lại.', 'err'); return; }
+  let d;
+  try { d = await r.json(); } catch (e) { if (box) box.textContent = 'Lỗi: phản hồi không hợp lệ'; return; }
+  if (!d.ok) { if (box) box.textContent = 'Lỗi: ' + (d.error || 'unknown'); return; }
+  const [label, color] = CHK_LABEL[d.status] || [d.status, '#e5e7eb'];
+  const cands = (d.candidates || []).map(c =>
+    `<div style="font-size:11px;color:#a8a29e">• [${esc(c.tier)}] ${esc(c.source)} → ${esc(c.vi)}</div>`).join('');
+  const reasons = (d.reasons || []).map(x => `<div style="font-size:12px">${esc(x)}</div>`).join('');
+  if (box) box.innerHTML = `<div style="font-size:12px;font-weight:600;color:${color}">${label}</div>${reasons}${cands}`;
 }
 
 async function approveRule(id) {

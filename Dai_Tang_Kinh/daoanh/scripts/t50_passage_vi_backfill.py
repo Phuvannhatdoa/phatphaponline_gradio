@@ -88,6 +88,24 @@ except Exception:
     _SSOT_OK = False
     _t165_select_rules_0 = None
 
+# T167 bước 4: cổng dịch chung. Mặc định ĐI QUA CỔNG; đặt T167_LEGACY_T50=1 để
+# quay lại đường gọi Groq cũ (giữ nguyên, không xóa).
+try:
+    import t167_gateway as _t167
+    _T167_OK = True
+except Exception:
+    _t167 = None
+    _T167_OK = False
+
+
+def _prev_passage_tail(conn, text_id, passage_id, n=200):
+    """Đuôi của đoạn liền trước cùng văn bản: ngữ cảnh chỉ để hiểu (D5)."""
+    row = conn.execute(
+        "SELECT raw_text FROM passage WHERE text_id=? AND passage_id<? AND raw_text IS NOT NULL "
+        "ORDER BY passage_id DESC LIMIT 1", (text_id, passage_id)).fetchone()
+    return ((row[0] or '')[-n:]) if row else ''
+
+
 GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions'
 DEFAULT_MODEL = 'qwen/qwen3.8-27b'
 
@@ -242,6 +260,15 @@ def clean_llm_output(text):
 def call_groq(prompt, key, model, max_attempts=8):
     """Gọi Groq với retry + backoff trên 429 (rate limit free tier) và 5xx/network.
     Trả về text hoặc None (chỉ None khi đã cạn số lần thử)."""
+    # 2026-11-14: nhánh legacy (T167_LEGACY_T50=1) đã tắt — dự án chuyển sang
+    # Codex. Đặt LEGACY_LLM_DISABLED=0 trong env để bật lại khi cần.
+    # LƯU Ý (T167 Codex/Groq split): worker này là ĐƯỜNG DỊCH, KHÔNG đọc
+    # LEGACY_GROQ_FEATURES (cờ đó chỉ cho "chức năng khác" ở app.py) — luôn
+    # Codex, nhánh legacy ở đây chỉ còn bật qua LEGACY_LLM_DISABLED=0 khi
+    # rollback khẩn cấp (admin chủ ý), không có đường nào khác.
+    if os.environ.get('LEGACY_LLM_DISABLED', '1') != '0':
+        print('    ✗ call_groq: legacy_llm_disabled (đặt LEGACY_LLM_DISABLED=0 để bật lại)')
+        return None
     import urllib.request
     import urllib.error
     payload = json.dumps({
@@ -294,6 +321,37 @@ def call_groq(prompt, key, model, max_attempts=8):
                 continue
             print(f'    ✗ attempt{attempt} Groq error: {e}')
     return None
+
+
+# ── T167 validator adapter (2026-11-07, Admin Phương án A) ─────────────────
+# Gắn validator T167 (scripts/translation_validator.py::validate_text) vào lô
+# T50 ở CHẾ ĐỘ CHỈ KIỂM TRA: chạy SAU khi có draft từ Groq (sau call_groq, sau
+# clean/normalize, TRƯỚC khi ghi passage.vi_text), ghi kết quả ra file JSON
+# RIÊNG (data/t50_validation_report.jsonl, append 1 dòng/passage). Tuyệt đối
+# KHÔNG đổi passage.vi_text / translation_draft / translation_cache hiện có —
+# chỉ là lớp quan sát thêm. Lỗi validator (import thiếu, exception bất kỳ) chỉ
+# in log cảnh báo, KHÔNG chặn lô dịch. Tắt bằng cờ --no-validate (mặc định BẬT).
+#
+# GHI CHÚ: kết quả validate_text() chỉ là CỜ THAM KHẢO — layer B/E/G đầy đủ
+# (provenance translation_segments, canonical person/place DILA, ruleset
+# compliance) CHƯA được áp dụng ở adapter này. Xem docstring translation_validator.py.
+VALIDATION_REPORT_PATH = os.path.join(DAOANH, 'data', 't50_validation_report.jsonl')
+
+
+def t167_validate_and_log(passage_id, raw_text, draft_text, ref, conn, enabled=True):
+    """Gọi validate_text() (T167) và append 1 dòng JSON vào VALIDATION_REPORT_PATH.
+    KHÔNG ghi vào lineage.db. KHÔNG sửa draft_text. KHÔNG raise ra ngoài — mọi lỗi
+    (kể cả import translation_validator thất bại) chỉ in cảnh báo rồi return."""
+    if not enabled:
+        return
+    try:
+        from translation_validator import validate_text as _t167_validate_text
+        result = _t167_validate_text(raw_text, draft_text, ref=ref, con=conn)
+        result['passage_id'] = passage_id
+        with open(VALIDATION_REPORT_PATH, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(result, ensure_ascii=False) + '\n')
+    except Exception as _e:
+        print(f'    ⚠ validator T167 lỗi (bỏ qua, KHÔNG chặn lô dịch): {_e}')
 
 
 def source_hash(text):
@@ -363,6 +421,9 @@ def main():
     ap.add_argument('--sleep', type=float, default=0.2, help='giây ngủ giữa mỗi gọi Groq')
     ap.add_argument('--verify', action='store_true', help='thống kê trạng thái hiện tại')
     ap.add_argument('--revert', action='store_true', help='rollback: xoá vi_text + cache đã đổ')
+    ap.add_argument('--no-validate', action='store_true',
+                     help='T167: tắt validator (mặc định BẬT) — chỉ ghi cờ tham khảo vào '
+                          'data/t50_validation_report.jsonl, KHÔNG đổi passage.vi_text/cache')
     args = ap.parse_args()
 
     conn = sqlite3.connect(DB_PATH)
@@ -434,9 +495,13 @@ def main():
 
     # ---- Dry-run / translate ----
     ensure_schema(conn)
+    use_gateway = _T167_OK and os.environ.get('T167_LEGACY_T50') != '1'
     key = args.api_key or resolve_groq_key()
     model = resolve_groq_model()
-    if not key:
+    # 2026-11-14 (T167 Codex/Groq split): đường mặc định (use_gateway) dùng Codex,
+    # không cần GROQ key — chỉ đòi key khi chạy nhánh legacy (T167_LEGACY_T50=1,
+    # và khi đó cũng cần LEGACY_LLM_DISABLED=0 ở call_groq mới thật sự gọi được).
+    if not use_gateway and not key:
         print('✗ Không tìm thấy GROQ key (env/llm_config.json/app.py). Dùng --api-key. Abort.')
         conn.close()
         return 1
@@ -457,20 +522,48 @@ def main():
         conn.close()
         return 0
 
-    # Dịch
-    rv = rules_version(conn)
+    # Dịch (use_gateway đã tính ở trên, trước gate key)
+    if use_gateway:
+        g_rules = _t167.load_active_rules(DB_PATH)
+        rv = _t167.rules_version(g_rules)
+        model = _t167.PROVIDERS['codex']['model_id']()
+        print(f'  [T167 cổng] rules={len(g_rules)} rules_version={rv} provider=codex model={model}')
+    else:
+        rv = rules_version(conn)
     ok = fail = 0
     for r in rows:
         raw = (r['raw_text'] or '').strip()
         ref = f"{r['text_id']}"
         if r['loc_ref']:
             ref = f"{r['text_id']} {r['loc_ref']}"
-        prompt = build_prompt(raw, ref, conn)
-        text = call_groq(prompt, key, model)
+        if use_gateway:
+            res = _t167.translate_unit(
+                'passage', raw, ref, 'codex', rules=g_rules, key=key, timeout=120,
+                context_tail=_prev_passage_tail(conn, r['text_id'], r['passage_id']),
+                unit_id=str(r['text_id']), chunk_range=f"passage {r['passage_id']}")
+            if not res['ok']:
+                fail += 1
+                print(f'  ✗ {r["passage_id"]} [{ref}] — lỗi cổng: {res["error"]} (bỏ qua, sẽ thử lại)')
+                time.sleep(args.sleep)
+                continue
+            if not res['write_allowed']:
+                fail += 1
+                print(f'  ✗ {r["passage_id"]} [{ref}] — cổng: {res["validation"]["status"]} (không ghi, chờ xem lại D2)')
+                time.sleep(args.sleep)
+                continue
+            text = res['text_vi']
+            model = res['provenance']['model_id']
+            rv = res['provenance']['rules_version']
+        else:
+            prompt = build_prompt(raw, ref, conn)
+            text = call_groq(prompt, key, model)
         if text:
             text = clean_llm_output(text)
             text = (hanviet_normalize(text) or text).strip()
-            if text:
+            # Gateway: kiểm tra LẠI sau khi làm sạch/chuẩn hóa, vì đó mới là văn bản ghi vào DB.
+            if text and (not use_gateway or _t167.validate(raw, text)['status'] == 'PASS'):
+                t167_validate_and_log(r['passage_id'], raw, text, ref, conn,
+                                       enabled=not args.no_validate)
                 conn.execute(
                     "UPDATE passage SET vi_text=?, translation_draft=1 WHERE passage_id=?",
                     (text, r['passage_id']))

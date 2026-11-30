@@ -1,0 +1,29 @@
+{
+  "_source": "thientong2-Tree-2-Doi-Phap-Phai.py (LINEAGE_DATA, dòng 12-33) — niêm ấn gốc 22 dòng thiền",
+  "_note": "Dữ liệu tĩnh dùng cho chế độ tổng quan '22 Dòng Thiền' tại tab Truyền Thừa (places.html). Không phải dữ liệu DILA/Marcus/TTL đã qua resolver.",
+  "_khai_to_source": "Bảng DB lineage_founders (lineage.db) — cột khai_to_id / khai_to_gen. Không tra DILA/Marcus để gán khai tổ. Dòng khai_to_id = null là chưa có trong bảng.",
+  "items": [
+    { "id": "AnDo", "label": "Thiền Tông Ấn Độ", "parent": "", "founder": "Ma Ha Ca Diếp", "khai_to_id": "ma_ha_ca_diep", "khai_to_gen": 1, "dila_id": "A002188" },
+    { "id": "TrungHoa", "label": "Thiền Tông Trung Hoa", "parent": "AnDo", "founder": "Bồ Đề Đạt Ma", "khai_to_id": "bo_de_dat_ma", "khai_to_gen": 28, "dila_id": "A001361", "dila_note": "DILA A001361 (Bồ Đề Đạt Ma). Không dùng A012470 (vn_person_authority, auto, 2 cạnh)." },
+    { "id": "NamTong", "label": "Thiền Tông Nam Tông", "parent": "TrungHoa", "founder": "Lục Tổ Huệ Năng", "khai_to_id": "dai_giam_hue_nang", "khai_to_gen": 33, "dila_id": "A029593" },
+    { "id": "HongChau", "label": "Tông Hồng Châu", "parent": "NamTong", "founder": "Mã Tổ Đạo Nhất", "khai_to_id": "A003623", "khai_to_gen": 35, "dila_id": "A003623" },
+    { "id": "ThachDau", "label": "Tông Thạch Đầu", "parent": "NamTong", "founder": "Thạch Đầu Hy Thiên", "khai_to_id": "A010291", "khai_to_gen": 35, "dila_id": "A010291" },
+    { "id": "LamTe", "label": "Tông Lâm Tế", "parent": "HongChau", "founder": "Lâm Tế Nghĩa Huyền", "khai_to_id": "lam_te_nghia_huyen", "khai_to_gen": 38, "dila_id": "A003627" },
+    { "id": "TaoDong", "label": "Tông Tào Động", "parent": "ThachDau", "founder": "Động Sơn Lương Giới", "khai_to_id": "dong_son_luong_gioi", "khai_to_gen": 38, "dila_id": "A009489" },
+    { "id": "QuyNguong", "label": "Tông Quy Ngưỡng", "parent": "HongChau", "founder": "Quy Sơn Linh Hựu", "khai_to_id": "quy_son_linh_huu", "khai_to_gen": 37, "dila_id": "A023322" },
+    { "id": "VanMon", "label": "Tông Vân Môn", "parent": "ThachDau", "founder": "Vân Môn Văn Yển", "khai_to_id": "van_mon_van_yen", "khai_to_gen": 39, "dila_id": "A003703" },
+    { "id": "PhapNhan", "label": "Tông Pháp Nhãn", "parent": "ThachDau", "founder": "Pháp Nhãn Văn Ích", "khai_to_id": "phap_nhan_van_ich", "khai_to_gen": 40, "dila_id": "A000174" },
+    { "id": "DuongKy", "label": "Phái Dương Kỳ", "parent": "LamTe", "founder": "Dương Kỳ Phương Hội", "khai_to_id": "duong_ky_phuong_hoi", "khai_to_gen": 45, "dila_id": "A046200" },
+    { "id": "HoangLong", "label": "Phái Hoàng Long", "parent": "LamTe", "founder": "Hoàng Long Huệ Nam", "khai_to_id": "hoang_long_hue_nam", "khai_to_gen": 45, "dila_id": "A047924" },
+    { "id": "ChucThanh", "label": "Dòng Lâm Tế Chúc Thánh", "parent": "DuongKy", "founder": "Minh Hải Pháp Bảo", "khai_to_id": "minh_hai_phap_bao", "khai_to_gen": 71, "dila_id": null },
+    { "id": "LieuQuan", "label": "Dòng Lâm Tế Liễu Quán", "parent": "DuongKy", "founder": "Thiệt Diệu Liễu Quán", "khai_to_id": "thiet_dieu_lieu_quan", "khai_to_gen": 72, "khai_to_note": "Đã đồng bộ 2026-11-12: slug đổi thành thiet_dieu_lieu_quan, tên 'Thiệt Diệu Liễu Quán'", "dila_id": null },
+    { "id": "NguyenThieu", "label": "Dòng Lâm Tế Nguyên Thiều", "parent": "DuongKy", "founder": "Nguyên Thiều Siêu Bạch", "khai_to_id": "nguyen_thieu_sieu_bach", "khai_to_gen": 70, "khai_to_note": "Nguyên Thiều Siêu Bạch là node trung gian truyền từ Trung Quốc sang Việt Nam (Admin xác nhận 2026-11-12), không phải khai tổ riêng của dòng", "dila_id": null },
+    { "id": "GiaPho", "label": "Dòng Lâm Tế Gia Phổ", "parent": "DuongKy", "founder": "Đạo Mân Mộc Trần", "khai_to_id": "A001513", "khai_to_gen": 68, "dila_id": "A001513" },
+    { "id": "TrucLam", "label": "Thiền Phái Trúc Lâm", "parent": "DuongKy", "founder": "Trần Nhân Tông", "khai_to_id": null, "khai_to_gen": null, "dila_id": null },
+    { "id": "TyNi", "label": "Tông Tỳ Ni Đa Lưu Chi VN", "parent": "TrungHoa", "founder": "Tỳ Ni Đa Lưu Chi", "khai_to_id": null, "khai_to_gen": null, "dila_id": null },
+    { "id": "VoNgon", "label": "Tông Vô Ngôn Thông VN", "parent": "NamTong", "founder": "Vô Ngôn Thông", "khai_to_id": null, "khai_to_gen": null, "dila_id": null },
+    { "id": "ThaoDuong", "label": "Tông Thảo Đường VN", "parent": "TrungHoa", "founder": "Thảo Đường", "khai_to_id": null, "khai_to_gen": null, "dila_id": null },
+    { "id": "LamTeDT", "label": "Lâm Tế Đàng Trong", "parent": "DuongKy", "founder": "Lương Thân Chủy Ngôn", "khai_to_id": null, "khai_to_gen": null, "dila_id": null },
+    { "id": "TaoDongVN", "label": "Tào Động Việt Nam", "parent": "TaoDong", "founder": "Thông Giác Thủy Nguyệt", "khai_to_id": null, "khai_to_gen": null, "dila_id": null }
+  ]
+}

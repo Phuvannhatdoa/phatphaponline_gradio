@@ -135,6 +135,558 @@ def is_valid_vi(text: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# can_lock_name_vi_map_row: điều kiện DUY NHẤT "dòng name_vi_map này
+# canonical_lock có khoá được không" (T-person-approve QA lần 3, 2026-11-18)
+# ---------------------------------------------------------------------------
+
+def can_lock_name_vi_map_row(name_zh_row: Optional[str], name_vi_final: Optional[str],
+                              people_name_zh: Optional[str] = None) -> Tuple[bool, Optional[str]]:
+    """Điều kiện DUY NHẤT dùng ở MỌI nơi cần biết "dòng name_vi_map này có được
+    `_query_all_sources` nguồn #6 (`name_vi_map.final+approved`, level 1.0 —
+    xem `SOURCE_LEVELS` dưới) LOCK hay không" — tránh 3 nơi (endpoint ghi, badge
+    resolver, script backfill) tự chép lại điều kiện rồi lệch nhau (bug QA3):
+
+      1. `name_zh_row` phải là ĐÚNG 1 chuỗi Hán liên tục ≥2 ký tự. Kiểm bằng
+         CHÍNH `extract_maximal_han_runs` ở trên (không chép regex tay): coi
+         `name_zh_row` như một "văn bản" — nếu nó tự sinh ra đúng 1 run bằng
+         chính nó thì đạt (toàn Hán, ≥2 ký tự); name_zh 1 chữ Hán (ví dụ
+         '覺') hoặc có ký tự không phải Hán lẫn vào đều KHÔNG đạt, vì nguồn #6
+         match SQL theo `name_zh IN (han_runs)` và `extract_maximal_han_runs`
+         CHỈ giữ run ≥2 ký tự (`if len(run) >= 2` ở trên) — 1 chữ Hán không
+         bao giờ nằm trong `han_runs`.
+      2. `is_valid_vi(name_vi_final)` phải đúng (tên Việt có dấu thật — không
+         phải ASCII thuần, và không phải chỉ còn từ danh hiệu sau khi
+         `normalize_vi` bóc hết tiền tố như đạo/pháp/trí/huệ/giác).
+      3. Khi gọi có `people_name_zh` (Hán gốc THẬT của người này trong bảng
+         `people`): `name_zh_row` phải TRÙNG `people_name_zh`. Khác đi tức là
+         dòng name_vi_map vừa ghi đã phải giữ/đặt name_zh của MỘT DÒNG KHÁC
+         (hoặc để NULL) để tránh đụng UNIQUE(name_vi, name_zh) — nguồn #6 xây
+         lock từ Hán gốc của NGƯỜI NÀY sẽ không bao giờ khớp name_zh lệch đó.
+         Bỏ `people_name_zh=None` khi gọi nơi `name_zh_row` CHÍNH LÀ giá trị
+         vừa dùng để ghi (đã chắc trùng, không cần so lại).
+
+    Trả `(locked, reason)` — `reason=None` khi `locked=True`, ngược lại là
+    câu giải thích tiếng Việt (dùng trực tiếp cho `warning` API / báo cáo).
+    """
+    name_zh_row = (name_zh_row or '').strip()
+    name_vi_final = (name_vi_final or '').strip()
+
+    # [Phương án A, Admin chốt 2026-11-18, QA4 mục 4 ca B06] Kiểm "name_zh đã
+    # ghi lệch với name_zh GỐC của người này" TRƯỚC khi báo "chưa có name_zh".
+    # Lý do: khi `people_name_zh` không rỗng nhưng `name_zh_row` rỗng/NULL (ví
+    # dụ nhánh fallback UNIQUE phải ghi NULL để tránh đụng dòng khác), đây
+    # KHÔNG phải "người này chưa có name_zh" (người này CÓ name_zh gốc, chỉ là
+    # dòng name_vi_map vừa ghi không giữ được nó) — báo nhầm "chưa có name_zh"
+    # khiến Admin tưởng người này thiếu dữ liệu nguồn, trong khi nguyên nhân
+    # thật là UNIQUE conflict. Thứ tự cũ (kiểm "chưa có name_zh" trước) che
+    # mất lý do thật trong đúng case này (ca B06).
+    if people_name_zh is not None and name_zh_row != (people_name_zh or '').strip():
+        return False, (
+            f'name_zh đã ghi ({name_zh_row!r}) lệch với name_zh gốc của người này '
+            f'({(people_name_zh or "(rỗng)")!r}) — do đụng ràng buộc UNIQUE(name_vi, '
+            f'name_zh) phải giữ/đặt name_zh khác; canonical_lock KHÔNG khoá được.'
+        )
+    if not name_zh_row:
+        return False, (
+            'Người này chưa có name_zh (chữ Hán gốc) — canonical_lock không có '
+            'gì để đối chiếu nên KHÔNG khoá được tên này.'
+        )
+    if not is_valid_vi(name_vi_final):
+        return False, (
+            f'Tên "{name_vi_final}" không hợp lệ theo canonical_lock.is_valid_vi '
+            '(tên không dấu, hoặc chỉ còn từ danh hiệu sau khi bỏ tiền tố như '
+            'đạo/pháp/trí/huệ/giác) — canonical_lock không nhận là tên Việt hợp lệ '
+            'nên KHÔNG khoá được, dù đã lưu vào name_vi_map.'
+        )
+    if extract_maximal_han_runs(name_zh_row) != [name_zh_row]:
+        return False, (
+            f'name_zh "{name_zh_row}" không phải 1 chuỗi Hán liên tục ≥2 ký tự — '
+            'extract_maximal_han_runs chỉ giữ chuỗi Hán ≥2 ký tự nên nguồn #6 '
+            '(name_vi_map) không bao giờ khớp IN (han_runs), dù đã ghi approved_by.'
+        )
+    return True, None
+
+
+# ---------------------------------------------------------------------------
+# guard_locks_name: QUYẾT ĐỊNH CUỐI "guard thật có khoá đúng tên này không"
+# (T-person-approve Phương án A, Admin chốt 2026-11-18)
+# ---------------------------------------------------------------------------
+
+def guard_locks_name(conn, name_zh: Optional[str], name_vi: Optional[str],
+                      written_zh: Optional[str] = None
+                      ) -> Tuple[bool, Optional[str], List[Dict[str, Any]]]:
+    """Điều kiện DUY NHẤT quyết định `approved=true` + badge 🟢 "Đã duyệt"
+    (Phương án A, Admin chốt 2026-11-18): gọi CHÍNH `build_canonical_lock`
+    (guard thật — đúng hàm `translate_with_guard`/`post_check_translation`
+    dùng khi dịch) với `source_text=name_zh`, rồi xem có entry nào
+    `source_form == name_zh`, `entity_type == 'PERSON'`,
+    `status == 'LOCKED'`, `canonical_value == name_vi` không.
+
+    [QA4 ca C03/B05/B06/B08, Admin chốt 2026-11-18] `name_zh` PHẢI LUÔN LÀ
+    Hán danh CHÍNH THỨC của người này (`people.name_zh`) — KHÔNG PHẢI name_zh
+    thực tế đã ghi vào 1 dòng `name_vi_map` cụ thể (dòng đó có thể LỆCH, do
+    nhánh fallback UNIQUE phải giữ/đặt name_zh của MỘT DÒNG KHÁC hoặc NULL).
+    Lần sửa đầu (gọi build_canonical_lock bằng chính name_zh đã ghi, có thể
+    LỆCH với người) đã SAI ở ca C03: dòng name_vi_map của A003 giữ name_zh CŨ
+    "道信禪師" (khác hẳn `people.name_zh`="道信" của A003) — build_canonical_lock
+    vô tình khoá ĐƯỢC chuỗi "道信禪師" với đúng name_vi, khiến hàm báo
+    `locked=True` dù Hán danh THẬT "道信" của A003 KHÔNG hề được khoá. Ngược
+    lại, ca B07/B08 (2 người CÙNG name_zh, CÙNG name_vi muốn lưu) cho thấy:
+    nếu gọi build_canonical_lock bằng CHÍNH `people.name_zh` (dù dòng
+    name_vi_map riêng của B08 phải ghi NULL vì đụng UNIQUE với B07) thì vẫn
+    LOCKED đúng — vì B07 đã khoá sẵn CHÍNH chuỗi Hán đó với CHÍNH tên đó, và
+    "guard có khoá đúng (name_zh, name_vi) này không" không quan tâm dòng DB
+    nào đứng ra cung cấp lock, chỉ quan tâm text/tên có LOCKED hay không.
+    Do đó hàm này KHÔNG còn so khớp `written_zh` với `name_zh` để quyết định
+    — chỉ dùng CHÍNH `name_zh` (Hán danh gốc) để hỏi build_canonical_lock.
+
+    Args:
+        conn: sqlite3 connection (đọc DB thật hoặc DB test).
+        name_zh: Hán danh CHÍNH THỨC của người này (`people.name_zh`) — ĐÂY
+            là text được build_canonical_lock(conn, name_zh) kiểm.
+        name_vi: tên Việt vừa lưu/đang kiểm (name_vi_final).
+        written_zh: (tuỳ chọn) name_zh THỰC TẾ vừa ghi vào dòng name_vi_map
+            riêng của người này (có thể khác `name_zh` nếu đụng UNIQUE phải
+            giữ/đặt name_zh khác hoặc NULL) — CHỈ dùng để sinh "lý do nhanh"
+            rõ hơn (qua `can_lock_name_vi_map_row`) khi không locked, KHÔNG
+            ảnh hưởng quyết định `locked` cuối (luôn theo build_canonical_lock
+            trên CHÍNH `name_zh`).
+
+    Trả `(locked, reason, conflicts)`:
+        locked    : True CHỈ khi build_canonical_lock khoá ĐÚNG name_zh này
+                    với ĐÚNG name_vi này.
+        reason    : None khi locked=True; câu giải thích tiếng Việt khi False.
+        conflicts : [] khi không phải CONFLICT; khi entry khớp source_form
+                    nhưng status=='CONFLICT', list các claim đang tranh chấp
+                    [{'authority_source':..., 'canonical_value':...}, ...]
+                    (gồm cả claim đang đứng đầu nhóm CONFLICT).
+    """
+    name_zh = (name_zh or '').strip()
+    name_vi = (name_vi or '').strip()
+
+    if not name_vi:
+        return False, 'Tên Việt rỗng — không có gì để khoá.', []
+
+    # "Lý do nhanh" — KHÔNG quyết định locked, chỉ dùng để trả reason cụ thể
+    # hơn cho các case rõ ràng (thiếu name_zh / lệch gốc / name_zh 1 chữ /
+    # name_vi không hợp lệ) mà không cần tự phân tích entries bên dưới.
+    # So `written_zh` (name_zh THỰC TẾ của dòng riêng người này) với `name_zh`
+    # (Hán danh gốc) — lệch sẽ sinh đúng câu "lệch gốc" dù không ảnh hưởng
+    # quyết định `locked` cuối.
+    _quick_locked, quick_reason = can_lock_name_vi_map_row(
+        written_zh if written_zh is not None else name_zh, name_vi,
+        people_name_zh=name_zh)
+
+    entries = build_canonical_lock(conn, name_zh) if name_zh else []
+    match = None
+    for e in entries:
+        if e.source_form == name_zh and e.entity_type == 'PERSON':
+            match = e
+            break
+
+    if match is None:
+        reason = quick_reason or (
+            f'name_zh "{name_zh}" không sinh ra đúng 1 chuỗi Hán liên tục '
+            '≥2 ký tự khớp build_canonical_lock (ví dụ name_zh rỗng, 1 chữ, '
+            'hoặc lẫn ký tự không phải Hán) — canonical_lock KHÔNG khoá được.'
+        )
+        return False, reason, []
+
+    if match.status == 'CONFLICT':
+        conflicts = [{'authority_source': match.authority_source,
+                      'canonical_value': match.canonical_value}]
+        for c in (match.claims or []):
+            item = {'authority_source': c.get('authority_source'),
+                    'canonical_value': c.get('canonical_value')}
+            if item not in conflicts:
+                conflicts.append(item)
+        names_str = '; '.join(
+            f"{c['authority_source']}={c['canonical_value']!r}" for c in conflicts
+        )
+        return False, (
+            f'name_zh "{name_zh}" đang CONFLICT giữa nhiều nguồn khác tên '
+            f'({names_str}) — canonical_lock không tự chọn 1 tên, KHÔNG khoá được.'
+        ), conflicts
+
+    if match.status != 'LOCKED':
+        return False, (
+            quick_reason or
+            f'name_zh "{name_zh}" chỉ ở mức {match.status} (authority_source='
+            f'{match.authority_source!r}, level={match.authority_level}) — '
+            'chưa đủ flag LOCK.'
+        ), []
+
+    if match.canonical_value != name_vi:
+        return False, (
+            f'canonical_lock đã LOCK name_zh "{name_zh}" với tên khác: '
+            f'"{match.canonical_value}" (nguồn {match.authority_source}) — '
+            f'không khớp tên "{name_vi}" vừa lưu.'
+        ), []
+
+    return True, None, []
+
+
+# ---------------------------------------------------------------------------
+# simulate_write_lock_impact: chặn ghi làm MẤT khoá của người khác
+# (T-person-approve, Admin chốt 2026-11-18)
+# ---------------------------------------------------------------------------
+
+def simulate_write_lock_impact(conn, exclude_person_id: str,
+                                candidate_name_zh: List[str],
+                                write_fn) -> Dict[str, Any]:
+    """Mô phỏng THẬT một lượt ghi trong SAVEPOINT rồi luôn ROLLBACK, để biết
+    "việc ghi này có làm người KHÁC (khác `exclude_person_id`) đang LOCKED
+    chuyển sang CONFLICT/không khoá được không" — KHÔNG để lại dấu vết nào
+    trên `conn`/DB dù kết quả là gì (hàm tự dọn savepoint trong mọi trường hợp,
+    kể cả khi `write_fn` raise exception).
+
+    Vì sao không chỉ so `people.name_zh`: canonical_lock khoá theo VĂN BẢN
+    Hán (`source_form`, xem `_query_all_sources` — khoá theo
+    `name_zh IN (han_runs)`, KHÔNG theo `dila_id`). Nhiều người đồng âm
+    (cùng name_zh) CHIA SẺ cùng 1 entry LOCK/CONFLICT. Do đó bài toán
+    "ghi của A có làm B mất khoá không" phải đo bằng CHÍNH
+    `build_canonical_lock(conn, V)` cho từng chuỗi Hán `V` có thể bị ảnh
+    hưởng — TRƯỚC và SAU khi mô phỏng ghi — không suy đoán qua ID.
+
+    Args:
+        conn: sqlite3 connection đang mở (cùng transaction của endpoint gọi).
+        exclude_person_id: id (dila_id) của người ĐANG được sửa — loại khỏi
+            danh sách "người khác bị ảnh hưởng" khi liệt kê `peers`.
+        candidate_name_zh: các chuỗi Hán danh CẦN theo dõi trước/sau — tối
+            thiểu gồm Hán danh GỐC (`people.name_zh`) của người đang sửa, và
+            (nếu có) name_zh HIỆN TẠI trên dòng `name_vi_map` riêng của người
+            đó trước khi ghi (nhánh fallback UNIQUE có thể giữ nguyên giá trị
+            này — một chuỗi Hán của MỘT NGƯỜI KHÁC còn sót lại từ một lần đụng
+            UNIQUE trước đó — nhưng vẫn nâng `approved_by`/`name_vi_final` lên
+            mức LOCK, vô tình tạo claim mới cho chuỗi đó).
+        write_fn: callable(conn) -> Any — chạy ĐÚNG câu SQL ghi thật, KHÔNG tự
+            commit/rollback. Giá trị trả về được giữ trong `write_result` để
+            caller tái dùng (vd: locked/lock_warning/lock_conflicts của chính
+            người đang sửa), tránh phải ghi + tính lại guard 2 lần cho cùng 1
+            mục đích.
+
+    Trả dict:
+        {
+          'blocked': bool,            # True khi có >=1 người KHÁC bị mất khoá
+                                       # (peers non-empty) HOẶC khi mất 1 khoá
+                                       # có chủ KHÔNG xác định được (owner rỗng
+                                       # — [Admin chốt bổ sung 2026-11-19, QA9
+                                       # ca 5a/5b/5c/5d; mở rộng QA10 ca
+                                       # 2a/2d: ÁP DỤNG NGAY CẢ khi những chủ
+                                       # THẬT còn lại chỉ là chính người đang
+                                       # sửa — xem 'affected' dưới); tự đổi
+                                       # khoá CỦA CHÍNH MÌNH mà KHÔNG có nguồn
+                                       # owner rỗng nào khác cùng khoá giá trị
+                                       # đó KHÔNG BAO GIỜ blocked (xem
+                                       # 'self_locked').
+          'affected': [                # [] khi blocked=False
+            {'name_zh': str, 'locked_value': str,
+             'peers': [{'id': str, 'name_vi': str}, ...]},  # luôn non-empty;
+                                  # 1 peer có thể là {'id': '(không rõ chủ)',
+                                  # 'name_vi': None} khi CÓ >=1 nguồn khoá
+                                  # owner rỗng/không xác định bị mất theo —
+                                  # peer này XUẤT HIỆN CÙNG LÚC với peer thật
+                                  # khác nếu có (ca QA10 2a: '(không rõ chủ)'
+                                  # + B thật trong CÙNG 1 entry `peers`,
+                                  # không ưu tiên 1 trong 2 rồi bỏ cái còn
+                                  # lại), và CŨNG xuất hiện khi những chủ
+                                  # THẬT còn lại chỉ là chính exclude_person_id
+                                  # (ca QA10 2d: owner rỗng + chính người sửa
+                                  # cùng khoá 1 giá trị — vẫn 409, không rơi
+                                  # vào 'self_locked').
+            ...
+          ],
+          'self_locked': [             # broke=True nhưng peers=[] VÀ owner
+                                       # xác định CHÍNH LÀ exclude_person_id
+                                       # VÀ không có nguồn owner rỗng nào khác
+                                       # cùng khoá giá trị đó (không chặn) —
+                                       # để caller cảnh báo đúng khi khoá đến
+                                       # từ 1 nguồn authority riêng của chính
+                                       # người này. owner rỗng/không xác định
+                                       # KHÔNG BAO GIỜ rơi vào đây, dù những
+                                       # chủ THẬT còn lại là ai — đã chuyển
+                                       # sang 'affected' (chặn), xem trên.
+            {'name_zh': str, 'locked_value': str, 'authority_source': str,
+             'owner': str},  # owner LUÔN = exclude_person_id (không còn None
+                             # — [QA9] trường hợp owner rỗng đã bị chặn ở trên
+                             # thay vì rơi vào đây). `authority_source` là
+                             # nguồn ĐÚNG mà owner là exclude_person_id (qua
+                             # `_own_source_for`), KHÔNG phải nguồn "đứng đầu"
+                             # của nhóm (có thể là 1 nguồn owner rỗng khác —
+                             # ca QA9 5d) — caller CHỈ dùng câu "chính người
+                             # này" khi owner == exclude_person_id (luôn đúng
+                             # ở đây).
+            ...
+          ],
+          'write_result': <giá trị write_fn(conn) trả về>,
+        }
+
+    Lưu ý: hàm này LUÔN rollback savepoint của chính nó trước khi return —
+    DB/connection sau khi gọi ở trạng thái Y HỆT trước khi gọi (0 thay đổi),
+    bất kể `blocked` là gì. Caller (endpoint) tự quyết định có ghi THẬT
+    (gọi lại `write_fn(conn)` lần 2, ngoài savepoint này, rồi `conn.commit()`)
+    khi `blocked=False`.
+    """
+    values: List[str] = []
+    seen = set()
+    for v in candidate_name_zh:
+        v = (v or '').strip()
+        if v and v not in seen:
+            seen.add(v)
+            values.append(v)
+
+    # [QA9 fix, 2026-11-19] So khớp "có phải chính người đang sửa không" PHẢI
+    # chuẩn hoá (strip + không phân biệt hoa/thường) — canonical_id ghi trong
+    # các bảng authority (vn_person_authority.dila_id, person_name_correction
+    # .person_id, ...) có thể lệch case so với `exclude_person_id` (chính
+    # dila_id/person_id truyền vào từ endpoint) dù CÙNG là 1 người (ca QA9
+    # 4a: 'a4' vs 'A4') — so sánh y hệt (==) trước đây coi nhầm là "người
+    # khác", khiến người tự sửa tên của chính mình tự chặn chính mình (409
+    # sai). KHÔNG áp dụng chuẩn hoá này khi hiển thị `id` cho Admin (giữ
+    # nguyên case gốc đọc từ `people`, xem vòng lặp `peer_owner_ids` dưới) —
+    # chỉ dùng để QUYẾT ĐỊNH ai là "người khác".
+    def _norm_id(s: Optional[str]) -> str:
+        return (s or '').strip().casefold()
+
+    norm_exclude = _norm_id(exclude_person_id)
+
+    def _all_lock_owners(vv: str, locked_value: str):
+        """[QA8 fix, 2026-11-19, Admin chốt — Lỗi 1] Trả TOÀN BỘ chủ khoá
+        (canonical_id THẬT: dila_id/person_id) của giá trị `locked_value` đang
+        LOCK cho chuỗi Hán `vv` — quét TẤT CẢ nguồn trong `_LOCK_FLAGS` qua
+        `_query_all_sources`, KHÔNG chỉ nguồn "best" mà `build_canonical_lock`/
+        `_apply_lock_threshold` giữ lại.
+
+        Vì sao cần hàm riêng (Lỗi 1 QA8): khi 2+ nguồn LOCK CÙNG 1
+        `canonical_value` văn bản (vd 2 người đồng âm cùng duyệt tên
+        "Trí Thường", hoặc A tự khoá qua vn_person_authority trong khi B khoá
+        CÙNG tên qua name_vi_map), `_apply_lock_threshold` nhóm theo
+        (source_form, entity_type) và KHÔNG coi là CONFLICT vì chỉ có 1 giá
+        trị VI duy nhất trong nhóm — nó chỉ giữ lại 1 `CanonicalLockEntry`
+        "best" (theo SOURCE_PRIORITY/level) và BỎ SÓT canonical_id của (các)
+        nguồn còn lại. `_snapshot` bản cũ lấy `match.canonical_id` của entry
+        "best" này — nếu "best" tình cờ chính là người đang sửa, mọi chủ
+        khoá KHÁC dùng chung giá trị đó biến mất khỏi snapshot (ca L1, L2,
+        L2b, L8; ca thật 大慧: A008270 lưu phải thấy đủ A013280/A018083/
+        A033811 và các chủ khác, không chỉ 1).
+
+        Owner rỗng (cid NULL/'' trong DB — nguồn không ghi dila_id/person_id
+        thật) bị loại khỏi tập `owners` trả về — không bịa ra 1 "người" không
+        xác định bằng 1 canonical_id giả.
+
+        [QA10 fix, 2026-11-19, Admin chốt bổ sung — Lỗi 2d] Trả THÊM cờ
+        `has_empty_owner` (bool): True khi CÓ ÍT NHẤT 1 dòng khoá
+        `locked_value` này mà owner rỗng/NULL — dù tập `owners` (chủ THẬT)
+        không rỗng (ví dụ còn 1 nguồn khác owner=CHÍNH người đang sửa). Trước
+        bản fix này, việc loại owner rỗng khỏi `owners` làm MẤT thông tin
+        "còn 1 nguồn khoá không xác định được chủ cũng đang dựa vào giá trị
+        này" — khi `owners` còn lại chỉ có đúng người đang sửa, caller
+        (`_snapshot`/vòng lặp chính) tưởng nhầm đây là tự khoá thuần (an
+        toàn, 200) và ghi đè mất luôn khoá chủ-rỗng đó mà không ai biết (ca
+        2d, qa10/qa10_cases.py). Cờ này cho phép caller CHẶN (409) đúng ca
+        này mà KHÔNG đổi hành vi của ca tự khoá thuần không có owner rỗng.
+        """
+        owners = set()
+        has_empty_owner = False
+        for sf, cvi, cid, etype, asrc, _alvl, _table in _query_all_sources(conn, [vv]):
+            if sf != vv or etype != 'PERSON' or asrc not in _LOCK_FLAGS:
+                continue
+            if cvi != locked_value:
+                continue
+            cid = (cid or '').strip()
+            if cid:
+                owners.add(cid)
+            else:
+                has_empty_owner = True
+        return owners, has_empty_owner
+
+    def _own_source_for(vv: str, locked_value: str) -> Optional[str]:
+        """[QA9 fix, 2026-11-19] Trả `authority_source` của ĐÚNG dòng mà chủ
+        khoá (canonical_id, chuẩn hoá) là CHÍNH `exclude_person_id` — KHÔNG
+        dùng `match.authority_source` của nguồn "đứng đầu" nhóm (nguồn
+        `_apply_lock_threshold` chọn theo SOURCE_PRIORITY).
+
+        Vì sao cần: khi 1 giá trị VI được NHIỀU nguồn cùng khoá (không
+        CONFLICT vì cùng giá trị văn bản — ví dụ `vn_person_authority` có
+        `dila_id` RỖNG/không xác định CÙNG khoá 1 giá trị với
+        `person_name_correction` của CHÍNH người đang sửa), nguồn "đứng đầu"
+        theo SOURCE_PRIORITY có thể là nguồn KHÔNG xác định được chủ (owner
+        rỗng), trong khi nguồn THẬT thuộc về chính người đang sửa lại có
+        priority thấp hơn. Dùng `match.authority_source` (nguồn đứng đầu) để
+        báo "khoá bởi nguồn riêng của chính người này" sẽ trích dẫn SAI 1
+        nguồn không hề thuộc về họ (ca QA9 5d: `vn_person_authority.verified`
+        owner rỗng đứng đầu nhóm, `person_name_correction.applied` của chính
+        A5 đứng sau nhưng mới là nguồn thật). Có nhiều dòng khớp → ưu tiên
+        theo CÙNG thứ tự SOURCE_PRIORITY rồi authority_level như
+        `_apply_lock_threshold`, để nhất quán với cách chọn "best" ở nơi khác.
+        """
+        best = None
+        for sf, cvi, cid, etype, asrc, alvl, _table in _query_all_sources(conn, [vv]):
+            if sf != vv or etype != 'PERSON' or asrc not in _LOCK_FLAGS:
+                continue
+            if cvi != locked_value:
+                continue
+            if _norm_id(cid) != norm_exclude:
+                continue
+            tbl = asrc.split('.')[0]
+            pri = SOURCE_PRIORITY.index(tbl) if tbl in SOURCE_PRIORITY else 99
+            key = (pri, -alvl)
+            if best is None or key < best[0]:
+                best = (key, asrc)
+        return best[1] if best else None
+
+    def _snapshot(vs):
+        snap = {}
+        for v in vs:
+            entries = build_canonical_lock(conn, v)
+            match = next(
+                (e for e in entries if e.source_form == v and e.entity_type == 'PERSON'),
+                None)
+            if match is not None and match.status == 'LOCKED':
+                # [QA8 fix, 2026-11-19, Admin chốt — Lỗi 1] owners = TOÀN BỘ
+                # chủ khoá thật của match.canonical_value (không chỉ
+                # canonical_id của entry "best" như bản QA7 — xem
+                # _all_lock_owners ở trên). KHÔNG suy qua people.name_zh (một
+                # người B có thể là chủ khoá dù B không có chữ Hán đó trong
+                # people.name_zh, ví dụ B khoá qua vn_person_authority cho 1
+                # alias/biến thể khác — ca E1).
+                owners, has_empty_owner = _all_lock_owners(v, match.canonical_value)
+                snap[v] = (True, match.canonical_value, match.authority_source, owners,
+                           has_empty_owner)
+            else:
+                snap[v] = (False, None, None, frozenset(), False)
+        return snap
+
+    if not values:
+        return {'blocked': False, 'affected': [], 'self_locked': [],
+                'write_result': write_fn(conn)}
+
+    before = _snapshot(values)
+
+    conn.execute('SAVEPOINT t_wbol')
+    try:
+        write_result = write_fn(conn)
+        after = _snapshot(values)
+    finally:
+        conn.execute('ROLLBACK TO t_wbol')
+        conn.execute('RELEASE t_wbol')
+
+    # [QA6 fix, 2026-11-18] "Mất khoá" chỉ có nghĩa khi khoá đó thuộc về
+    # NGƯỜI KHÁC (peer khác dila_id dùng chung name_zh). Nếu danh sách
+    # peers rỗng — khoá duy nhất liên quan tới chính người đang sửa (dù
+    # đến từ name_vi_map của chính họ, hay từ nguồn authority riêng của
+    # chính họ như vn_person_authority.verified / person_name_correction
+    # .applied) — thì KHÔNG được coi là "mất khoá người khác": không chặn
+    # (không 409). Trước đây `broke` tự nó quyết định `blocked` mà không
+    # cần peers non-empty, nên mọi lần người tự sửa tên của chính mình (dù
+    # không ai khác bị ảnh hưởng, affected toàn `peers: []`) đều bị 409 sai
+    # (ca X1: A020 — duy nhất có name_zh đó; C10 của QA5).
+    affected = []
+    self_locked = []
+    for v in values:
+        was_locked, was_value, was_source, was_owners, was_has_empty = before[v]
+        is_locked, is_value, _is_source, _is_owners, _is_has_empty = after[v]
+        broke = was_locked and not (is_locked and is_value == was_value)
+        if not broke:
+            continue
+        # [QA8 fix, 2026-11-19, Admin chốt — Lỗi 1+2+3] "Người khác" = TẤT CẢ
+        # chủ khoá của chuỗi Hán đang khoá (mọi nguồn trong `_LOCK_FLAGS` có
+        # canonical_value = giá trị đang khoá, xem `_all_lock_owners`), TRỪ
+        # người đang sửa — KHÔNG chỉ chủ của nguồn "best"/đứng đầu (bug QA7:
+        # `was_owner` cũ chỉ là canonical_id của 1 entry, bỏ sót chủ khác
+        # dùng chung giá trị khoá — ca L1, L2, L2b, L8, và ca thật 大慧).
+        # Chủ khoá không khớp ĐÚNG 1 dòng `people` (kể cả lệch hoa/thường —
+        # ca L6: vn_person_authority.dila_id='b6' nhưng people.id='B6') VẪN
+        # tính là người khác, không bao giờ bỏ qua (Lỗi 2) — dò lại không
+        # phân biệt hoa/thường+khoảng trắng, nếu vẫn không khớp (ca L3:
+        # 'B3_NOT_IN_PEOPLE' không tồn tại trong people) thì dùng owner thô.
+        # `affected` liệt kê TOÀN BỘ người bị ảnh hưởng, không chỉ 1 (Lỗi 3).
+        # [QA9 fix, 2026-11-19] So "người khác" dùng `_norm_id` (chuẩn hoá
+        # strip+casefold) thay vì so y hệt (==) — canonical_id ghi trong các
+        # nguồn authority có thể lệch case với `exclude_person_id` dù CÙNG 1
+        # người (ca 4a: 'a4' vs 'A4' tự chặn chính mình). `id` hiển thị trong
+        # `peers` cho NGƯỜI KHÁC thật vẫn giữ nguyên case gốc đọc từ DB/`people`
+        # (xem tra `people` dưới) — chuẩn hoá chỉ dùng để QUYẾT ĐỊNH.
+        peer_owner_ids = sorted(o for o in was_owners if o and _norm_id(o) != norm_exclude)
+        # [QA10 fix, 2026-11-19, Admin chốt bổ sung — Lỗi 2d, phương án 1]
+        # Khoá có chủ RỖNG/không xác định (`was_has_empty`) mà việc ghi làm
+        # MẤT khoá đó PHẢI luôn chặn (409) — KỂ CẢ khi những chủ THẬT còn lại
+        # (`was_owners`) chỉ là chính người đang sửa (`peer_owner_ids` rỗng).
+        # Lý do: `_all_lock_owners` loại owner rỗng khỏi `was_owners` nên khi
+        # was_owners chỉ còn đúng exclude_person_id, bản cũ coi đây là "tự
+        # khoá thuần" (an toàn, 200) — nhưng thực ra CÒN 1 nguồn khoá khác,
+        # không xác định được chủ, CŨNG đang dựa vào đúng giá trị `was_value`
+        # này và cũng bị ghi đè/mất theo (ca 2d, qa10/qa10_cases.py: owner
+        # rỗng của vn_person_authority + person_name_correction của chính
+        # người sửa, cùng khoá 1 giá trị). "Không xác định được ai bị hại"
+        # KHÔNG có nghĩa "không ai bị hại" — xem ca 5a/5b/5c/5d (QA9) áp dụng
+        # cùng nguyên tắc khi was_owners hoàn toàn rỗng; ca 2d/2a mở rộng
+        # nguyên tắc này sang cả khi was_owners không rỗng nhưng toàn là
+        # chính người đang sửa, hoặc có CẢ owner rỗng VÀ peer thật khác.
+        # [QA11 phòng thủ, 2026-11-19] Thêm `or not was_owners`: nếu khoá bị
+        # phá mà KHÔNG tìm được chủ nào (không peer, không owner rỗng) thì
+        # không được rơi vào self_locked/200 (sẽ ghi owner = người sửa sai).
+        # Hiện không kích hoạt được với SOURCE_LEVELS/LOCK_THRESHOLD hiện tại.
+        if peer_owner_ids or was_has_empty or not was_owners:
+            peers = []
+            for owner in peer_owner_ids:
+                prow = conn.execute(
+                    "SELECT id, name_vi FROM people WHERE id = ?", (owner,)
+                ).fetchone()
+                if not prow:
+                    # So khớp an toàn, không phân biệt hoa/thường + khoảng
+                    # trắng — dữ liệu authority có thể lưu dila_id/person_id
+                    # lệch case so với people.id thật (ca L6).
+                    prow = conn.execute(
+                        "SELECT id, name_vi FROM people "
+                        "WHERE upper(trim(id)) = upper(trim(?))", (owner,)
+                    ).fetchone()
+                if prow:
+                    peers.append({'id': prow['id'], 'name_vi': prow['name_vi']})
+                else:
+                    # [Lỗi 2] Không khớp bất kỳ dòng `people` nào — VẪN tính
+                    # là người khác, KHÔNG rơi về self_locked/200. Không có
+                    # record thật nên name_vi=None; id giữ owner thô (ca L3)
+                    # để caller/Admin biết chính xác chủ khoá đang ghi gì.
+                    peers.append({'id': owner, 'name_vi': None})
+            if was_has_empty:
+                # [QA10 fix — ca 2a/2c tái khẳng định] `affected` phải liệt
+                # kê ĐỦ mọi người/nguồn thật sự mất khoá — kể cả khi đã có
+                # peer thật khác (ca 2a: B1 THẬT + '(không rõ chủ)' CÙNG lúc),
+                # không ưu tiên 1 trong 2 rồi bỏ cái còn lại.
+                peers.append({'id': '(không rõ chủ)', 'name_vi': None})
+            affected.append({
+                'name_zh': v,
+                'locked_value': was_value,
+                'peers': peers,
+            })
+        else:
+            # Chủ khoá là CHÍNH người đang sửa (mọi owner trong `was_owners`
+            # chuẩn hoá khớp `exclude_person_id`) VÀ không có nguồn owner rỗng
+            # nào khác cùng khoá giá trị này (`was_has_empty=False`) — không
+            # ai khác bị ảnh hưởng, không chặn. `authority_source` lấy từ
+            # `_own_source_for` (ĐÚNG dòng owner=chính mình), KHÔNG lấy
+            # `was_source` (nguồn "đứng đầu" nhóm theo SOURCE_PRIORITY — có
+            # thể là 1 nguồn KHÁC owner rỗng/không xác định đứng cao hơn
+            # trong CÙNG nhóm giá trị, ca QA9 5d) — app.py CHỈ dùng câu
+            # "nguồn riêng của chính người này" khi `owner == exclude_person_id`,
+            # và nguồn nêu ra phải là nguồn THẬT của chính người đó.
+            self_locked.append({
+                'name_zh': v,
+                'locked_value': was_value,
+                'authority_source': _own_source_for(v, was_value) or was_source,
+                'owner': exclude_person_id,
+            })
+
+    return {
+        'blocked': bool(affected),
+        'affected': affected,
+        'self_locked': self_locked,
+        'write_result': write_result,
+    }
+
+
+# ---------------------------------------------------------------------------
 # _check_canonical_invention: detect invented person-like VI names
 # ---------------------------------------------------------------------------
 
@@ -166,21 +718,32 @@ def _check_canonical_invention(output: str, lock: list[CanonicalLockEntry],
     for t in ('đạisư', 'hòathượng', 'thiềnsư', 'trưởnglão', 'ngài', 'thích'):
         all_allowed.add(t)
 
-    # Severity: chỉ HARD khi lock có ít nhất 1 entry LOCKED (authority thật).
-    # Nếu lock chỉ có CANDIDATE/UNKNOWN → WARN: theo SPEC §3.1
-    # "name_vi_auto / auto_transliterate / local_translate (conf 0.5–0.7)
-    #  → CANDIDATE (không LOCK, **không HARD_FAIL khi LLM khác** — vào hàng
-    #  đợi admin_namevi_queue để human duyệt)" và §6.3 hàng 4
-    # "flag CANONICAL_INVENTION **cảnh báo** → draft only".
-    has_locked = any(e.status == 'LOCKED' for e in (lock or []))
-    severity = 'HARD' if has_locked else 'WARN'
-
+    # [Admin chốt 2026-11-22, T166 cổng danh tính] Severity PHẢI theo TỪNG tên
+    # bịa, KHÔNG theo "lock (toàn bộ source_text) có LOCKED nào không" như bản
+    # cũ dưới đây (bug đã xác minh bằng DB thật — xem
+    # tests/test_t166_invention_severity.py ca A000108): `lock` được build từ
+    # CẢ bio dài (build_canonical_lock(conn, _res_src) — app.py:23110), nên
+    # chỉ cần CHÍNH người đang dịch có tên (`people.name_zh`) đã LOCKED (rất
+    # thường gặp — ví dụ A000108 '仁勇'→'Nhân Dũng' LOCKED) thì MỌI tên bịa
+    # KHÁC trong bio (nhân vật được bio nhắc tới, không có authority — ví dụ
+    # 'Phương Hội'/'Bạch Vân'/'Bảo Ninh' tách từ 方會/白雲/保寧 trong bio
+    # A000108, cả 3 đều chỉ UNKNOWN_REVIEW, không hề liên quan tới entry
+    # LOCKED của chính A000108) đều bị gắn severity='HARD' — chặn lưu (422
+    # identity_failed) sai, không phải lỗi thật.
+    #
+    # Fix: HARD CHỈ khi tên bịa THẬT SỰ "đụng" 1 entry LOCKED — có chung ít
+    # nhất 1 từ nội dung (bỏ từ chức vị _TITLE_TOKENS) với canonical_value của
+    # entry đó (rủi ro LLM đổi/viết sai 1 tên ĐÃ khoá, ví dụ tên khoá "Pháp
+    # Vân" bị LLM bịa thành "Pháp Mây" — share từ "Pháp" → vẫn HARD). Không
+    # đụng entry LOCKED nào → WARN (vào hàng đợi review, KHÔNG 422) — đúng ý
+    # SPEC §6.3 "cảnh báo" cho tên hoàn toàn không liên quan tới authority.
     for name in rendered:
         if _phrase_matches_any_allowed(name, all_allowed):
             continue
         norm = normalize_vi(name)
         if not norm:
             continue
+        severity = 'HARD' if _invention_collides_with_locked(name, lock) else 'WARN'
         issues.append({
             'code': 'CANONICAL_INVENTION',
             'severity': severity,
@@ -188,6 +751,29 @@ def _check_canonical_invention(output: str, lock: list[CanonicalLockEntry],
             'message': f'Tên người tự sáng tạo không có trong authority: {name}',
         })
     return issues
+
+
+def _invention_collides_with_locked(name: str, lock: list[CanonicalLockEntry]) -> bool:
+    """True nếu tên bịa `name` (đã chắc KHÔNG khớp allowed_vi_set — nếu khớp
+    thì `_phrase_matches_any_allowed` đã lọc trước khi hàm này được gọi) có
+    chung ÍT NHẤT 1 từ nội dung (bỏ từ chức vị `_TITLE_TOKENS`) với
+    `canonical_value` của MỘT entry đang `status == 'LOCKED'` trong `lock`.
+    Đây là tiêu chí "tên đụng mục LOCKED" theo quyết định Admin 2026-11-22 —
+    không dùng so khớp đầy đủ như `_phrase_matches_any_allowed` (tên đã chắc
+    không khớp đầy đủ rồi) mà chỉ cần trùng 1 từ nội dung là đủ nghi vấn giữ
+    HARD (tên bịa gần giống/đổi 1 chữ của tên đã khoá); không trùng từ nào
+    thì không có gì để "đụng" → WARN."""
+    name_words = {w.lower() for w in name.split() if w.lower() not in _TITLE_TOKENS}
+    if not name_words:
+        return False
+    for e in (lock or []):
+        if e.status != 'LOCKED' or not e.canonical_value:
+            continue
+        locked_words = {w.lower() for w in e.canonical_value.split()
+                         if w.lower() not in _TITLE_TOKENS}
+        if name_words & locked_words:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -263,16 +849,28 @@ _TITLE_TOKENS = frozenset({
 })
 
 
+# 2026-11-16 (phương án A, Admin đồng ý): từ đứng ĐẦU một tên tác phẩm/thể loại thư tịch
+# Phật giáo. Khi cụm viết hoa đi sau honorific mà bắt đầu bằng các từ này thì đó là TÊN
+# SÁCH, không phải tên người. Ví dụ: "Thiền Sư Ngữ Lục" (語錄 — tên tác phẩm), không phải
+# người tên "Ngữ Lục". Chỉ kiểm từ ĐẦU cụm (không loại mọi lần xuất hiện) để không bỏ
+# sót tên người thật có chữ như "Pháp Tập" hay "Pháp Kinh".
+# KHÔNG đưa 'lục' (Lục Tổ) hay 'văn' (Văn Thù) vào: đó là tên người thật.
+_WORK_TITLE_HEAD = frozenset({'ngữ', 'kinh', 'luận', 'truyện'})
+
+
 def _extract_personlike_vi(output: str) -> list[str]:
     """Trích các cụm tên-người-hóa-dạng-VI trong output.
     Case-sensitive honorific + proper-noun viết HOA + loại từ thường.
     Trả về list[str] (giữ nguyên honorific trong cụm, vd "Hòa Thượng An Lẫm").
+    Bỏ qua cụm có từ đầu thuộc _WORK_TITLE_HEAD (tên tác phẩm, không phải người).
     """
     found: list[str] = []
     for m in _TITLE_PREFIX_RE.finditer(output or ''):
         title = m.group(1) or ''
         name = (m.group(2) or '').strip()
         if not name:
+            continue
+        if name.split()[0].lower() in _WORK_TITLE_HEAD:
             continue
         # (3) Chỉ lọc từ thường cho honorific mơ hồ ("Thích ăn", "thích trà")
         if title in _AMBIGUOUS_TITLES:
