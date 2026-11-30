@@ -24700,6 +24700,7 @@ def _or_trial_person(conn, person_id):
                'flags': [{'han': h, 'vi': v} for h, v in flags], 'highlight_applied': n_hl,
                'unlocated_flags': list(unlocated), 'term_coverage': 'partial',
                'reported_review_coverage': 'not_run', 'anchors': [],
+               'glossary_violations': _ord.glossary_violations(parsed['draft'], cls['verified']),
                'provenance': _ord.provenance(prompt, _ord.DRAFT_MODEL, _res_src, rules_text,
                                              [(r['term_zh'], r['term_vi']) for r in grows])}
     cur = conn.execute(

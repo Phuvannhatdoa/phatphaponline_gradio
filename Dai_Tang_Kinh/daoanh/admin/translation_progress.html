@@ -1888,13 +1888,19 @@ async function dtLoadDraft(id) {
 /* ── S3 Thuật ngữ & cờ (chỉ đọc). Dùng CHUNG dữ liệu bản nháp S2 đang nạp (dtLastDraft).
    Không gọi API mới. Mọi nội dung từ server đi qua textContent (không innerHTML). ── */
 function dtS3Rows(p) {
+  // Thứ tự: chưa xác minh (cần Admin làm trước) → mơ hồ → vi phạm glossary → đã xác minh (xuống cuối).
   const rows = [];
   for (const f of (p.flags || [])) {
-    rows.push({ han: String(f.han || ''), vi: String(f.vi || ''), st: 'chưa xác minh',
-                n: (f.count != null ? f.count : (f.occurrences != null ? f.occurrences : null)) });
+    rows.push({ han: String(f.han || ''), vi: String(f.vi || ''), st: 'chưa xác minh' });
   }
   for (const [k, v] of Object.entries(p.ambiguous || {})) {
-    rows.push({ han: String(k), vi: Array.isArray(v) ? v.join(' | ') : String(v), st: 'mơ hồ', n: null });
+    rows.push({ han: String(k), vi: Array.isArray(v) ? v.join(' | ') : String(v), st: 'mơ hồ' });
+  }
+  for (const x of (p.glossary_violations || [])) {
+    rows.push({ han: String(x.han || ''), vi: String(x.vi || ''), st: 'vi phạm glossary' });
+  }
+  for (const [k, v] of Object.entries(p.verified || {})) {
+    rows.push({ han: String(k), vi: String(v), st: 'đã xác minh' });
   }
   return rows;
 }
@@ -1924,11 +1930,11 @@ function dtRenderS3() {
     return;
   }
   const rows = dtS3Rows(p);
-  const nFlag = rows.filter(r => r.st === 'chưa xác minh').length;
-  const nAmb = rows.length - nFlag;
+  const cnt = (s) => rows.filter(r => r.st === s).length;
   const sum = document.createElement('div');
   sum.style.cssText = 'font-size:13px;margin-bottom:6px;';
-  sum.textContent = 'Thuật ngữ chưa xác minh: ' + nFlag + ' · Mơ hồ: ' + nAmb;
+  sum.textContent = 'Chưa xác minh: ' + cnt('chưa xác minh') + ' · Mơ hồ: ' + cnt('mơ hồ') +
+    ' · Vi phạm glossary: ' + cnt('vi phạm glossary') + ' · Đã xác minh: ' + cnt('đã xác minh');
   view.append(sum);
   if (!rows.length) {
     const z = document.createElement('div');
@@ -1960,7 +1966,9 @@ function dtRenderS3() {
       const td = document.createElement('td');
       td.style.cssText = 'padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top;' +
         (i === 0 ? 'font-family:"Noto Serif TC",serif;' : '') +
-        (i === 2 && r.st === 'mơ hồ' ? 'color:#fbbf24;' : '');
+        (i === 2 && r.st === 'mơ hồ' ? 'color:#fbbf24;' : '') +
+        (i === 2 && r.st === 'vi phạm glossary' ? 'color:#f87171;' : '') +
+        (i === 2 && r.st === 'đã xác minh' ? 'color:#94a3b8;' : '');
       td.textContent = txt;
       tr.append(td);
     });

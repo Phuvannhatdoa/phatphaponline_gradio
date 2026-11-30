@@ -191,6 +191,30 @@ def _is_vietnamese_boundary(t, pos, span_len):
     return True
 
 
+_CITATION_RE = re.compile(r'\([^()]*\)')
+
+
+def _in_citation(text, idx, n):
+    """Khớp nằm trong ngoặc trích dẫn có chữ số (số trang, số tờ, mã kinh) thì không đánh dấu."""
+    for m in _CITATION_RE.finditer(text):
+        if m.start() <= idx and idx + n <= m.end() and re.search(r'\d', m.group(0)):
+            return True
+    return False
+
+
+def glossary_violations(draft_text, verified):
+    """Glossary ĐÃ KHÓA mà bản nháp không dùng âm đã khóa: [{han, vi}]. Chỉ kiểm, không sửa."""
+    text = (draft_text or '').lower()
+    out = []
+    for han, vi in (verified or {}).items():
+        if not isinstance(vi, str):
+            continue
+        v = vi.strip()
+        if v and v.lower() not in text:
+            out.append({'han': han, 'vi': v})
+    return out
+
+
 def highlight_draft_detailed(draft_text, flagged_pairs):
     """Đánh dấu phiên âm chưa xác minh trong bản nháp - chi tiết.
 
@@ -218,6 +242,9 @@ def highlight_draft_detailed(draft_text, flagged_pairs):
             idx = text.find(vi, start)
             if idx < 0:
                 break
+            if _in_citation(text, idx, len(vi)):
+                start = idx + len(vi)
+                continue
             overlap = _marker_overlap(text, idx, len(vi))
             if overlap is not None:
                 # QA-4: không đánh dấu bên trong marker có sẵn. Nếu chính marker của vi này
