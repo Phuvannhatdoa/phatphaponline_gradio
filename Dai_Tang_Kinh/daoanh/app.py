@@ -24941,6 +24941,130 @@ def api_admin_openrouter_trial(person_id):
         conn.close()
 
 
+# 2026-11-30 (Trâu A): GỢI Ý PHIÊN ÂM THUẬT NGỮ từ nhiều LLM, chỉ để Admin tham khảo.
+# CHỈ ghi bảng term_llm_suggestion. KHÔNG ghi translation_glossary, KHÔNG ghi translation_cache,
+# KHÔNG ảnh hưởng Pass. Codex, Claude: chưa cấu hình (không gọi, không ghi). Nemotron: 1 lần gọi
+# OpenRouter qua openrouter_client.chat, không retry; kết quả kể cả lỗi đều được ghi lại.
+_TERM_LLM_DDL = """CREATE TABLE IF NOT EXISTS term_llm_suggestion (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    han TEXT NOT NULL,
+    llm TEXT NOT NULL,
+    model TEXT,
+    suggestion TEXT,
+    status TEXT NOT NULL,
+    error TEXT,
+    created_at TEXT NOT NULL
+)"""
+_TERM_LLM_IDX = "CREATE INDEX IF NOT EXISTS idx_term_llm_han ON term_llm_suggestion (han, llm, id)"
+_TERM_LLM_ORDER = ('codex', 'claude', 'nemotron')
+_TERM_LLM_ACTIVE = ('nemotron',)
+
+
+def _term_llm_prompt(han):
+    return ("Phiên âm Hán-Việt cho thuật ngữ Phật học sau. Chỉ trả về một cụm tiếng Việt, "
+            "không giải thích, không thêm ký tự khác.\n" + han)
+
+
+def _term_llm_in_glossary(conn, han):
+    """Thuật ngữ có trong translation_glossary không. Chỉ SELECT."""
+    return conn.execute("SELECT 1 FROM translation_glossary WHERE term_zh=? LIMIT 1", (han,)).fetchone() is not None
+
+
+def _term_llm_items(conn, han):
+    """Đúng 3 phần tử theo thứ tự codex, claude, nemotron. Chỉ SELECT.
+    codex/claude luôn 'not_configured'. nemotron: dòng mới nhất nếu có (ok|error), không có ⇒ 'empty'.
+    Bảng chưa tồn tại ⇒ coi như chưa có dòng nào."""
+    latest = {}
+    try:
+        for llm in _TERM_LLM_ACTIVE:
+            r = conn.execute(
+                "SELECT llm, model, status, suggestion, error, created_at FROM term_llm_suggestion "
+                "WHERE han=? AND llm=? ORDER BY id DESC LIMIT 1", (han, llm)).fetchone()
+            if r:
+                latest[llm] = dict(r)
+    except sqlite3.OperationalError:
+        latest = {}
+    items = []
+    for llm in _TERM_LLM_ORDER:
+        if llm not in _TERM_LLM_ACTIVE:
+            items.append({'llm': llm, 'model': None, 'status': 'not_configured', 'suggestion': None,
+                          'error': None, 'created_at': None})
+        elif llm in latest:
+            items.append(latest[llm])
+        else:
+            items.append({'llm': llm, 'model': None, 'status': 'empty', 'suggestion': None,
+                          'error': None, 'created_at': None})
+    return items
+
+
+@app.route('/daoanh/api/admin/term-llm-suggestions', methods=['GET'])
+def api_admin_term_llm_suggestions_get():
+    """GET ?han=... — gợi ý đã lưu cho 1 thuật ngữ. Chỉ đọc. 404 nếu thuật ngữ không có trong glossary."""
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    han = (request.args.get('han') or '').strip()
+    if not han:
+        return jsonify({'ok': False, 'error': 'Thiếu han'}), 400
+    conn = get_db_connection()
+    try:
+        if not _term_llm_in_glossary(conn, han):
+            return jsonify({'ok': False, 'error': 'Không có thuật ngữ trong glossary'}), 404
+        return jsonify({'ok': True, 'han': han, 'items': _term_llm_items(conn, han)})
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/term-llm-suggestions/request', methods=['POST'])
+def api_admin_term_llm_suggestions_request():
+    """POST {han, llm:'nemotron'} — yêu cầu 1 gợi ý. Chỉ viết code; route không được gọi tự động.
+    Một lần gọi model cho mỗi request, không retry. Codex/Claude: 400 not_configured (không gọi, không ghi)."""
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    han = (body.get('han') or '').strip()
+    llm = (body.get('llm') or '').strip().lower()
+    if not han or len(han) > 200:
+        return jsonify({'ok': False, 'error': 'Thiếu han (tối đa 200 ký tự)'}), 400
+    if llm in ('codex', 'claude'):
+        return jsonify({'ok': False, 'error': 'not_configured'}), 400
+    if llm not in _TERM_LLM_ACTIVE:
+        return jsonify({'ok': False, 'error': 'llm phải là nemotron'}), 400
+    conn = get_db_connection()
+    try:
+        if not _term_llm_in_glossary(conn, han):
+            return jsonify({'ok': False, 'error': 'Không có thuật ngữ trong glossary'}), 404
+    finally:
+        conn.close()
+    import openrouter_client as _orc
+    model = _orc.get_model()
+    try:
+        text, model = _orc.chat(_term_llm_prompt(han), timeout=60)
+        suggestion, status, error = text.strip()[:200], 'ok', None
+    except _orc.OpenRouterError as e:
+        suggestion, status, error = None, 'error', str(e)
+    conn = get_db_connection()
+    try:
+        conn.execute(_TERM_LLM_DDL)
+        conn.execute(_TERM_LLM_IDX)
+        conn.execute(
+            "INSERT INTO term_llm_suggestion (han, llm, model, suggestion, status, error, created_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (han, llm, model, suggestion, status, error, datetime.now().isoformat()))
+        conn.commit()
+        item = {'llm': llm, 'model': model, 'status': status, 'suggestion': suggestion,
+                'error': error, 'created_at': datetime.now().isoformat()}
+        if status == 'ok':
+            return jsonify({'ok': True, 'han': han, 'item': item})
+        return jsonify({'ok': False, 'han': han, 'item': item, 'error': error}), 502
+    except Exception as e:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
 def _t50_manual_try_begin():
     """2026-11-15 (bước 3): đăng ký 1 lượt gọi Codex THỦ CÔNG (nút tốp 20). Trả False khi
     worker tự động đang chạy/chờ quota — khi đó UI phải dừng, không được gọi thêm.
