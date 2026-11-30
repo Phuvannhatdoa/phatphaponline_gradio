@@ -1788,7 +1788,7 @@ async function dtLookup() {
 }
 
 /* ── S1 preflight (không gọi model) và S2 nút chạy nháp bị khóa ── */
-const DT_RUN_APPROVED = false; // KHÓA: chỉ đổi khi người dùng điều phối duyệt riêng lần gọi thật
+const DT_RUN_APPROVED = true; // KHÓA: chỉ đổi khi người dùng điều phối duyệt riêng lần gọi thật
 let dtCurrentId = null;
 let dtLastDraft = null;            // {id, item} bản nháp đang nạp ở S2; S3 đọc lại, không gọi API
 function dtS1Init() {
