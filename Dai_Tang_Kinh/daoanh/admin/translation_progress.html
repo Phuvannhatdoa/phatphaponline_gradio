@@ -1929,7 +1929,7 @@ function dtRenderS3() {
   table.style.cssText = 'width:100%;border-collapse:collapse;font-size:13px;';
   const thead = document.createElement('thead');
   const hr = document.createElement('tr');
-  for (const label of ['Nguyên văn (Hán)', 'Dịch đề xuất', 'Trạng thái']) {
+  for (const label of ['Nguyên văn (Hán)', 'Dịch đề xuất', 'Trạng thái', 'Xác minh']) {
     const th = document.createElement('th');
     th.scope = 'col';
     th.style.cssText = 'text-align:left;border-bottom:1px solid var(--line);padding:4px 6px;';
@@ -1950,11 +1950,40 @@ function dtRenderS3() {
       td.textContent = txt;
       tr.append(td);
     });
+    const vtd = document.createElement('td');
+    vtd.style.cssText = 'padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top;';
+    if (r.st === 'chưa xác minh') {
+      const vb = document.createElement('button');
+      vb.className = 'btn';
+      vb.textContent = 'Xác minh → khóa';
+      vb.addEventListener('click', () => dtVerifyTerm(r.han, r.vi, vb, vtd));
+      vtd.append(vb);
+    } else {
+      vtd.textContent = '—';
+    }
+    tr.append(vtd);
     tbody.append(tr);
   }
   table.append(tbody);
   wrap.append(table);
   view.append(wrap);
+}
+async function dtVerifyTerm(han, vi, btn, cell) {
+  // Admin bấm xác minh: ghi translation_glossary với is_locked=1. Không tự động.
+  if (!confirm('Xác minh "' + han + ' → ' + vi + '" và khóa vào glossary? Lần dịch 2 sẽ dùng âm này.')) return;
+  btn.disabled = true;
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/glossary-verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
+      body: JSON.stringify({ term_zh: han, term_vi: vi })
+    });
+    const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+    if (!d.ok) { btn.disabled = false; cell.textContent = 'Lỗi: ' + (d.error || 'lỗi'); return; }
+    const other = d.other_locked_vi || [];
+    cell.textContent = 'Đã khóa (#' + d.glossary_id + ')' +
+      (other.length ? ' · Hán này còn âm khác đã khóa: ' + other.join(', ') + ' → lần 2 sẽ đánh dấu để Admin chọn' : '');
+  } catch (e) { btn.disabled = false; cell.textContent = 'Lỗi: ' + e.message; }
 }
 async function dtRunDraft() {
   // Không chạy khi chưa được duyệt. Chỉ một ID, không vòng lặp.

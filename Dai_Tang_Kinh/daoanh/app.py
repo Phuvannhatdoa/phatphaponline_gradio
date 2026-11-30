@@ -29674,6 +29674,51 @@ def _t531_admin_gate():
     return email, None
 
 
+@app.route('/daoanh/api/admin/glossary-verify', methods=['POST'])
+def api_admin_glossary_verify():
+    """POST — Admin xác minh một cặp Hán→Việt và khóa vào translation_glossary (is_locked=1).
+    Chỉ chạy khi Admin bấm nút. Lần dịch 2 chỉ dùng dòng is_locked=1 (theo T531).
+    Không tự chọn khi cùng Hán đã có âm khác đã khóa: trả về danh sách để Admin thấy."""
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    term_zh = (body.get('term_zh') or '').strip()
+    term_vi = (body.get('term_vi') or '').strip()
+    if not term_zh or not term_vi:
+        return jsonify({'ok': False, 'error': 'Thiếu term_zh hoặc term_vi'}), 400
+    if len(term_zh) > 32 or len(term_vi) > 64:
+        return jsonify({'ok': False, 'error': 'Chuỗi quá dài'}), 400
+    conn = get_db_connection()
+    try:
+        others = [r[0] for r in conn.execute(
+            "SELECT term_vi FROM translation_glossary WHERE term_zh=? AND is_locked=1 AND term_vi<>? ORDER BY id",
+            (term_zh, term_vi)).fetchall()]
+        row = conn.execute(
+            "SELECT id, is_locked FROM translation_glossary WHERE term_zh=? AND term_vi=?",
+            (term_zh, term_vi)).fetchone()
+        if row and row[1] == 1:
+            return jsonify({'ok': True, 'status': 'already_locked', 'glossary_id': row[0],
+                            'other_locked_vi': others})
+        if row:
+            # Dòng đã có nhưng chưa khóa: chỉ đổi cờ khóa, không đổi nội dung.
+            conn.execute("UPDATE translation_glossary SET is_locked=1 WHERE id=?", (row[0],))
+            gid, status = row[0], 'unlocked_existing'
+        else:
+            cur = conn.execute(
+                "INSERT INTO translation_glossary (term_zh, term_vi, source_label, is_locked) VALUES (?,?,?,1)",
+                (term_zh, term_vi, 'admin_verify:' + email))
+            gid, status = cur.lastrowid, 'inserted'
+        conn.commit()
+        return jsonify({'ok': True, 'status': status, 'glossary_id': gid,
+                        'other_locked_vi': others, 'decided_by': email})
+    except Exception as e:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
 @app.route('/daoanh/api/admin/term-approval', methods=['POST'])
 def api_admin_term_approval_create():
     """POST — ghi 1 bản duyệt thuật ngữ (B9). Phiên bản do server tính (MAX+1), không nhận từ client."""
