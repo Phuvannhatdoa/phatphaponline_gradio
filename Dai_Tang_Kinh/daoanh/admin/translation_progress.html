@@ -129,6 +129,41 @@
   .btn-import:hover { background:#2e1065; border-color:#a78bfa; }
   .btn-import:disabled { opacity:.4; cursor:not-allowed; }
   @media(max-width:600px) { .cat-tbl td:nth-child(3), .cat-tbl th:nth-child(3) { display:none; } }
+  /* Dịch Trường — thanh tab con (kiểu .da-tabbar của dila_person_index.html) */
+  .da-tabbar { display:flex; gap:0; border-bottom:2px solid var(--line); padding:0 8px; background:var(--card); overflow-x:auto; }
+  .da-tab { font-size:12px; font-weight:600; padding:8px 14px; background:none; border:0; border-bottom:2px solid transparent; margin-bottom:-2px; color:var(--muted); cursor:pointer; white-space:nowrap; font-family:inherit; transition:color .15s,border-color .15s; }
+  .da-tab:hover { color:var(--text); }
+  .da-tab.active { color:#22d3ee; border-bottom-color:#22d3ee; }
+  .dt-pane { display:none; padding:4px 0 14px; }
+  .dt-pane.active { display:block; }
+  .dt-placeholder { border:1px dashed var(--line); border-radius:8px; padding:24px; color:var(--muted); font-size:12px; text-align:center; }
+</style>
+<style id="dt-ui-style">
+#tab-dich-truong .dt-root{font-family:Inter,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;color:#E2E8F0;background:#020617;padding:16px;border:1px solid #1e293b;border-radius:10px;box-sizing:border-box;max-width:100%;overflow:hidden}
+#tab-dich-truong .dt-head{font-size:13px;color:#CBD5E1;margin:0 0 10px;overflow-wrap:anywhere}
+#tab-dich-truong .dt-grid{display:grid;grid-template-columns:1fr;gap:12px}
+@media(min-width:900px){#tab-dich-truong .dt-grid{grid-template-columns:1fr 1fr}}
+#tab-dich-truong .dt-card{background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:12px;min-width:0}
+#tab-dich-truong .dt-title{margin:0 0 6px;font-size:13px;color:#d97706;font-weight:700;letter-spacing:.02em}
+#tab-dich-truong .dt-field{padding:7px 0;border-top:1px dashed #1e293b}
+#tab-dich-truong .dt-field:first-of-type{border-top:0;padding-top:2px}
+#tab-dich-truong .dt-label{font-size:12px;color:#CBD5E1;font-weight:700;margin-bottom:4px}
+#tab-dich-truong .dt-pair{display:grid;grid-template-columns:1fr;gap:6px}
+@media(min-width:640px){#tab-dich-truong .dt-pair{grid-template-columns:1fr 1fr;gap:12px}}
+#tab-dich-truong .dt-col{min-width:0}
+#tab-dich-truong .dt-tag{font-size:11px;color:#94a3b8;margin-bottom:2px}
+#tab-dich-truong .dt-zh{font-family:"Noto Serif TC","Noto Serif CJK TC","Source Han Serif TC","Songti TC",serif;font-size:14px;line-height:1.6;word-break:break-word;overflow-wrap:anywhere}
+#tab-dich-truong .dt-vi{font-family:Inter,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px;line-height:1.55;word-break:break-word;overflow-wrap:anywhere}
+#tab-dich-truong .dt-empty{color:#475569}
+#tab-dich-truong .dt-src{font-size:11px;color:#64748b;margin-top:4px;overflow-wrap:anywhere}
+#tab-dich-truong .dt-list{margin:0;padding-left:18px}
+#tab-dich-truong .dt-list li{margin:2px 0;overflow-wrap:anywhere}
+#tab-dich-truong .dt-hash{background:#0f172a;border:1px solid #d97706;border-radius:10px;padding:12px;margin-top:12px;min-width:0}
+#tab-dich-truong .dt-code{display:block;word-break:break-all;font-size:12px;color:#fde68a;margin:6px 0}
+#tab-dich-truong .dt-btn{background:#020617;border:1px solid #d97706;color:#E2E8F0;border-radius:7px;padding:6px 12px;min-height:36px;cursor:pointer;font:inherit}
+#tab-dich-truong .dt-btn:hover{background:#1b2740}
+#tab-dich-truong .dt-note{font-size:12px;color:#94a3b8;margin:8px 0 0}
+@media(max-width:639px){#tab-dich-truong .dt-lookup-wrap{border:0 !important;padding:0 !important;margin-left:0 !important;margin-right:0 !important}}
 </style>
 </head>
 <body>
@@ -145,6 +180,7 @@
   <button class="btn" id="pagetab-catalog" onclick="switchPage('catalog', this)">
     Catalog Đại Tạng Kinh <span id="pagetab-catalog-cnt" style="color:var(--muted)"></span>
   </button>
+  <button class="btn" id="pagetab-dich-truong" onclick="switchPage('dich-truong', this)">Dịch Trường</button>
 </div>
 
 <div id="err" class="err"></div>
@@ -319,6 +355,70 @@
 
 </div><!-- /tab-catalog -->
 
+<div id="tab-dich-truong" class="tab-pane">
+  <div class="da-tabbar" role="tablist">
+    <button class="da-tab active" role="tab" onclick="dtSwitch('s1', this)">S1 Nguồn</button>
+    <button class="da-tab" role="tab" onclick="dtSwitch('s2', this)">S2 Chạy &amp; lỗi</button>
+    <button class="da-tab" role="tab" onclick="dtSwitch('s3', this)">S3 Thuật ngữ &amp; cờ</button>
+    <button class="da-tab" role="tab" onclick="dtSwitch('s4', this)">S4 Gói &amp; outbound</button>
+    <button class="da-tab" role="tab" onclick="dtSwitch('s5', this)">S5 Lịch sử artifact</button>
+    <button class="da-tab" role="tab" onclick="dtSwitch('s67', this)">S6/S7 Nhập &amp; so sánh</button>
+    <button class="da-tab" role="tab" onclick="dtSwitch('s8', this)">S8 Quyết định Admin</button>
+  </div>
+  <div class="dt-pane active" id="dt-pane-s1">
+  <div class="dt-lookup-wrap" style="border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:10px;">
+    <p style="margin:0 0 6px;"><strong>Tra cứu người (chỉ đọc)</strong></p>
+    <p style="margin:0 0 6px;font-size:13px;">Nhập <strong>index</strong> (số 1–49490) hoặc <strong>ID DILA</strong> (ví dụ A003627).
+      index = vị trí 1-based theo ORDER BY id trên toàn bảng people, tại thời điểm tính.</p>
+    <input id="dt-lookup-input" type="text" placeholder="Ví dụ: 1 hoặc A003627" autocomplete="off" style="font:inherit;padding:6px;width:260px;max-width:100%;">
+    <button type="button" id="dt-lookup-btn" class="t50-btn-run" onclick="dtLookup()">Tra cứu</button>
+    <div id="dt-lookup-out" style="white-space:pre-wrap;font-size:13px;margin-top:8px;"></div>
+    <pre id="dt-lookup-bio" style="white-space:pre-wrap;font-size:13px;max-height:320px;overflow:auto;margin-top:6px;"></pre>
+    <p style="margin:8px 0 0;font-size:12px;color:var(--muted);">Mô hình thử: baidu/ernie-5.5-flash-preview:free (ghim phía server). Quota: chưa kiểm (không gọi). Trạng thái chạy: không có. Trang này KHÔNG gọi model.</p>
+    <div id="dt-s1" style="margin-top:10px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;">
+      <div><strong>Preflight (không gọi model, chỉ hiển thị)</strong></div>
+      <div>Model ghim phía server: <code>baidu/ernie-5.5-flash-preview:free</code></div>
+      <div>Trạng thái chạy: <span id="dt-s1-run">chưa chạy</span></div>
+      <div>Quota: <span id="dt-s1-quota">chưa kiểm</span></div>
+      <div>Đăng nhập: <span id="dt-s1-login">chưa đăng nhập</span></div>
+    </div>
+    <p class="note" style="font-size:12px;color:var(--muted);margin:8px 0 0;">Khối nguồn theo wireframe (văn bản Hán từng segment, hash nguồn, kiểm trường thiếu, phạm vi quét thuật ngữ): chưa triển khai theo wireframe.</p>
+  </div>
+  </div>
+  <div class="dt-pane" id="dt-pane-s2">
+    <div id="dt-s2" style="margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;">
+      <div><strong>Nút chạy nháp (thử) cho ID đang nạp</strong></div>
+      <button type="button" id="dt-run-btn" class="t50-btn-run" disabled aria-disabled="true" aria-describedby="dt-run-reason">🧪 Chạy nháp (thử) — đang khóa</button>
+      <div id="dt-run-reason" style="margin-top:6px;color:var(--muted);">Chưa có ID đang nạp.</div>
+      <div id="dt-draft-view" style="margin-top:8px;"></div>
+    </div>
+  <div style="margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;">
+    <div><strong>Tiến trình và bảng lỗi</strong></div>
+    <div style="font-size:12px;color:var(--muted);margin:4px 0;">Thanh tiến trình 3 bước và bảng mã lỗi (gaiji_source, rare_char_source, no_source, invalid_output, openrouter_error, review_failed): chưa triển khai theo wireframe. Kết quả và lý do khóa hiện hiển thị ở khối trên.</div>
+  </div>
+  </div>
+  <div class="dt-pane" id="dt-pane-s3"><div id="dt-s3-view" style="margin-top:8px;"></div></div>
+  <div class="dt-pane" id="dt-pane-s4"><div class="dt-placeholder">S4 — Gói và outbound: chưa triển khai theo wireframe.</div></div>
+  <div class="dt-pane" id="dt-pane-s5"><div class="dt-placeholder">S5 — Lịch sử artifact theo ID: chưa triển khai theo wireframe.</div></div>
+  <div class="dt-pane" id="dt-pane-s67"><div class="dt-placeholder">S6/S7 — Nhập kết quả và so sánh D1/D2/D3: chưa triển khai theo wireframe.</div></div>
+  <div class="dt-pane" id="dt-pane-s8">
+    <p style="margin:0 0 6px;font-size:13px;"><strong>S8 — Quyết định Admin</strong></p>
+    <div id="dt-approve" style="margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;">
+      <div><strong>Duyệt bản nháp và thuật ngữ (chỉ khi Admin bấm)</strong></div>
+      <div style="font-size:12px;color:var(--muted);margin:4px 0;">Chỉ bản nháp đang chờ Admin (status=ok) mới nhận quyết định. Nút Rút dùng được với mọi bản duyệt còn hiệu lực của ID này (danh sách đọc từ server, chỉ GET).</div>
+      <div style="margin:6px 0;"><label for="dt-ap-reason">Lý do:</label> <input id="dt-ap-reason" type="text" maxlength="2000" autocomplete="off" style="font:inherit;padding:4px;width:320px;max-width:100%;"></div>
+      <div id="dt-ap-draft-btns" style="margin:6px 0;">
+        <button type="button" id="dt-ap-accept" class="t50-btn-run" disabled aria-disabled="true">Duyệt bản nháp</button>
+        <button type="button" id="dt-ap-reject" class="t50-btn-run" disabled aria-disabled="true">Từ chối bản nháp</button>
+      </div>
+      <div id="dt-ap-list" style="margin-top:6px;"></div>
+      <div id="dt-ap-existing" style="margin-top:6px;"></div>
+      <div id="dt-ap-msg" style="margin-top:6px;color:var(--muted);"></div>
+    </div>
+    <p class="note" style="font-size:12px;color:var(--muted);margin:8px 0 0;">Đánh dấu đã đọc banner, nút Xác nhận lại (revalidation) và điều kiện H2: chưa triển khai theo wireframe. Mọi ghi quyết định chỉ xảy ra khi Admin bấm nút ở khối trên.</p>
+  </div>
+</div><!-- /tab-dich-truong -->
+
 <!-- Modal đọc kinh (dùng chung cho tab Catalog) -->
 <div id="modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:1000;
      overflow-y:auto;padding:20px">
@@ -452,6 +552,7 @@ const TAB_REGISTRY = {
   nexus:    { loaded: false, init: nxLoad },
   t50:      { loaded: false, init: t50Init },
   catalog:  { loaded: false, init: catLoad },
+  'dich-truong': { loaded: true, init: null },   // tab tĩnh: iframe mockup, không cần init
 };
 function switchPage(id, btn) {
   document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
@@ -460,6 +561,15 @@ function switchPage(id, btn) {
   if (btn) btn.classList.add('active');
   const reg = TAB_REGISTRY[id];
   if (reg && !reg.loaded && reg.init) { reg.loaded = true; reg.init(); }
+}
+
+/* Dịch Trường: chuyển màn con S1–S9 (chỉ đổi hiển thị, không gọi API). */
+function dtSwitch(key, btn) {
+  document.querySelectorAll('#tab-dich-truong .dt-pane').forEach(p => p.classList.remove('active'));
+  const pane = document.getElementById('dt-pane-' + key);
+  if (pane) pane.classList.add('active');
+  document.querySelectorAll('#tab-dich-truong .da-tab').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
 }
 
 /* Deep-link: mở sẵn 1 tab qua #<id> hoặc ?tab=<id> (dùng bởi redirect từ t50-progress.html cũ).
@@ -929,6 +1039,541 @@ async function loadPassages(off) {
       '<div style="text-align:center;padding:40px;grid-column:1/-1;color:var(--bad)">' + esc(e.message) + '</div>';
   }
 }
+
+/* ── Tra cứu người (chỉ đọc): index 1-based theo ORDER BY id hoặc ID DILA ── */
+async function dtResolveId(raw) {
+  const s = (raw || '').trim();
+  if (!s) throw new Error('chưa nhập index hoặc ID');
+  if (/^\d+$/.test(s)) {
+    const idx = parseInt(s, 10);
+    const r0 = await fetch(API + '/daoanh/api/dila/persons?limit=1&offset=0', { headers: { 'X-Session-Token': token() } });
+    const d0 = await r0.json();
+    if (!d0.ok) throw new Error('không đọc được tổng số người: ' + (d0.error || 'lỗi'));
+    const total = d0.total || 0;
+    if (idx < 1 || idx > total) throw new Error('index ' + idx + ' ngoài phạm vi 1–' + total);
+    const r = await fetch(API + '/daoanh/api/dila/persons?limit=1&offset=' + (idx - 1), { headers: { 'X-Session-Token': token() } });
+    const d = await r.json();
+    if (!d.ok || !d.items || !d.items.length) throw new Error('không lấy được người tại index ' + idx);
+    return { id: d.items[0].id, index: idx, total: total };
+  }
+  if (/^[A-Za-z0-9_-]+$/.test(s)) return { id: s, index: null, total: null };
+  throw new Error('nhập số index (1–49490) hoặc ID DILA, ví dụ A003627');
+}
+async function dtSha256Hex(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text || ''));
+  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function dtV(v) {
+  if (v === null || v === undefined) return '—';
+  if (Array.isArray(v)) return v.length ? v.join('、') : '—';
+  const t = String(v).trim();
+  return t === '' ? '—' : t;
+}
+function dtIsEmpty(v) {
+  return v === null || v === undefined || (Array.isArray(v) ? v.length === 0 : String(v).trim() === '');
+}
+function dtValEl(v, cls) {
+  const wrap = document.createElement('div');
+  wrap.className = cls;
+  if (dtIsEmpty(v)) {
+    const e = document.createElement('span');
+    e.className = 'dt-empty';
+    e.textContent = '—';
+    wrap.appendChild(e);
+    return wrap;
+  }
+  if (Array.isArray(v)) {
+    const ul = document.createElement('ul');
+    ul.className = 'dt-list';
+    v.forEach(x => { const li = document.createElement('li'); li.textContent = String(x); ul.appendChild(li); });
+    wrap.appendChild(ul);
+    return wrap;
+  }
+  wrap.textContent = String(v);
+  return wrap;
+}
+function dtField(label, hanVal, viVal, src, hanOnly) {
+  const f = document.createElement('div');
+  f.className = 'dt-field';
+  const lb = document.createElement('div');
+  lb.className = 'dt-label';
+  lb.textContent = label;
+  f.appendChild(lb);
+  const pair = document.createElement('div');
+  pair.className = 'dt-pair';
+  const colZh = document.createElement('div'); colZh.className = 'dt-col';
+  const tz = document.createElement('div'); tz.className = 'dt-tag'; tz.textContent = 'Hán';
+  colZh.appendChild(tz);
+  colZh.appendChild(dtValEl(hanVal, 'dt-zh'));
+  const colVi = document.createElement('div'); colVi.className = 'dt-col';
+  const tv = document.createElement('div'); tv.className = 'dt-tag'; tv.textContent = 'Việt';
+  colVi.appendChild(tv);
+  colVi.appendChild(dtValEl(viVal, 'dt-vi'));
+  pair.appendChild(colZh);
+  pair.appendChild(colVi);
+  f.appendChild(pair);
+  const s = document.createElement('div');
+  s.className = 'dt-src';
+  s.textContent = 'nguồn: ' + src;
+  f.appendChild(s);
+  return f;
+}
+function dtCard(title, nodes) {
+  const c = document.createElement('section');
+  c.className = 'dt-card';
+  const h = document.createElement('h3');
+  h.className = 'dt-title';
+  h.textContent = title;
+  c.appendChild(h);
+  nodes.forEach(n => c.appendChild(n));
+  return c;
+}
+async function dtLookup() {
+  const out = document.getElementById('dt-lookup-out');
+  const bioEl = document.getElementById('dt-lookup-bio');
+  out.textContent = 'Đang tra cứu…';
+  bioEl.textContent = '';
+  bioEl.hidden = true;
+  try {
+    const hit = await dtResolveId(document.getElementById('dt-lookup-input').value);
+    const H = { headers: { 'X-Session-Token': token() } };
+    const rp = await fetch(API + '/daoanh/api/persons/' + encodeURIComponent(hit.id), H);
+    if (rp.status === 404) throw new Error('không có người với ID ' + hit.id);
+    const p = await rp.json();
+    if (!p || !p.id) throw new Error('phản hồi không hợp lệ cho ' + hit.id);
+    const f = await (await fetch(API + '/daoanh/api/person/' + encodeURIComponent(hit.id) + '/dila_full', H)).json();
+    const tv = await (await fetch(API + '/daoanh/api/person/' + encodeURIComponent(hit.id) + '/dila_translate', H)).json();
+    const v = (tv && tv.vi) || {};
+    const han = p.bio_zh || p.biography || '';
+    const ext = (f && f.bio_extensive) || '';
+    const rel = Array.isArray(f.relations) ? f.relations : [];
+    const teachers = rel.filter(r => r.type === 'teacher');
+    const students = rel.filter(r => r.type === 'student');
+    const cb = Array.isArray(f.listbibl) ? f.listbibl : [];
+    const cbVi = Array.isArray(v.listbibl_vi) ? v.listbibl_vi : [];
+    const hash = await dtSha256Hex(han);
+    const SP = 'persons', DF = 'dila_full', TV = 'dila_translate (cache)';
+
+    const root = document.createElement('div');
+    root.className = 'dt-root';
+    const head = document.createElement('div');
+    head.className = 'dt-head';
+    head.textContent = 'ID: ' + p.id + (hit.index ? '   (index ' + hit.index + ' / ' + hit.total + ', theo ORDER BY id)' : '');
+    root.appendChild(head);
+
+    const grid = document.createElement('div');
+    grid.className = 'dt-grid';
+    grid.appendChild(dtCard('Danh tính', [
+      dtField('ID', p.id, null, SP + '.id', false),
+      dtField('Giới tính', f.sex, null, DF + '.sex', false),
+      dtField('Tăng/tục', f.is_monk, null, DF + '.is_monk', false),
+      dtField('Tên Latin', f.name_latin, null, DF + '.name_latin', false),
+      dtField('Wikidata', f.wikidata_id, null, DF + '.wikidata_id', false),
+    ]));
+    grid.appendChild(dtCard('Tên', [
+      dtField('Tên chính', p.name_zh, p.name_vi, SP + '.name_zh / name_vi', false),
+      dtField('Tên khác (DILA)', f.alt_names, v.alt_names_vi, DF + '.alt_names / ' + TV + '.vi.alt_names_vi', false),
+    ]));
+    grid.appendChild(dtCard('Thông tin cơ bản', [
+      dtField('Triều đại', p.dynasty || f.dynasty_xml, v.dynasty_vi, SP + '.dynasty / ' + DF + '.dynasty_xml / ' + TV + '.vi.dynasty_vi', false),
+      dtField('Nghề nghiệp', f.occupation, v.occupation_vi, DF + '.occupation / ' + TV + '.vi.occupation_vi', false),
+      dtField('Nơi xuất xứ', f.place_of_origin, v.place_of_origin_vi, DF + '.place_of_origin / ' + TV + '.vi.place_of_origin_vi', false),
+      dtField('Nơi hoạt động', f.active_at, v.active_at_vi, DF + '.active_at / ' + TV + '.vi.active_at_vi', false),
+      dtField('Năm sinh', p.birth_year || f.birth_date, null, SP + '.birth_year / ' + DF + '.birth_date', false),
+      dtField('Năm mất', p.death_year || f.death_date, null, SP + '.death_year / ' + DF + '.death_date', false),
+    ]));
+    grid.appendChild(dtCard('Ghi chú năm mất', [
+      dtField('Ghi chú năm mất', f.death_note, v.death_note_vi, DF + '.death_note / ' + TV + '.vi.death_note_vi', false),
+      dtField('Trích dẫn năm sinh/mất', f.birth_death_quote, v.birth_death_quote_vi, DF + '.birth_death_quote / ' + TV + '.vi.birth_death_quote_vi', false),
+    ]));
+    grid.appendChild(dtCard('Quan hệ thầy trò', [
+      dtField('Thầy (' + teachers.length + ')', teachers.map(r => r.person_id + ' ' + (r.name || '—')), teachers.map(r => r.person_id + ' ' + (r.name_vi || r.hanviet_charwise || '—')), DF + '.relations, type=teacher', false),
+      dtField('Học trò (' + students.length + ')', students.map(r => r.person_id + ' ' + (r.name || '—')), students.map(r => r.person_id + ' ' + (r.name_vi || r.hanviet_charwise || '—')), DF + '.relations, type=student', false),
+    ]));
+    grid.appendChild(dtCard('Thư mục và trích dẫn', [
+      dtField('Trích dẫn CBETA (' + cb.length + ' Hán / ' + cbVi.length + ' Việt)', cb, cbVi, DF + '.listbibl / ' + TV + '.vi.listbibl_vi', false),
+    ]));
+    grid.appendChild(dtCard('Tiểu sử', [
+      dtField('Tiểu sử vắn tắt', han, v.bio_concise_vi, SP + '.bio_zh (Hán) / ' + TV + '.vi.bio_concise_vi (Việt)', false),
+      dtField('Tiểu sử chi tiết', ext, v.bio_extensive_vi, DF + '.bio_extensive / ' + TV + '.vi.bio_extensive_vi', false),
+    ]));
+    root.appendChild(grid);
+
+    const hb = document.createElement('div');
+    hb.className = 'dt-hash';
+    const hl = document.createElement('div');
+    hl.className = 'dt-label';
+    hl.textContent = 'Hash nguồn tiểu sử vắn tắt Hán (SHA-256, ' + han.length + ' ký tự)';
+    hb.appendChild(hl);
+    const hc = document.createElement('code');
+    hc.className = 'dt-code';
+    hc.textContent = hash;
+    hb.appendChild(hc);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'dt-btn';
+    btn.textContent = 'Sao chép hash';
+    btn.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(hash); btn.textContent = 'Đã sao chép'; }
+      catch (e) { btn.textContent = 'Không sao chép được'; }
+    });
+    hb.appendChild(btn);
+    const note = document.createElement('div');
+    note.className = 'dt-note';
+    note.textContent = 'Nguồn dịch: tiểu sử vắn tắt Hán ở trên. Trang này không gọi model và không dịch.';
+    hb.appendChild(note);
+    root.appendChild(hb);
+
+    out.replaceChildren(root);
+    dtCurrentId = p.id;
+    dtUpdateRunButton();
+    dtLoadDraft(p.id);
+    dtLoadApprovalBlock(p.id);
+  } catch (e) {
+    out.textContent = 'Lỗi: ' + e.message;
+  }
+}
+
+/* ── S1 preflight (không gọi model) và S2 nút chạy nháp bị khóa ── */
+const DT_RUN_APPROVED = false; // KHÓA: chỉ đổi khi người dùng điều phối duyệt riêng lần gọi thật
+let dtCurrentId = null;
+let dtLastDraft = null;            // {id, item} bản nháp đang nạp ở S2; S3 đọc lại, không gọi API
+function dtS1Init() {
+  const run = document.getElementById('dt-s1-run');
+  const login = document.getElementById('dt-s1-login');
+  if (run) run.textContent = 'chưa chạy (không có tiến trình)';
+  if (login) {
+    // Không gọi mạng: /daoanh/api/login/check là POST nên không đọc bằng GET.
+    // Chỉ báo có token trong trình duyệt hay không (chưa xác minh với server).
+    let t = '';
+    try { t = token(); } catch (e) { t = ''; }
+    login.textContent = t ? 'có phiên trong trình duyệt (chưa xác minh với server)' : 'chưa đăng nhập';
+  }
+}
+function dtUpdateRunButton() {
+  const b = document.getElementById('dt-run-btn');
+  const r = document.getElementById('dt-run-reason');
+  if (!b || !r) return;
+  const on = DT_RUN_APPROVED && !!dtCurrentId;
+  b.disabled = !on; b.setAttribute('aria-disabled', String(!on));
+  if (!dtCurrentId) {
+    r.textContent = 'Chưa có ID đang nạp. Hãy tra cứu một ID trước.';
+  } else if (on) {
+    r.textContent = 'Sẵn sàng cho ' + dtCurrentId + ': bấm một lần, sẽ hỏi xác nhận.';
+  } else {
+    r.textContent = 'Đang khóa cho ' + dtCurrentId + ': chờ người dùng điều phối duyệt lần gọi thật. Khi được duyệt, nút chỉ gọi thử đúng một lần cho ' + dtCurrentId + ', không gửi trường model, không retry.';
+  }
+}
+/* Hiển thị bản nháp OpenRouter đã lưu (chỉ đọc, dùng textContent — không chèn HTML từ model).
+   Các chỗ [?…] (thuật ngữ chưa xác minh) được tô đậm. Chưa có quyết định duyệt nào ở đây. */
+async function dtLoadDraft(id) {
+  const view = document.getElementById('dt-draft-view');
+  if (!view || !id) return;
+  view.textContent = 'Đang tải bản nháp…';
+  dtLastDraft = null; dtRenderS3();
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/openrouter-draft/' + encodeURIComponent(id), { headers: { 'X-Session-Token': token() } });
+    const d = await r.json().catch(() => null);
+    if (!r.ok || !d || !d.ok) { view.textContent = 'Không tải được bản nháp: ' + ((d && d.error) || ('HTTP ' + r.status)); return; }
+    if (!d.items || !d.items.length) { view.textContent = 'Chưa có bản nháp nào cho ' + id + '. Trạng thái: chưa duyệt.'; return; }
+    const it = d.items[0];
+    if (id === dtCurrentId) { dtLastDraft = { id: id, item: it }; dtRenderS3(); }
+    const p = it.payload || {};
+    view.replaceChildren();
+    const head = document.createElement('div');
+    head.style.cssText = 'font-size:12px;color:var(--muted);margin-bottom:4px;';
+    head.textContent = 'Bản nháp #' + it.id + ' · ' + (it.model || '?') + ' · ' + (it.created_at || '') +
+      ' · trạng thái: ' + (p.status || '?') + ' · CHƯA DUYỆT (chỉ là bản nháp, không phải bản dịch chính thức)';
+    view.append(head);
+    if (p.status !== 'ok') {
+      const e = document.createElement('div');
+      e.style.cssText = 'color:#fca5a5;white-space:pre-wrap;';
+      e.textContent = 'Lý do: ' + (p.error || p.reason || '(không có)') + (p.raw ? '\n\nPhản hồi thô (cắt):\n' + String(p.raw).slice(0, 1500) : '');
+      view.append(e);
+      return;
+    }
+    const body = document.createElement('div');
+    body.style.cssText = 'white-space:pre-wrap;line-height:1.6;border:1px solid var(--line);border-radius:6px;padding:8px;background:#0b1120;';
+    const text = String(p.draft_highlighted || p.draft_raw || '');
+    const re = /\[\?([^\]]*)\]/g;
+    let last = 0, m;
+    while ((m = re.exec(text)) !== null) {
+      body.append(document.createTextNode(text.slice(last, m.index)));
+      const mark = document.createElement('strong');
+      mark.style.cssText = 'color:#fbbf24;';
+      mark.textContent = '[?' + m[1] + ']';
+      body.append(mark);
+      last = m.index + m[0].length;
+    }
+    body.append(document.createTextNode(text.slice(last)));
+    view.append(body);
+    const flags = document.createElement('div');
+    flags.style.cssText = 'font-size:12px;margin-top:6px;color:var(--muted);white-space:pre-wrap;';
+    const fl = (p.flags || []).map(f => f.han + ' → ' + f.vi);
+    const amb = Object.entries(p.ambiguous || {}).map(([k, v]) => k + ' → ' + (Array.isArray(v) ? v.join(' | ') : String(v)));
+    flags.textContent = 'Thuật ngữ chưa xác minh (' + fl.length + '): ' + (fl.join(' · ') || '—') +
+      (amb.length ? '\nMơ hồ (' + amb.length + '): ' + amb.join(' · ') : '');
+    view.append(flags);
+  } catch (e) {
+    view.textContent = 'Lỗi tải bản nháp: ' + e.message;
+  }
+}
+/* ── S3 Thuật ngữ & cờ (chỉ đọc). Dùng CHUNG dữ liệu bản nháp S2 đang nạp (dtLastDraft).
+   Không gọi API mới. Mọi nội dung từ server đi qua textContent (không innerHTML). ── */
+function dtS3Rows(p) {
+  const rows = [];
+  for (const f of (p.flags || [])) {
+    rows.push({ han: String(f.han || ''), vi: String(f.vi || ''), st: 'chưa xác minh',
+                n: (f.count != null ? f.count : (f.occurrences != null ? f.occurrences : null)) });
+  }
+  for (const [k, v] of Object.entries(p.ambiguous || {})) {
+    rows.push({ han: String(k), vi: Array.isArray(v) ? v.join(' | ') : String(v), st: 'mơ hồ', n: null });
+  }
+  return rows;
+}
+function dtRenderS3() {
+  const view = document.getElementById('dt-s3-view');
+  if (!view) return;
+  view.replaceChildren();
+  const loaded = !!(dtLastDraft && dtCurrentId && dtLastDraft.id === dtCurrentId);
+  if (!loaded) {
+    const m = document.createElement('div');
+    m.style.cssText = 'color:var(--muted);font-size:13px;';
+    m.textContent = 'Chưa có bản nháp cho ID đang nạp';
+    view.append(m);
+    return;
+  }
+  const p = dtLastDraft.item.payload || {};
+  const head = document.createElement('div');
+  head.style.cssText = 'font-size:12px;color:var(--muted);margin-bottom:6px;';
+  head.textContent = 'Nguồn: bản nháp #' + dtLastDraft.item.id + ' của ' + dtCurrentId +
+    ' (cùng dữ liệu với khối S2) · CHƯA DUYỆT';
+  view.append(head);
+  if (p.status !== 'ok') {
+    const e = document.createElement('div');
+    e.style.cssText = 'font-size:13px;color:#fca5a5;';
+    e.textContent = 'Bản nháp chưa ở trạng thái ok (' + (p.status || '?') + '): không có danh sách thuật ngữ để hiển thị.';
+    view.append(e);
+    return;
+  }
+  const rows = dtS3Rows(p);
+  const nFlag = rows.filter(r => r.st === 'chưa xác minh').length;
+  const nAmb = rows.length - nFlag;
+  const sum = document.createElement('div');
+  sum.style.cssText = 'font-size:13px;margin-bottom:6px;';
+  sum.textContent = 'Thuật ngữ chưa xác minh: ' + nFlag + ' · Mơ hồ: ' + nAmb;
+  view.append(sum);
+  if (!rows.length) {
+    const z = document.createElement('div');
+    z.style.cssText = 'font-size:13px;color:var(--muted);';
+    z.textContent = 'Không có thuật ngữ chưa xác minh hoặc mơ hồ trong bản nháp này.';
+    view.append(z);
+    return;
+  }
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'overflow-x:auto;';
+  const table = document.createElement('table');
+  table.style.cssText = 'width:100%;border-collapse:collapse;font-size:13px;';
+  const thead = document.createElement('thead');
+  const hr = document.createElement('tr');
+  for (const label of ['Nguyên văn (Hán)', 'Dịch đề xuất', 'Trạng thái']) {
+    const th = document.createElement('th');
+    th.scope = 'col';
+    th.style.cssText = 'text-align:left;border-bottom:1px solid var(--line);padding:4px 6px;';
+    th.textContent = label;
+    hr.append(th);
+  }
+  thead.append(hr);
+  table.append(thead);
+  const tbody = document.createElement('tbody');
+  for (const r of rows) {
+    const tr = document.createElement('tr');
+    const cells = [r.han, r.vi, r.st];
+    cells.forEach((txt, i) => {
+      const td = document.createElement('td');
+      td.style.cssText = 'padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top;' +
+        (i === 0 ? 'font-family:"Noto Serif TC",serif;' : '') +
+        (i === 2 && r.st === 'mơ hồ' ? 'color:#fbbf24;' : '');
+      td.textContent = txt;
+      tr.append(td);
+    });
+    tbody.append(tr);
+  }
+  table.append(tbody);
+  wrap.append(table);
+  view.append(wrap);
+}
+async function dtRunDraft() {
+  // Không chạy khi chưa được duyệt. Chỉ một ID, không vòng lặp.
+  if (!DT_RUN_APPROVED || !dtCurrentId) return;
+  const b = document.getElementById('dt-run-btn');
+  b.disabled = true;
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/openrouter-trial/' + encodeURIComponent(dtCurrentId), {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() }
+    });
+    const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+    const errTxt = String(d.error || '') + ' ' + String(d.codes || '');
+    if (r.status === 429 || /quota|rate.?limit|429/i.test(errTxt)) {
+      // Dừng ngay, không thử lại. Báo điều phối.
+      document.getElementById('dt-run-reason').textContent = 'Dừng: gặp 429 hoặc hết quota. Không thử lại tự động. Báo điều phối.';
+      return;
+    }
+    // Hiển thị đúng trạng thái server trả về (status/reason), không gộp thành "ok".
+    const outTxt = d.ok ? ('status=' + (d.status || '?') + (d.reason ? ' · lý do: ' + d.reason : '') + (d.verdict ? ' · verdict=' + d.verdict : '')) : ('Lỗi: ' + (d.error || 'lỗi'));
+    document.getElementById('dt-run-reason').textContent = 'Kết quả: ' + outTxt;
+    dtLoadDraft(dtCurrentId);
+  } catch (e) {
+    document.getElementById('dt-run-reason').textContent = 'Lỗi: ' + e.message;
+  }
+}
+/* ── Khối duyệt (B7/B9). Chỉ ghi khi Admin bấm; mọi ghi qua endpoint đã xác thực (server lấy decided_by).
+   KHÔNG gọi model, KHÔNG gọi openrouter-trial/review. Không đổi DT_RUN_APPROVED. Dùng textContent. ── */
+let dtApprovalDraft = null;        // {id, payload} bản nháp t531_draft mới nhất của ID đang xem
+let dtApprovalList = [];           // bản duyệt thuật ngữ của ID đang xem (GET term-approval), gồm cả bản cũ
+function dtApproveMsg(t, isErr) {
+  const el = document.getElementById('dt-ap-msg');
+  if (!el) return;
+  el.textContent = t;
+  el.style.color = isErr ? '#fca5a5' : 'var(--muted)';
+}
+async function dtApiPost(url, body) {
+  const r = await fetch(API + url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+  return { status: r.status, d };
+}
+function dtSetDraftButtons(on) {
+  for (const id of ['dt-ap-accept', 'dt-ap-reject']) {
+    const b = document.getElementById(id);
+    if (b) { b.disabled = !on; b.setAttribute('aria-disabled', String(!on)); }
+  }
+}
+function dtApproveRender() {
+  const box = document.getElementById('dt-ap-list');
+  if (!box) return;
+  box.replaceChildren();
+  if (!dtApprovalDraft) {
+    dtSetDraftButtons(false);
+    box.textContent = 'Chưa có bản nháp t531 để duyệt cho ID này.';
+    return;
+  }
+  const p = dtApprovalDraft.payload || {};
+  if (p.status !== 'ok') {
+    dtSetDraftButtons(false);
+    box.textContent = 'Bản nháp #' + dtApprovalDraft.id + ' không ở trạng thái chờ Admin (status=' + (p.status || '?') + '). Không nhận quyết định.';
+    return;
+  }
+  dtSetDraftButtons(true);
+  const flags = p.flags || [];
+  if (!flags.length) {
+    box.textContent = 'Bản nháp #' + dtApprovalDraft.id + ': không có thuật ngữ highlight.';
+    return;
+  }
+  const head = document.createElement('div');
+  head.style.cssText = 'font-size:12px;color:var(--muted);margin-bottom:4px;';
+  head.textContent = 'Thuật ngữ highlight của bản nháp #' + dtApprovalDraft.id + ' (' + flags.length + '):';
+  box.append(head);
+  flags.forEach((f) => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0;';
+    const txt = document.createElement('span');
+    txt.textContent = (f.han || '') + ' → ' + (f.vi || '');
+    row.append(txt);
+    const bOk = document.createElement('button');
+    bOk.type = 'button'; bOk.className = 't50-btn-run'; bOk.textContent = 'Duyệt thuật ngữ';
+    bOk.addEventListener('click', () => dtApproveTerm(f));
+    row.append(bOk);
+    const live = dtApprovalList.find(a => a.term_zh === f.han && !a.revoked);
+    const bRv = document.createElement('button');
+    bRv.type = 'button'; bRv.className = 't50-btn-run'; bRv.textContent = 'Rút duyệt';
+    bRv.disabled = !live;
+    bRv.setAttribute('aria-disabled', String(bRv.disabled));
+    bRv.addEventListener('click', () => { if (live) dtRevokeById(live.approval_id, f.han); });
+    row.append(bRv);
+    box.append(row);
+  });
+}
+async function dtRefreshApprovals() {
+  dtApprovalList = [];
+  if (dtCurrentId) {
+    try {
+      const r = await fetch(API + '/daoanh/api/admin/term-approval?entity_ref=' + encodeURIComponent(dtCurrentId) + '&limit=200', { headers: { 'X-Session-Token': token() } });
+      const d = await r.json().catch(() => null);
+      if (r.ok && d && d.ok) dtApprovalList = d.items || [];
+      else dtApproveMsg('Không đọc được danh sách bản duyệt (HTTP ' + r.status + ')', true);
+    } catch (e) { dtApproveMsg('Lỗi đọc danh sách bản duyệt: ' + e.message, true); }
+  }
+  dtRenderExisting();
+  dtApproveRender();
+}
+function dtRenderExisting() {
+  const box = document.getElementById('dt-ap-existing');
+  if (!box) return;
+  box.replaceChildren();
+  if (!dtApprovalList.length) { box.textContent = 'Chưa có bản duyệt thuật ngữ nào cho ' + (dtCurrentId || '—') + '.'; return; }
+  const head = document.createElement('div');
+  head.style.cssText = 'font-size:12px;color:var(--muted);margin-bottom:4px;';
+  head.textContent = 'Bản duyệt đã ghi cho ' + dtCurrentId + ' (' + dtApprovalList.length + ', mới nhất trước):';
+  box.append(head);
+  dtApprovalList.forEach((a) => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0;font-size:12px;';
+    const txt = document.createElement('span');
+    txt.textContent = '#' + a.approval_id + ' · ' + (a.term_zh || '') + ' → ' + (a.term_vi || '') + ' · v' + a.version +
+      ' · ' + (a.scope || '') + ' · ' + (a.decided_by || '') + ' · ' + (a.decided_at || '') + (a.revoked ? ' · ĐÃ RÚT' : '');
+    row.append(txt);
+    if (!a.revoked) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 't50-btn-run'; b.textContent = 'Rút';
+      b.addEventListener('click', () => dtRevokeById(a.approval_id, a.term_zh));
+      row.append(b);
+    }
+    box.append(row);
+  });
+}
+async function dtLoadApprovalBlock(id) {
+  dtApprovalDraft = null;
+  if (id) {
+    try {
+      const r = await fetch(API + '/daoanh/api/admin/openrouter-draft/' + encodeURIComponent(id), { headers: { 'X-Session-Token': token() } });
+      const d = await r.json().catch(() => null);
+      if (r.ok && d && d.ok) {
+        const it = (d.items || []).find(x => x.source === 't531_draft');
+        if (it) dtApprovalDraft = { id: it.id, payload: it.payload || {} };
+      }
+    } catch (e) { /* hiển thị "chưa có bản nháp" */ }
+  }
+  await dtRefreshApprovals();
+}
+async function dtApproveTerm(f) {
+  if (!dtApprovalDraft || !dtCurrentId) return;
+  const body = { term_zh: f.han, term_vi: f.vi, entity_type: 'person', entity_ref: dtCurrentId,
+                 scope: 'draft#' + dtApprovalDraft.id, evidence: { draft_id: dtApprovalDraft.id, ui: 'dich-truong' } };
+  const { status, d } = await dtApiPost('/daoanh/api/admin/term-approval', body);
+  if (d.ok) dtApproveMsg('Đã duyệt ' + f.han + ' (approval_id ' + d.approval_id + ', phiên bản ' + d.version + ')');
+  else dtApproveMsg('Lỗi duyệt ' + f.han + ' (HTTP ' + status + '): ' + (d.error || ''), true);
+  await dtRefreshApprovals();
+}
+async function dtRevokeById(approvalId, label) {
+  const reason = (document.getElementById('dt-ap-reason').value || '').trim();
+  if (!reason) { dtApproveMsg('Nhập lý do trong ô Lý do trước khi rút.', true); return; }
+  const { status, d } = await dtApiPost('/daoanh/api/admin/term-approval/' + approvalId + '/revoke', { reason });
+  if (d.ok) dtApproveMsg('Đã rút duyệt ' + (label || '') + ' (approval_id ' + approvalId + ')');
+  else dtApproveMsg('Lỗi rút duyệt ' + (label || '') + ' (HTTP ' + status + '): ' + (d.error || ''), true);
+  await dtRefreshApprovals();
+}
+async function dtDecideDraft(decision) {
+  if (!dtApprovalDraft) return;
+  const reason = (document.getElementById('dt-ap-reason').value || '').trim() || null;
+  const { status, d } = await dtApiPost('/daoanh/api/admin/draft-decision/' + dtApprovalDraft.id, { decision, reason });
+  if (d.ok) dtApproveMsg('Đã ghi quyết định ' + decision + ' cho bản nháp #' + dtApprovalDraft.id + ' (decision_id ' + d.decision_id + ')');
+  else dtApproveMsg('Lỗi quyết định bản nháp (HTTP ' + status + '): ' + (d.error || ''), true);
+}
+document.getElementById('dt-ap-accept').addEventListener('click', () => dtDecideDraft('accept'));
+document.getElementById('dt-ap-reject').addEventListener('click', () => dtDecideDraft('reject'));
+dtS1Init();
+dtUpdateRunButton();
+document.getElementById('dt-run-btn').addEventListener('click', dtRunDraft);
 
 /* Gọi deep-link SAU KHI toàn bộ const/let của các tab đã được khởi tạo (tránh TDZ). */
 openTabFromLocation();
