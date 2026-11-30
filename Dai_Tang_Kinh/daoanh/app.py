@@ -29921,6 +29921,63 @@ def _t531_admin_gate():
     return email, None
 
 
+@app.route('/daoanh/api/admin/dt-batch/candidates', methods=['GET'])
+def api_admin_dt_batch_candidates():
+    """GET — tối đa N ID có tiểu sử nhưng chưa có dòng openrouter_draft nào (chỉ đọc)."""
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    try:
+        limit = max(1, min(int(request.args.get('limit', 20)), 20))
+    except ValueError:
+        limit = 20
+    conn = get_db_connection()
+    try:
+        conn.execute(_OPENROUTER_DRAFT_DDL)
+        rows = conn.execute(
+            "SELECT p.id, p.name_zh FROM people p "
+            "WHERE TRIM(COALESCE(p.bio, '')) <> '' "
+            "AND NOT EXISTS (SELECT 1 FROM openrouter_draft d WHERE d.person_id = p.id) "
+            "ORDER BY p.id LIMIT ?", (limit,)).fetchall()
+        return jsonify({'ok': True, 'items': [{'id': r['id'], 'name_zh': r['name_zh']} for r in rows]})
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/dt-stats', methods=['GET'])
+def api_admin_dt_stats():
+    """GET — bản nháp MỚI NHẤT của mỗi ID: trạng thái, số [?] còn lại (chỉ đọc)."""
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    try:
+        limit = max(1, min(int(request.args.get('limit', 200)), 500))
+    except ValueError:
+        limit = 200
+    conn = get_db_connection()
+    try:
+        conn.execute(_OPENROUTER_DRAFT_DDL)
+        rows = conn.execute(
+            "SELECT d.id, d.person_id, d.model, d.created_at, d.draft FROM openrouter_draft d "
+            "JOIN (SELECT person_id, MAX(id) AS mid FROM openrouter_draft GROUP BY person_id) m "
+            "ON d.id = m.mid ORDER BY d.id DESC LIMIT ?", (limit,)).fetchall()
+        items = []
+        for r in rows:
+            try:
+                j = json.loads(r['draft'] or '{}')
+            except Exception:
+                j = {}
+            if not isinstance(j, dict):
+                j = {}
+            hl = str(j.get('draft_highlighted') or '')
+            items.append({'person_id': r['person_id'], 'draft_id': r['id'], 'model': r['model'],
+                          'created_at': r['created_at'], 'status': j.get('status'),
+                          'flagged': hl.count('[?')})
+        return jsonify({'ok': True, 'items': items})
+    finally:
+        conn.close()
+
+
 @app.route('/daoanh/api/admin/glossary-verify', methods=['POST'])
 def api_admin_glossary_verify():
     """POST — Admin xác minh một cặp Hán→Việt và khóa vào translation_glossary (is_locked=1).
