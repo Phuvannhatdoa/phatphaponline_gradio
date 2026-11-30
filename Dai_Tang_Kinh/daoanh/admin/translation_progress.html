@@ -1921,7 +1921,39 @@ async function dtS3LoadSuggest(han) {
     return err;
   }
 }
-function dtS3ApplySuggest(cells, res) {
+function dtS3AddNemoButton(cells, res, han) {
+  const items = res && res.ok && res.data && Array.isArray(res.data.items) ? res.data.items : [];
+  const nemo = items.find(it => it && it.llm === 'nemotron');
+  const st = nemo ? nemo.status : 'empty';
+  if (res && res.ok && st === 'ok') return;
+  const b = document.createElement('button');
+  b.className = 'btn';
+  b.style.marginLeft = '6px';
+  b.textContent = st === 'error' ? 'Thử lại Nemotron' : 'Gợi ý Nemotron';
+  b.addEventListener('click', () => dtS3RequestNemo(han, cells, b));
+  cells.nemotron.append(b);
+}
+async function dtS3RequestNemo(han, cells, btn) {
+  // Mỗi lần bấm = đúng 1 lần gọi Nemotron (tham khảo). Không tự động, không retry.
+  if (!confirm('Gọi Nemotron để gợi ý phiên âm cho "' + han + '"? (1 lần gọi model, chỉ để tham khảo)')) return;
+  btn.disabled = true;
+  btn.textContent = 'Đang gợi ý…';
+  let d = { ok: false, error: 'lỗi' };
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/term-llm-suggestions/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
+      body: JSON.stringify({ han: han, llm: 'nemotron' })
+    });
+    d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+  } catch (e) { d = { ok: false, error: e.message }; }
+  dtS3SuggestCache.delete(String(han));
+  const res = await dtS3LoadSuggest(han);
+  dtS3ApplySuggest(cells, res, han);
+  dtS3AddNemoButton(cells, res, han);
+  if (!d.ok) cells.nemotron.append(' · ' + String(d.error || 'lỗi'));
+}
+function dtS3ApplySuggest(cells, res, han) {
   // Codex để trống. Claude chưa cấu hình. Nemotron: suggestion đã lưu / — khi empty / lỗi khi error.
   cells.codex.textContent = '';
   cells.claude.textContent = 'chưa cấu hình';
@@ -2045,7 +2077,10 @@ function dtRenderS3() {
   view.append(wrap);
   for (const [han, cellList] of pending.entries()) {
     dtS3LoadSuggest(han).then(res => {
-      for (const cells of cellList) dtS3ApplySuggest(cells, res);
+      for (const cells of cellList) {
+        dtS3ApplySuggest(cells, res, han);
+        dtS3AddNemoButton(cells, res, han);
+      }
     });
   }
 }
