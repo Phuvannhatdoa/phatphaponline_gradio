@@ -24683,6 +24683,31 @@ def api_admin_openrouter_draft_queue():
         conn.close()
 
 
+@app.route('/daoanh/api/admin/openrouter-draft/<person_id>', methods=['GET'])
+def api_admin_openrouter_draft_get(person_id):
+    """GET — bản nháp OpenRouter đã lưu của 1 Person, mới nhất trước (chỉ đọc, không gọi model)."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    conn = get_db_connection()
+    try:
+        conn.execute(_OPENROUTER_DRAFT_DDL)
+        rows = conn.execute(
+            "SELECT id, han, draft, model, created_at, source FROM openrouter_draft "
+            "WHERE person_id = ? ORDER BY id DESC LIMIT 5", (person_id,)).fetchall()
+        items = []
+        for r in rows:
+            try:
+                payload = json.loads(r['draft'] or '{}')
+            except (TypeError, ValueError):
+                payload = {'status': 'unreadable', 'raw': r['draft']}
+            items.append({'id': r['id'], 'han': r['han'], 'model': r['model'],
+                          'created_at': r['created_at'], 'source': r['source'], 'payload': payload})
+        return jsonify({"ok": True, "person_id": person_id, "items": items})
+    finally:
+        conn.close()
+
+
 @app.route('/daoanh/api/admin/openrouter-trial', methods=['GET'])
 def api_admin_openrouter_trial_list():
     """GET — Danh sách kết quả phân loại thử OpenRouter (chỉ đọc)."""
@@ -30600,4 +30625,5 @@ if __name__ == '__main__':
     import os as _os
     _port = int(_os.environ.get('APP_PORT', 5000))
     app.run(host='127.0.0.1', port=_port, debug=False, threaded=True, use_reloader=False)
+
 
