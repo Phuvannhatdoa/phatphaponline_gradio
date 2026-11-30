@@ -24999,7 +24999,7 @@ def _term_llm_items(conn, han):
 
 @app.route('/daoanh/api/admin/term-llm-suggestions', methods=['GET'])
 def api_admin_term_llm_suggestions_get():
-    """GET ?han=... — gợi ý đã lưu cho 1 thuật ngữ. Chỉ đọc. 404 nếu thuật ngữ không có trong glossary."""
+    """GET ?han=... — gợi ý đã lưu cho 1 thuật ngữ. Chỉ đọc. Không yêu cầu thuật ngữ có trong glossary."""
     _, err = _t531_admin_gate()
     if err:
         return err
@@ -25008,8 +25008,6 @@ def api_admin_term_llm_suggestions_get():
         return jsonify({'ok': False, 'error': 'Thiếu han'}), 400
     conn = get_db_connection()
     try:
-        if not _term_llm_in_glossary(conn, han):
-            return jsonify({'ok': False, 'error': 'Không có thuật ngữ trong glossary'}), 404
         return jsonify({'ok': True, 'han': han, 'items': _term_llm_items(conn, han)})
     finally:
         conn.close()
@@ -25031,12 +25029,6 @@ def api_admin_term_llm_suggestions_request():
         return jsonify({'ok': False, 'error': 'not_configured'}), 400
     if llm not in _TERM_LLM_ACTIVE:
         return jsonify({'ok': False, 'error': 'llm phải là nemotron'}), 400
-    conn = get_db_connection()
-    try:
-        if not _term_llm_in_glossary(conn, han):
-            return jsonify({'ok': False, 'error': 'Không có thuật ngữ trong glossary'}), 404
-    finally:
-        conn.close()
     import openrouter_client as _orc
     model = _orc.get_model()
     try:
