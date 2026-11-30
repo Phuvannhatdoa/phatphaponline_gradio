@@ -1,0 +1,784 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dịch Trường Ngọc Hoa — Mockup tĩnh wireframe (chưa QA, không PASS)</title>
+<style>
+  :root{
+    --bg:#020617;
+    --panel:#0f172a;
+    --panel2:#111c33;
+    --line:#1e293b;
+    --accent:#d97706;
+    --text:#E2E8F0;
+    --muted:#CBD5E1;
+    --warn:#fbbf24;
+    --danger:#fca5a5;
+    --ok:#86efac;
+    --info:#7dd3fc;
+    --future:#c4b5fd;
+    --font-ui:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    --font-serif:"Noto Serif TC","Noto Serif CJK TC","Source Han Serif TC","Songti TC","PMingLiU",serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;max-width:100%;overflow-x:clip}
+  body{background:var(--bg);color:var(--text);font-family:var(--font-ui);font-size:15px;line-height:1.55;-webkit-text-size-adjust:100%}
+  a{color:var(--accent)}
+  h1,h2,h3{line-height:1.3;margin:0 0 8px}
+  h1{font-size:1.35rem}
+  h2{font-size:1.12rem}
+  h3{font-size:1rem}
+  p{margin:6px 0}
+  code,.mono{font-family:ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace;font-size:.92em}
+  .han{font-family:var(--font-serif);font-size:1.15rem;letter-spacing:.02em}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px;position:relative;z-index:5}
+  .skip{position:absolute;left:-9999px;top:0;background:var(--accent);color:var(--bg);padding:10px 14px;z-index:20}
+  .skip:focus{left:8px;top:8px}
+  .topbar{padding:16px;border-bottom:1px solid var(--line)}
+  .topbar .sub{color:var(--muted);font-size:.9rem}
+  .banner{padding:10px 16px;background:#3b1d05;border-bottom:1px solid var(--accent);color:#fde68a;font-weight:600}
+  .live{padding:8px 16px;border-bottom:1px solid var(--line);color:var(--muted);font-size:.92rem}
+  .live-error:empty{display:none}
+  .live-error{padding:10px 16px;background:#450a0a;color:#fecaca;border-bottom:1px solid var(--danger)}
+  nav{padding:12px 16px;border-bottom:1px solid var(--line)}
+  nav ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+  nav a,nav .navtext{display:inline-flex;align-items:center;min-height:32px;padding:6px 10px;border:1px solid var(--line);border-radius:6px;text-decoration:none}
+  .legend{margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .legend small{color:var(--muted)}
+  main{max-width:1280px;margin:0 auto;padding:16px}
+  section{margin:0 0 24px;scroll-margin-top:12px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;margin:0 0 14px}
+  .panel > header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px;border-bottom:1px solid var(--line);padding-bottom:8px}
+  .grid-2{display:grid;grid-template-columns:1fr;gap:12px}
+  .tag{display:inline-flex;align-items:center;min-height:24px;padding:2px 8px;border:1px solid currentColor;border-radius:999px;font-size:.78rem;font-weight:700;letter-spacing:.02em;white-space:nowrap}
+  .tag-view{color:var(--muted)}
+  .tag-mock{color:var(--warn)}
+  .tag-blocked{color:var(--danger)}
+  .tag-oper{color:var(--info)}
+  .tag-future{color:var(--future)}
+  .badge{display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:3px 9px;border-radius:6px;border:1px solid currentColor;font-size:.85rem;font-weight:700}
+  .b-partial{color:var(--warn)}
+  .b-unverified{color:var(--warn)}
+  .b-missing{color:var(--danger)}
+  .b-keep{color:var(--warn)}
+  .b-blocked{color:var(--danger)}
+  .b-h2{color:var(--danger)}
+  .b-prepared,.b-approved{color:var(--ok)}
+  .b-cancelled{color:var(--muted)}
+  .b-rejected{color:var(--danger)}
+  .b-invalid{color:var(--danger)}
+  .b-flags{color:var(--warn)}
+  .b-inherit{color:var(--warn)}
+  .b-withdraw{color:#fdba74}
+  .b-wait{color:var(--info)}
+  .icon{font-family:var(--font-ui)}
+  button,.btn{font:inherit;color:var(--text);background:var(--panel2);border:1px solid #92400e;border-radius:7px;min-height:36px;min-width:36px;padding:7px 11px;cursor:pointer}
+  button[aria-disabled="true"]{border-color:var(--danger);background:#1c1420;cursor:not-allowed}
+  button:hover:not([aria-disabled="true"]){background:#1b2740;border-color:var(--accent)}
+  button:active:not([aria-disabled="true"]){transform:translateY(1px)}
+  .progress{height:10px;background:var(--line);border-radius:999px;overflow:hidden;margin:8px 0}
+  .progress > span{display:block;height:100%;width:0;background:var(--accent);border-radius:999px}
+  .btn-row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+  .note{color:var(--muted);font-size:.9rem}
+  .warnbox{border:1px solid var(--warn);background:#2b2005;border-radius:8px;padding:10px 12px;margin:10px 0;color:#fde68a}
+  .blockbox{border:1px solid var(--danger);background:#2a1016;border-radius:8px;padding:10px 12px;margin:10px 0;color:#fecaca}
+  .infobox{border:1px solid var(--info);background:#0b2533;border-radius:8px;padding:10px 12px;margin:10px 0;color:#bae6fd}
+  .internal{border:1px dashed var(--info);border-radius:8px;padding:10px 12px;margin:10px 0;background:#0b1a2b}
+  .table-scroll{overflow-x:auto}
+  table{width:100%;border-collapse:collapse;font-size:.92rem}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);color:var(--muted);font-weight:700}
+  ul.clean{margin:6px 0;padding-left:20px}
+  li{margin:3px 0}
+  details{border:1px solid var(--line);border-radius:7px;padding:8px 10px;margin:8px 0;background:var(--panel2)}
+  summary{cursor:pointer;min-height:28px;color:var(--muted)}
+  pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#020817;border:1px solid var(--line);border-radius:8px;padding:12px;margin:8px 0;color:var(--muted);font-size:.85rem}
+  input[type="text"]{font:inherit;color:var(--text);background:#020817;border:1px solid var(--line);border-radius:6px;padding:8px;min-height:36px;max-width:100%;width:320px}
+  label.ack{display:inline-flex;align-items:flex-start;gap:10px;padding:8px;border:1px solid var(--line);border-radius:7px;min-height:40px;cursor:pointer}
+  label.ack input{width:20px;height:20px;flex:0 0 20px;margin:2px 0 0}
+  .result{font-weight:700;color:var(--danger)}
+  .cards{display:grid;grid-template-columns:1fr;gap:8px}
+  #pair-group{display:none}
+  .card{border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--panel2)}
+  .card p{margin:4px 0}
+  .card .k{color:var(--muted);font-weight:700}
+  footer{max-width:1280px;margin:0 auto;padding:16px;border-top:1px solid var(--line);color:var(--muted);font-size:.9rem}
+  @media (min-width:1024px){.grid-2{grid-template-columns:1fr 1fr}.cards{grid-template-columns:repeat(2,1fr)}}
+  @media (max-width:639px){
+    main{padding:16px}
+    nav{padding:12px 16px}
+    .grid-2{grid-template-columns:1fr}
+    .cards{grid-template-columns:1fr}
+    table,thead,tbody,tr,th,td{display:block;width:100%}
+    thead{display:none}
+    tr{border:1px solid var(--line);border-radius:8px;margin:0 0 12px;padding:8px;background:var(--panel2)}
+    td{border:0;border-bottom:1px solid var(--line);padding:6px 0;display:flex;gap:8px;align-items:flex-start;overflow-wrap:anywhere}
+    td:last-child{border-bottom:0}
+    td::before{content:attr(data-label);flex:0 0 38%;color:var(--muted);font-weight:700;font-size:.82rem}
+    .table-scroll{overflow-x:visible}
+    input[type="text"]{width:100%}
+    .desktop-only{display:none}
+    #pair-group{display:grid}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Bỏ qua điều hướng</a>
+
+<header class="topbar">
+  <h1>Dịch Trường Ngọc Hoa — Mockup tĩnh wireframe</h1>
+  <p class="sub">File HTML độc lập, dữ liệu mẫu cố định. Không phải hệ thống thật. Chưa QA. Không PASS.</p>
+</header>
+
+<div class="banner" role="note">
+  MOCKUP TINH — MỌI NÚT CHỈ MÔ PHỎNG THAY ĐỔI DOM CỤC BỘ. KHÔNG GỌI API/DB/MODEL/CLI. KHÔNG TỰ DUYỆT.
+</div>
+
+<div id="live-status" class="live" role="status" aria-live="polite" aria-atomic="true">Sẵn sàng. Mọi thao tác trong trang này chỉ là mô phỏng.</div>
+<div id="live-error" class="live-error" role="alert" aria-live="assertive" aria-atomic="true"></div>
+
+<nav aria-label="Danh sách màn hình">
+  <ul>
+    <li><a href="#s1">S1 — Nguồn</a></li>
+    <li><a href="#s2">S2 — Chạy &amp; lỗi</a></li>
+    <li><a href="#s3">S3 — Thuật ngữ &amp; cờ</a></li>
+    <li><a href="#s4">S4 — Gói &amp; outbound</a></li>
+    <li><a href="#s5">S5 — Lịch sử artifact</a></li>
+    <li><a href="#s67">S6/S7 — Nhập &amp; so sánh</a></li>
+    <li><a href="#s8">S8 — Quyết định</a></li>
+    <li><a href="#statuses">16 trạng thái</a></li>
+    <li><a href="#notes">Ghi chú</a></li>
+  </ul>
+  <div class="legend" aria-label="Chú giải nhãn">
+    <span class="tag tag-view">VIEW</span>
+    <span class="tag tag-mock">MOCK</span>
+    <span class="tag tag-blocked">BLOCKED</span>
+    <span class="tag tag-oper">OPER-EXTERNAL</span>
+    <span class="tag tag-future">FUTURE</span>
+    <small>Nhãn theo đặc tả §1: OPER-EXTERNAL = OPERATOR-EXTERNAL (ASCII ghi OPER-EXT).</small>
+  </div>
+</nav>
+
+<main id="main">
+
+  <!-- ============ S1 ============ -->
+  <section id="s1" aria-labelledby="s1-title">
+    <div class="panel">
+      <header>
+        <h2 id="s1-title">S1 — Chọn ID và xem nguồn</h2>
+        <div><span class="tag tag-view">VIEW</span> <span class="tag tag-mock">MOCK</span></div>
+      </header>
+
+      <p class="note">Người dùng: <span class="badge b-h2"><span class="icon" aria-hidden="true">⚠</span> chưa xác thực (H2)</span> — mọi thao tác ghi bị khóa.</p>
+
+      <div class="btn-row">
+        <button type="button" id="btn-prev-id" aria-label="ID trước — mô phỏng">◀ Trước</button>
+        <span class="mono"><strong>ID:</strong> MOCK-DILA-0001</span>
+        <button type="button" id="btn-next-id" aria-label="ID sau — mô phỏng">Sau ▶</button>
+        <span class="badge b-wait"><span class="icon" aria-hidden="true">ⓘ</span> Trạng thái: VIEW</span>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <h3>NGUỒN (chỉ đọc) <span class="tag tag-view">VIEW</span></h3>
+          <p class="han">馬祖道一示眾，</p>
+          <p class="note mono">seg-0001</p>
+          <p class="han">行思在焉</p>
+          <p class="note mono">seg-0002</p>
+          <p class="note">Font Hán-Việt: <span class="mono">Noto Serif TC</span> (dùng hệ thống, không tải mạng). Không sửa nguồn.</p>
+          <p class="mono">hash nguồn (GIẢ LẬP): sha256:m0ck9f2c41ab77de600d</p>
+          <button type="button" id="btn-copy-hash">Sao chép hash (mô phỏng)</button>
+        </div>
+
+        <div class="panel">
+          <h3>NGUỒN GỐC &amp; ĐỦ TRƯỜNG <span class="tag tag-view">VIEW</span></h3>
+          <ul class="clean">
+            <li><span class="icon" aria-hidden="true">✔</span> <span class="mono">name_zh</span> — bắt buộc</li>
+            <li><span class="icon" aria-hidden="true">✔</span> Văn bản Hán — bắt buộc (2 segment)</li>
+            <li><span class="icon" aria-hidden="true">✔</span> Không gaiji / PUA / lỗi giải mã</li>
+            <li><span class="icon" aria-hidden="true">⚠</span> <span class="mono">alt_names</span> — tùy chọn, thiếu</li>
+            <li><span class="icon" aria-hidden="true">⚠</span> <span class="mono">listbibl</span> — tùy chọn, thiếu</li>
+          </ul>
+          <p class="note">Nguồn từng trường: <span class="mono">people</span> / XML (VIEW). Chưa khẳng định độ đầy đủ theo ID (U-5).</p>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <h3>Phạm vi quét thuật ngữ</h3>
+          <p><span class="badge b-partial"><span class="icon" aria-hidden="true">ⓘ</span> partial</span> <span class="tag tag-view">VIEW</span></p>
+          <p>"Đã quét có giới hạn: chỉ 2 segment trong <span class="mono">MOCK-DILA-0001</span>; không bao gồm <span class="mono">alt_names</span>/<span class="mono">listbibl</span> bị thiếu. Không đảm bảo đã phát hiện mọi thuật ngữ."</p>
+          <details>
+            <summary>Xem danh sách giới hạn (mô phỏng)</summary>
+            <ul class="clean">
+              <li>Giới hạn 1: chỉ seg-0001 và seg-0002.</li>
+              <li>Giới hạn 2: trường tùy chọn thiếu → không truy vết được tên khác.</li>
+              <li>Giới hạn 3: không hiển thị "đầy đủ/full" ở bất kỳ đâu.</li>
+            </ul>
+          </details>
+        </div>
+
+        <div class="panel">
+          <h3>Chính sách xuất Codex <span class="tag tag-blocked">BLOCKED</span></h3>
+          <div class="blockbox">
+            <p><span class="badge b-blocked"><span class="icon" aria-hidden="true">🔒</span> Chặn chính sách xuất</span></p>
+            <p><strong>Lý do:</strong> chưa có bản ghi cho phép xử lý bên ngoài cho nguồn này (D8).</p>
+            <p><strong>Điều kiện mở:</strong> có bản ghi chính sách được ghi bởi quy trình có thẩm quyền, sau quyết định D5/D8. Đây là ô hiển thị, không phải hành động.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" id="btn-view-draft" aria-disabled="true" aria-describedby="reason-view-draft">Xem nháp và đánh giá (pilot_free) — mô phỏng</button>
+      </div>
+      <p id="reason-view-draft" class="note"><span class="icon" aria-hidden="true">🔒</span> BLOCKED: quota chưa xác minh và lượt chạy chưa được phê duyệt (GĐ1/GĐ2). Không tự thay model. <span class="tag tag-future">FUTURE</span></p>
+      <p class="note">Không có nút gỡ cờ B9, không có nút chỉnh nguồn, không có nút chạy lệnh shell trong màn hình này.</p>
+    </div>
+  </section>
+
+  <!-- ============ S2 ============ -->
+  <section id="s2" aria-labelledby="s2-title">
+    <div class="panel">
+      <header>
+        <h2 id="s2-title">S2 — Chạy nháp, tiến trình và lỗi</h2>
+        <div><span class="tag tag-mock">MOCK</span> <span class="tag tag-blocked">BLOCKED</span> <span class="tag tag-future">FUTURE</span></div>
+      </header>
+
+      <p class="note">Dữ liệu mẫu cố định. Không gọi model, không gọi API, không ghi DB. Nút chạy thật bị khóa cho đến khi có phê duyệt lượt chạy (GĐ1/GĐ2).</p>
+
+      <div class="btn-row">
+        <button type="button" id="btn-run-draft" aria-disabled="true" aria-describedby="reason-run-draft">Chạy nháp (mô phỏng)</button>
+        <button type="button" id="btn-progress-demo">Xem tiến trình mẫu (mô phỏng)</button>
+      </div>
+      <p id="reason-run-draft" class="note"><span class="icon" aria-hidden="true">🔒</span> BLOCKED: quota chưa xác minh và chưa có phê duyệt lượt chạy. Không tự thay model. <span class="tag tag-future">FUTURE</span></p>
+
+      <h3>Tiến trình (mẫu)</h3>
+      <div id="progress-bar" class="progress" role="progressbar" aria-label="Tiến trình chạy nháp mẫu" aria-valuemin="0" aria-valuemax="3" aria-valuenow="0"><span id="progress-fill"></span></div>
+      <p id="progress-text" class="mono">0/3 bước — chưa chạy (mô phỏng)</p>
+      <ul class="clean" id="progress-steps">
+        <li>1. Kiểm nguồn — chờ</li>
+        <li>2. Tra thuật ngữ đã xác minh — chờ</li>
+        <li>3. Dịch nháp (model) — chờ</li>
+      </ul>
+
+      <h3>Trạng thái lỗi (mẫu cố định)</h3>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th scope="col">Mã lỗi</th><th scope="col">Hiển thị</th><th scope="col">Thông báo</th><th scope="col">Nhãn</th></tr></thead>
+          <tbody>
+            <tr><td data-label="Mã lỗi" class="mono">gaiji_source</td><td data-label="Hiển thị"><span class="badge b-blocked"><span class="icon" aria-hidden="true">✖</span> lỗi nguồn</span></td><td data-label="Thông báo">"Nguồn có gaiji hoặc vùng riêng (PUA): không gửi model, không tạo bản nháp."</td><td data-label="Nhãn">BLOCKED</td></tr>
+            <tr><td data-label="Mã lỗi" class="mono">rare_char_source</td><td data-label="Hiển thị"><span class="badge b-blocked"><span class="icon" aria-hidden="true">✖</span> ký tự hiếm</span></td><td data-label="Thông báo">"Nguồn có ký tự hiếm: giữ lại để Admin xác nhận trước khi gửi model."</td><td data-label="Nhãn">BLOCKED</td></tr>
+            <tr><td data-label="Mã lỗi" class="mono">no_source</td><td data-label="Hiển thị"><span class="badge b-invalid"><span class="icon" aria-hidden="true">✖</span> thiếu nguồn</span></td><td data-label="Thông báo">"Không có văn bản Hán để dịch. Không tạo bản nháp."</td><td data-label="Nhãn">VIEW</td></tr>
+            <tr><td data-label="Mã lỗi" class="mono">invalid_output</td><td data-label="Hiển thị"><span class="badge b-invalid"><span class="icon" aria-hidden="true">✖</span> đầu ra lỗi</span></td><td data-label="Thông báo">"Model không trả JSON đúng cấu trúc. Không ghi bản nháp hợp lệ."</td><td data-label="Nhãn">FUTURE</td></tr>
+            <tr><td data-label="Mã lỗi" class="mono">openrouter_error</td><td data-label="Hiển thị"><span class="badge b-invalid"><span class="icon" aria-hidden="true">✖</span> lỗi gọi dịch vụ</span></td><td data-label="Thông báo">"Lỗi khi gọi dịch vụ: [mã lỗi]. Không ghi bản nháp."</td><td data-label="Nhãn">FUTURE</td></tr>
+            <tr><td data-label="Mã lỗi" class="mono">review_failed</td><td data-label="Hiển thị"><span class="badge b-flags"><span class="icon" aria-hidden="true">⚠</span> chưa đạt</span></td><td data-label="Thông báo">"Đánh giá chưa đạt hoặc còn lỗi chưa xác minh. Không đề xuất Codex."</td><td data-label="Nhãn">FUTURE</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">Lỗi chỉ nêu mã và trường. Không hiển thị stack trace hay đường dẫn.</p>
+    </div>
+  </section>
+
+  <!-- ============ S3 ============ -->
+  <section id="s3" aria-labelledby="s3-title">
+    <div class="panel">
+      <header>
+        <h2 id="s3-title">S3 — Trạng thái thuật ngữ và cờ (D1, nháp vòng 1)</h2>
+        <div><span class="tag tag-view">VIEW</span></div>
+      </header>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th scope="col">Hán</th><th scope="col">Lần xuất hiện</th><th scope="col">Quyết định B9</th><th scope="col">Trạng thái</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td data-label="Hán" class="han">馬祖道一</td>
+              <td data-label="Lần xuất hiện">1 (seg-0001)</td>
+              <td data-label="Quyết định B9"><span class="mono">approved_rendering</span> <span class="icon" aria-hidden="true">✔</span></td>
+              <td data-label="Trạng thái"><span class="badge b-prepared"><span class="icon" aria-hidden="true">✔</span> Đã duyệt — phạm vi ok</span></td>
+            </tr>
+            <tr>
+              <td data-label="Hán" class="han">行思</td>
+              <td data-label="Lần xuất hiện">1 (seg-0002)</td>
+              <td data-label="Quyết định B9">(không có)</td>
+              <td data-label="Trạng thái"><span class="badge b-missing"><span class="icon" aria-hidden="true">⚠</span> THIẾU B9 — cần duyệt</span></td>
+            </tr>
+            <tr>
+              <td data-label="Hán" class="han">示眾</td>
+              <td data-label="Lần xuất hiện">1 (seg-0001)</td>
+              <td data-label="Quyết định B9"><span class="mono">keep_flag</span> (Admin)</td>
+              <td data-label="Trạng thái"><span class="badge b-keep"><span class="icon" aria-hidden="true">⚠</span> GIỮ CỜ — chặn gói</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="warnbox">
+        <p><span class="icon" aria-hidden="true">⚠</span> <span class="mono">keep_flag</span> không phải nghĩa đã duyệt. Gói Codex bị chặn mặc định.</p>
+        <p>Phạm vi: <span class="badge b-partial"><span class="icon" aria-hidden="true">ⓘ</span> partial</span>. Không hiển thị "đầy đủ/full" ở bất kỳ đâu.</p>
+      </div>
+      <p class="note">Cờ chỉ được hiển thị. Không có nút gỡ cờ; mọi cờ được trình bày bằng chữ + biểu tượng, không chỉ bằng màu.</p>
+    </div>
+  </section>
+
+  <!-- ============ S4 ============ -->
+  <section id="s4" aria-labelledby="s4-title">
+    <div class="panel">
+      <header>
+        <h2 id="s4-title">S4 — Chuẩn bị gói Codex vòng 2/3 và xuất</h2>
+        <div><span class="tag tag-mock">MOCK</span> <span class="tag tag-blocked">BLOCKED</span> <span class="tag tag-oper">OPER-EXTERNAL</span> <span class="tag tag-future">FUTURE</span></div>
+      </header>
+
+      <h3>Điều kiện (U1) — từ D1, round 1</h3>
+      <ul class="clean">
+        <li><span class="icon" aria-hidden="true">✔</span> Hồ sơ nguồn đạt</li>
+        <li><span class="icon" aria-hidden="true">✔</span> Phạm vi thuật ngữ: partial, quét hoàn tất (giới hạn đã nêu ở S1)</li>
+        <li><span class="icon" aria-hidden="true">✖</span> 1 lần xuất hiện chưa có B9 bao phủ (<span class="han">行思</span> seg-0002) → BLOCKED</li>
+        <li><span class="icon" aria-hidden="true">✖</span> 1 <span class="mono">keep_flag</span> (<span class="han">示眾</span>) — chặn mặc định (<span class="mono">KEEP_FLAG_UNRESOLVED</span>) → BLOCKED</li>
+        <li><span class="icon" aria-hidden="true">✖</span> Chính sách xuất: chưa có bản ghi (D8) → BLOCKED</li>
+      </ul>
+      <p class="blockbox"><span class="icon" aria-hidden="true">⚠</span> Xác thực người vận hành (H2): chưa có. Khóa riêng, áp dụng cho mọi nút quyết định. <strong>Điều kiện mở:</strong> danh tính xác thực phía máy chủ.</p>
+
+      <div class="btn-row">
+        <button type="button" id="btn-create-package" aria-disabled="true" aria-describedby="reason-create">Tạo gói (mô phỏng)</button>
+        <button type="button" id="btn-export-mock" aria-describedby="export-note">Xuất outbound (mô phỏng)</button>
+      </div>
+      <p id="reason-create" class="note"><span class="icon" aria-hidden="true">🔒</span> Chưa đủ điều kiện: 3 mục chưa đạt (thiếu B9, keep_flag, chính sách xuất) và cần H2. Xem chi tiết ở trên. Không tạo gói thật.</p>
+      <p id="export-note" class="note">Chưa mô phỏng xuất. Không có file nào được tạo, không gửi dữ liệu đi đâu.</p>
+
+      <div class="internal">
+        <h3>Gói mẫu tĩnh (không phải do nút bị khóa ở trên tạo ra)</h3>
+        <p><span class="mono">package_id:</span> <strong>MOCK-P001</strong> &nbsp; <span class="badge b-prepared"><span class="icon" aria-hidden="true">✔</span> prepared</span> <span class="tag tag-mock">MOCK</span></p>
+        <p class="note">Tham chiếu nội bộ để echo lại khi nộp — <strong>không nằm trong outbound</strong>: <span class="mono">package_hash: sha256:m0ck-p001-7c41e9d2</span> (giả lập, chờ D5).</p>
+        <p class="note">"Gói đã chuẩn bị. Nội dung khóa theo hash." — trạng thái mẫu, không có hành vi runtime.</p>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" id="btn-preview-toggle" aria-controls="outbound-box">Xem trước outbound (mô phỏng)</button>
+      </div>
+      <div id="outbound-box">
+        <h3>Xem trước outbound — chỉ allowlist v5 <span class="tag tag-view">VIEW</span> <span class="tag tag-mock">MOCK</span></h3>
+        <p class="note">Chỉ 10 khóa cho phép. <span class="mono">base_draft</span> gồm <span class="mono">round</span> + <span class="mono">segments</span>. Các trường bị cấm không xuất hiện trong khối dưới đây.</p>
+        <pre id="outbound-json">Đang tạo xem trước mô phỏng…</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ S5 ============ -->
+  <section id="s5" aria-labelledby="s5-title">
+    <div class="panel">
+      <header>
+        <h2 id="s5-title">S5 — Lịch sử artifact theo ID</h2>
+        <div><span class="tag tag-view">VIEW</span> <span class="tag tag-mock">MOCK</span></div>
+      </header>
+
+      <p class="note">Dữ liệu mẫu cố định, chỉ đọc. Thu hồi chỉ áp cho bản hiện tại và không sửa bản cũ.</p>
+
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th scope="col">ID</th><th scope="col">Bản</th><th scope="col">Thời điểm (mẫu)</th><th scope="col">Trạng thái</th><th scope="col">Ghi chú</th></tr></thead>
+          <tbody>
+            <tr><td data-label="ID" class="mono">MOCK-DILA-0001</td><td data-label="Bản" class="mono">r1 (cũ)</td><td data-label="Thời điểm (mẫu)">2026-10-01 09:00</td><td data-label="Trạng thái"><span class="badge b-approved"><span class="icon" aria-hidden="true">✔</span> approved</span></td><td data-label="Ghi chú">Bản cũ, chỉ đọc. Trạng thái không đổi khi bản sau bị thu hồi.</td></tr>
+            <tr><td data-label="ID" class="mono">MOCK-DILA-0001</td><td data-label="Bản" class="mono">r2 (hiện tại)</td><td data-label="Thời điểm (mẫu)">2026-10-05 14:20</td><td data-label="Trạng thái"><span class="badge b-rejected"><span class="icon" aria-hidden="true">✖</span> thu hồi</span></td><td data-label="Ghi chú">Thu hồi do quyết định thuật ngữ rút sau khi tạo (TERM_DECISION_WITHDRAWN_AFTER_CREATION). Chỉ áp ở bản này.</td></tr>
+            <tr><td data-label="ID" class="mono">MOCK-DILA-0002</td><td data-label="Bản" class="mono">r1 (hiện tại)</td><td data-label="Thời điểm (mẫu)">2026-10-09 10:45</td><td data-label="Trạng thái"><span class="badge b-wait"><span class="icon" aria-hidden="true">ⓘ</span> awaiting_admin</span></td><td data-label="Ghi chú">Chờ Admin quyết định. Không có duyệt tự động.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">Không có nút sửa hay xóa bản cũ trong màn này.</p>
+    </div>
+  </section>
+
+  <!-- ============ S6 / S7 ============ -->
+  <section id="s67" aria-labelledby="s67-title">
+    <h2 id="s67-title">S6/S7 — Nhập kết quả và so sánh D1/D2/D3</h2>
+
+    <div class="panel">
+      <header>
+        <h3>Nhập kết quả Codex (OPER-EXTERNAL → nhập an toàn)</h3>
+        <div><span class="tag tag-future">FUTURE</span> <span class="tag tag-oper">OPER-EXTERNAL</span></div>
+      </header>
+
+      <div class="warnbox" role="note">
+        <p><span class="badge b-unverified"><span class="icon" aria-hidden="true">⚠</span> unverified</span> <strong>Cảnh báo phạm vi (M2):</strong> "Chưa xác minh phạm vi thuật ngữ: không thể coi là sẵn sàng." Cảnh báo này được giữ ở màn nhập và màn so sánh bên dưới.</p>
+      </div>
+
+      <p><label for="session-ref">Tham chiếu phiên (chỉ kiểm định dạng — mô phỏng):</label></p>
+      <input type="text" id="session-ref" aria-describedby="session-hint" placeholder="MOCK-P001" autocomplete="off">
+      <p id="session-hint" class="note">Không gửi đi đâu. Gợi ý định dạng mẫu: <span class="mono">MOCK-P###</span>.</p>
+
+      <p><label class="ack"><input type="checkbox" id="ack"> <span>Tôi xác nhận đã thực hiện bước ngoài hệ thống theo đúng nội dung đã xuất (bắt buộc; mô phỏng).</span></label></p>
+
+      <div class="btn-row">
+        <button type="button" id="btn-submit-mock" aria-disabled="true" aria-describedby="submit-lock-reason">Nộp kết quả (mô phỏng)</button>
+      </div>
+      <p id="submit-lock-reason" class="note"><span class="icon" aria-hidden="true">🔒</span> Phải tick xác nhận trước khi nộp. <span class="tag tag-future">FUTURE</span></p>
+      <p id="submit-hint" class="note" hidden>Đã tick xác nhận (mô phỏng). Bấm để thấy mã lỗi cố định; không tạo bản nháp.</p>
+      <p id="import-result" class="result"></p>
+    </div>
+
+    <div class="panel">
+      <header>
+        <h3>So sánh và lịch sử — lineage gốc: D1</h3>
+        <div><span class="tag tag-view">VIEW</span></div>
+      </header>
+
+      <div class="warnbox" role="note">
+        <p><span class="badge b-unverified"><span class="icon" aria-hidden="true">⚠</span> unverified</span> Phạm vi thuật ngữ chưa xác minh: không thể coi bản so sánh này là sẵn sàng (M2). Không hiển thị "full".</p>
+      </div>
+
+      <div class="table-scroll desktop-only">
+        <table>
+          <thead>
+            <tr><th scope="col">Nguồn (Noto Serif TC)</th><th scope="col">D1 (cha)</th><th scope="col">D2 (con, round 2)</th><th scope="col">D3 (round 3)</th><th scope="col">Cờ / Ghi chú</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td data-label="Nguồn" class="han">馬祖道一示眾…</td>
+              <td data-label="D1">[Mã Tổ Đạo Nhất…]</td>
+              <td data-label="D2">[Mã Tổ Đạo Nhất…]</td>
+              <td data-label="D3"><span class="tag tag-future">FUTURE</span> chờ D9</td>
+              <td data-label="Cờ / Ghi chú"><span class="badge b-missing"><span class="icon" aria-hidden="true">⚠</span> 行思 chưa B9</span></td>
+            </tr>
+            <tr>
+              <td data-label="Nguồn" class="han">行思在焉</td>
+              <td data-label="D1">[???]</td>
+              <td data-label="D2">[Hành Tư…]</td>
+              <td data-label="D3"><span class="tag tag-future">FUTURE</span> chờ D9</td>
+              <td data-label="Cờ / Ghi chú"><span class="badge b-missing"><span class="icon" aria-hidden="true">⚠</span> THIẾU RENDERING</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div id="pair-group" role="group" aria-label="Chuyển cặp so sánh trên màn hình hẹp" class="cards">
+        <div class="btn-row">
+          <button type="button" id="pair-0" aria-pressed="true">Cặp 1</button>
+          <button type="button" id="pair-1" aria-pressed="false">Cặp 2</button>
+          <span class="note">Dùng ←/→ khi vùng này được focus.</span>
+        </div>
+        <div id="pair-card-0" class="card">
+          <p><span class="k">Nguồn:</span> <span class="han">馬祖道一示眾…</span></p>
+          <p><span class="k">D1 (cha):</span> [Mã Tổ Đạo Nhất…]</p>
+          <p><span class="k">D2 (con, round 2):</span> [Mã Tổ Đạo Nhất…]</p>
+          <p><span class="k">D3:</span> <span class="tag tag-future">FUTURE</span> chờ D9</p>
+          <p><span class="k">Cờ:</span> <span class="badge b-missing"><span class="icon" aria-hidden="true">⚠</span> 行思 chưa B9</span></p>
+        </div>
+        <div id="pair-card-1" class="card" hidden>
+          <p><span class="k">Nguồn:</span> <span class="han">行思在焉</span></p>
+          <p><span class="k">D1 (cha):</span> [???]</p>
+          <p><span class="k">D2 (con, round 2):</span> [Hành Tư…]</p>
+          <p><span class="k">D3:</span> <span class="tag tag-future">FUTURE</span> chờ D9</p>
+          <p><span class="k">Cờ:</span> <span class="badge b-missing"><span class="icon" aria-hidden="true">⚠</span> THIẾU RENDERING</span></p>
+        </div>
+      </div>
+
+      <h3>Lịch sử (chỉ đọc)</h3>
+      <ol class="clean">
+        <li>D1 <span class="badge b-wait"><span class="icon" aria-hidden="true">ⓘ</span> awaiting_admin</span> (A) — chờ Admin, không duyệt tự động.</li>
+        <li>D2 gói <span class="mono">MOCK-P001</span> <span class="badge b-prepared"><span class="icon" aria-hidden="true">✔</span> prepared</span> (MOCK).</li>
+        <li>D2 <span class="badge b-wait"><span class="icon" aria-hidden="true">ⓘ</span> awaiting_admin</span> (A) — mang 2 cờ chưa giải quyết: <span class="han">行思</span> (THIẾU B9) và <span class="han">示眾</span> (<span class="mono">keep_flag</span>).</li>
+      </ol>
+      <div class="blockbox">
+        <p><span class="badge b-withdraw"><span class="icon" aria-hidden="true">⚠</span> B9 rút sau D2</span> <span class="mono">TERM_DECISION_WITHDRAWN_AFTER_CREATION</span> (B9 #17 rút sau khi tạo D2).</p>
+        <p>Quyết định thuật ngữ đã rút sau khi tạo bản này. Bản này không bị thay đổi. Cần xác nhận lại trước khi chấp nhận.</p>
+      </div>
+      <p class="note">Lỗi nộp cố định: <span class="mono">FLAG_RESOLUTION_INVALID</span> — quyết định không có trong gói; không tạo bản nháp; chỉ nêu mã lỗi và trường, không stack trace hay đường dẫn.</p>
+    </div>
+  </section>
+
+  <!-- ============ S8 ============ -->
+  <section id="s8" aria-labelledby="s8-title">
+    <div class="panel">
+      <header>
+        <h2 id="s8-title">S8 — Quyết định Admin — D2 (round 2)</h2>
+        <div><span class="tag tag-blocked">BLOCKED</span> <span class="tag tag-view">VIEW</span></div>
+      </header>
+
+      <p><span class="badge b-wait"><span class="icon" aria-hidden="true">ⓘ</span> awaiting_admin</span> "Chờ Admin quyết định. Không có duyệt tự động."</p>
+
+      <div class="blockbox">
+        <p><span class="badge b-withdraw"><span class="icon" aria-hidden="true">⚠</span> B9 rút sau D2</span> <span class="mono">TERM_DECISION_WITHDRAWN_AFTER_CREATION</span></p>
+        <p>Quyết định thuật ngữ (B9 #17) đã rút sau khi tạo D2. D2 không đổi. Nút <strong>Xác nhận lại</strong> chỉ hiện khi có B9 rút sau khi tạo bản và cần H2.</p>
+        <p id="banner-ack-state" class="note">Chưa đánh dấu đã đọc banner.</p>
+      </div>
+      <div class="btn-row"><button type="button" id="btn-ack-banner">Đánh dấu đã đọc banner (mô phỏng)</button></div>
+
+      <div class="btn-row">
+        <button type="button" id="btn-accept" aria-disabled="true" aria-describedby="reason-accept">Chấp nhận (mô phỏng)</button>
+        <button type="button" id="btn-reject" aria-disabled="true" aria-describedby="reason-reject">Từ chối (mô phỏng)</button>
+        <button type="button" id="btn-revalidate" aria-disabled="true" aria-describedby="reason-revalidate">Xác nhận lại — revalidation (mô phỏng)</button>
+      </div>
+      <p id="reason-accept" class="note"><span class="icon" aria-hidden="true">🔒</span> Chưa thể duyệt: còn 2 cờ chưa giải quyết và cần xác thực máy chủ (H2).</p>
+      <p id="reason-reject" class="note"><span class="icon" aria-hidden="true">🔒</span> Cần xác thực máy chủ (H2) để ghi quyết định.</p>
+      <p id="reason-revalidate" class="note"><span class="icon" aria-hidden="true">🔒</span> Chỉ hiện khi có B9 rút sau khi tạo D2; cần H2 và chính sách D6.</p>
+
+      <div class="warnbox">
+        <p><span class="badge b-flags"><span class="icon" aria-hidden="true">⚠</span> cờ chưa giải quyết</span> 2 cờ. Không thể chấp nhận cho đến khi giải quyết.</p>
+        <p>Không có nút PASS. Không có duyệt tự động. Không có nút gỡ cờ B9 hay chỉnh nguồn (A18). Không có nút chạy lệnh Codex/CLI (A19).</p>
+      </div>
+      <p class="note">Danh tính người duyệt bị khóa đến H2: hiển thị "chưa xác thực". Trước H2 không ghi quyết định thật.</p>
+    </div>
+  </section>
+
+  <!-- ============ 16 TRẠNG THÁI ============ -->
+  <section id="statuses" aria-labelledby="statuses-title">
+    <div class="panel">
+      <header>
+        <h2 id="statuses-title">Bảng tra cứu 16 trạng thái và thông báo</h2>
+        <div><span class="tag tag-view">VIEW</span> <span class="tag tag-mock">MOCK</span> <span class="tag tag-blocked">BLOCKED</span> <span class="tag tag-future">FUTURE</span></div>
+      </header>
+      <p class="note">Mọi trạng thái có chữ + biểu tượng; màu chỉ là hỗ trợ. Copy theo đặc tả §7.</p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th scope="col">Trạng thái</th><th scope="col">Hiển thị</th><th scope="col">Thông báo chính</th><th scope="col">Nhãn</th></tr></thead>
+          <tbody>
+            <tr><td data-label="Trạng thái"><span class="mono">partial</span></td><td data-label="Hiển thị"><span class="badge b-partial"><span class="icon" aria-hidden="true">ⓘ</span> partial</span></td><td data-label="Thông báo chính">"Đã quét có giới hạn: [danh sách]. Không đảm bảo đã phát hiện mọi thuật ngữ."</td><td data-label="Nhãn">VIEW</td></tr>
+            <tr><td data-label="Trạng thái"><span class="mono">unverified</span></td><td data-label="Hiển thị"><span class="badge b-unverified"><span class="icon" aria-hidden="true">⚠</span> unverified</span></td><td data-label="Thông báo chính">"Chưa xác minh phạm vi thuật ngữ: không thể coi là sẵn sàng."</td><td data-label="Nhãn">VIEW</td></tr>
+            <tr><td data-label="Trạng thái">thiếu B9</td><td data-label="Hiển thị"><span class="badge b-missing"><span class="icon" aria-hidden="true">⚠</span> THIẾU B9</span></td><td data-label="Thông báo chính">"Cần quyết định B9 trước khi tạo gói."</td><td data-label="Nhãn">VIEW / BLOCKED</td></tr>
+            <tr><td data-label="Trạng thái"><span class="mono">keep_flag</span></td><td data-label="Hiển thị"><span class="badge b-keep"><span class="icon" aria-hidden="true">⚠</span> GIỮ CỜ</span></td><td data-label="Thông báo chính">"Giữ cờ là quyết định không phải nghĩa đã duyệt. Gói bị chặn mặc định."</td><td data-label="Nhãn">VIEW / BLOCKED</td></tr>
+            <tr><td data-label="Trạng thái">chặn chính sách xuất</td><td data-label="Hiển thị"><span class="badge b-blocked"><span class="icon" aria-hidden="true">🔒</span> khóa</span></td><td data-label="Thông báo chính">"Chưa có bản ghi cho phép xử lý bên ngoài cho nguồn này."</td><td data-label="Nhãn">BLOCKED</td></tr>
+            <tr><td data-label="Trạng thái">thiếu H2</td><td data-label="Hiển thị"><span class="badge b-h2"><span class="icon" aria-hidden="true">⚠</span> 🔒 thiếu H2</span></td><td data-label="Thông báo chính">"Cần xác thực máy chủ (H2) để thực hiện."</td><td data-label="Nhãn">BLOCKED</td></tr>
+            <tr><td data-label="Trạng thái">gói <span class="mono">prepared</span></td><td data-label="Hiển thị"><span class="badge b-prepared"><span class="icon" aria-hidden="true">✔</span> prepared</span></td><td data-label="Thông báo chính">"Gói đã chuẩn bị. Nội dung khóa theo hash."</td><td data-label="Nhãn">MOCK / FUTURE</td></tr>
+            <tr><td data-label="Trạng thái">gói <span class="mono">cancelled</span></td><td data-label="Hiển thị"><span class="badge b-cancelled"><span class="icon" aria-hidden="true">◼</span> cancelled</span></td><td data-label="Thông báo chính">"Gói đã hủy. Không xuất được."</td><td data-label="Nhãn">FUTURE</td></tr>
+            <tr><td data-label="Trạng thái">gói <span class="mono">rejected_*</span></td><td data-label="Hiển thị"><span class="badge b-rejected"><span class="icon" aria-hidden="true">✖</span> rejected_*</span></td><td data-label="Thông báo chính">"Từ chối: [mã lỗi]. [Mô tả ngắn]."</td><td data-label="Nhãn">FUTURE</td></tr>
+            <tr><td data-label="Trạng thái">nhập lỗi cấu trúc</td><td data-label="Hiển thị"><span class="badge b-invalid"><span class="icon" aria-hidden="true">✖</span> lỗi cấu trúc</span></td><td data-label="Thông báo chính">"Lỗi định dạng ở trường [X]: [lý do]. Không tạo bản nháp."</td><td data-label="Nhãn">FUTURE</td></tr>
+            <tr><td data-label="Trạng thái">cờ chưa giải quyết</td><td data-label="Hiển thị"><span class="badge b-flags"><span class="icon" aria-hidden="true">⚠</span> cờ chưa giải quyết</span></td><td data-label="Thông báo chính">"N cờ chưa giải quyết. Không thể chấp nhận cho đến khi giải quyết."</td><td data-label="Nhãn">FUTURE</td></tr>
+            <tr><td data-label="Trạng thái">cờ kế thừa</td><td data-label="Hiển thị"><span class="badge b-inherit"><span class="icon" aria-hidden="true">⚠</span> kế thừa</span></td><td data-label="Thông báo chính">"Cờ này được mang từ vòng trước. Kết quả phải ghi rõ đã giải quyết, giữ, hay gắn cờ lại."</td><td data-label="Nhãn">FUTURE (chờ D9)</td></tr>
+            <tr><td data-label="Trạng thái">B9 rút sau D2</td><td data-label="Hiển thị"><span class="badge b-withdraw"><span class="icon" aria-hidden="true">⚠</span> B9 rút sau D2</span></td><td data-label="Thông báo chính">"Quyết định thuật ngữ đã rút sau khi tạo bản này. Bản này không bị thay đổi. Cần xác nhận lại trước khi chấp nhận."</td><td data-label="Nhãn">FUTURE</td></tr>
+            <tr><td data-label="Trạng thái"><span class="mono">awaiting_admin</span></td><td data-label="Hiển thị"><span class="badge b-wait"><span class="icon" aria-hidden="true">ⓘ</span> awaiting_admin</span></td><td data-label="Thông báo chính">"Chờ Admin quyết định. Không có duyệt tự động."</td><td data-label="Nhãn">VIEW</td></tr>
+            <tr><td data-label="Trạng thái"><span class="mono">approved</span></td><td data-label="Hiển thị"><span class="badge b-approved"><span class="icon" aria-hidden="true">✔</span> approved</span></td><td data-label="Thông báo chính">"Đã chấp nhận bởi [người duyệt, nếu xác thực H2] vào [thời điểm]."</td><td data-label="Nhãn">FUTURE</td></tr>
+            <tr><td data-label="Trạng thái"><span class="mono">rejected</span></td><td data-label="Hiển thị"><span class="badge b-rejected"><span class="icon" aria-hidden="true">✖</span> rejected</span></td><td data-label="Thông báo chính">"Đã từ chối bởi [người duyệt] vào [thời điểm]. Lý do hiển thị cho Admin."</td><td data-label="Nhãn">FUTURE</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ GHI CHÚ ============ -->
+  <section id="notes" aria-labelledby="notes-title">
+    <div class="panel">
+      <header><h2 id="notes-title">Ghi chú an toàn, bị chặn và truy cập</h2></header>
+      <div class="grid-2">
+        <div class="panel">
+          <h3>Phần tử bị chặn — lý do &amp; điều kiện mở</h3>
+          <ul class="clean">
+            <li>Danh tính người duyệt — H2; mở khi có xác thực máy chủ.</li>
+            <li>Nút chấp nhận / từ chối / xác nhận lại — H2, B7 (DB/UI), D6; mở khi đủ các điều kiện đó.</li>
+            <li>Lưu gói/sự kiện/lịch sử thật — H1 (schema); FUTURE.</li>
+            <li>Nút xuất outbound — D5, GĐ2; MOCK/FUTURE.</li>
+            <li>Tóm tắt hash — D5; FUTURE. <span class="tag tag-mock">MOCK</span></li>
+            <li>Vòng 3 &amp; cờ kế thừa — D9; FUTURE, không hành vi runtime.</li>
+            <li>Chặn xuất theo chính sách — D8; BLOCKED.</li>
+            <li>Mang <span class="mono">keep_flag</span> vào gói — D7; mặc định chặn.</li>
+            <li>Nháp/đánh giá pilot_free — GĐ1, GĐ2, quota, phê duyệt lượt chạy; FUTURE/BLOCKED.</li>
+            <li>Đọc nguồn chỉ đọc — VIEW, chờ đường khởi động an toàn (tránh ghi DB khi import).</li>
+            <li>Phạm vi "đầy đủ/full" — không tồn tại; không bao giờ hiển thị.</li>
+            <li>Độ đầy đủ nguồn theo ID — U-5; chưa khẳng định. Quy tắc tự động kiểm — U-6; "chưa kiểm tự động".</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>Không làm &amp; an toàn hiển thị</h3>
+          <ul class="clean">
+            <li>Không chạy lệnh shell hay CLI <span class="mono">codex</span>; không tự PASS; không thay model; không fallback.</li>
+            <li>Không gỡ/bỏ cờ B9, không chỉnh nguồn XML/people/DILA.</li>
+            <li>Không hiển thị trường audit nội bộ, lý do quyết định, định danh người duyệt nội bộ, khóa, token hay transcript.</li>
+            <li>Không dùng fetch/XHR/API/DB/model. Dữ liệu mẫu nằm cố định trong file; không dùng bộ nhớ cục bộ cho dữ liệu thật.</li>
+            <li>Nội dung nguồn/model/người vận hành gán qua <span class="mono">textContent</span>; không chèn chuỗi HTML vào DOM.</li>
+            <li>Văn bản chưa tin cậy hiển thị dạng văn bản thuần và có nhãn; lỗi chỉ nêu mã + trường, không stack trace/đường dẫn.</li>
+          </ul>
+          <h3>Truy cập</h3>
+          <ul class="clean">
+            <li>Thứ tự tab tự nhiên; có liên kết bỏ qua điều hướng; viền focus 2px Amber, cách mép 2px, không bị che.</li>
+            <li>Vùng trạng thái <span class="mono">aria-live=polite</span>; lỗi <span class="mono">role=alert</span> / <span class="mono">assertive</span>.</li>
+            <li>Nút khóa dùng <span class="mono">aria-disabled</span> + <span class="mono">aria-describedby</span>, vẫn nhận focus; không chỉ dùng màu.</li>
+            <li>Bảng chuyển thẻ có nhãn trường dưới 640px; mục tiêu bấm tối thiểu 36px; giảm chuyển động được tôn trọng.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  MOCKUP TINH - CHUA QA, KHONG PASS. File duy nhất, độc lập, không tài nguyên ngoài. Mọi nút chỉ đổi trạng thái DOM cục bộ.
+</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  /* Mọi nội dung mẫu được gán qua textContent — không chèn chuỗi HTML vào DOM. */
+  function node(id) { return document.getElementById(id); }
+  function setText(id, value) { var el = node(id); if (el) { el.textContent = value; } }
+  function status(msg) { setText("live-status", msg); }
+  function errorMsg(msg) { setText("live-error", msg); }
+
+  /* Outbound preview: đúng 10 khóa allowlist v5. Không có hash hay trường bị cấm. */
+  var outbound = {
+    schema: "codex_outbound.v1",
+    canonical_profile: "t531-jcs-v1",
+    package_id: "MOCK-P001",
+    source: {
+      segments: [
+        { segment_id: "seg-0001", text: "馬祖道一示眾，" },
+        { segment_id: "seg-0002", text: "行思在焉" }
+      ]
+    },
+    base_draft: {
+      round: 1,
+      segments: [
+        { segment_id: "seg-0001", text: "馬祖道一示眾，" },
+        { segment_id: "seg-0002", text: "行思在焉" }
+      ]
+    },
+    approved_renderings: [
+      { han: "馬祖道一", rendering: "Mã Tổ Đạo Nhất", segment_id: "seg-0001", span: [0, 4] }
+    ],
+    preserve_flags: [
+      { flag_id: "KEEP-0001", han: "示眾", segment_id: "seg-0001", span: [4, 6], instruction: "Giữ cờ; không tự gỡ." }
+    ],
+    rules: [
+      { rule_code: "R1", rule_text: "Không tự PASS; không gỡ cờ; giữ phạm vi partial." }
+    ],
+    prompt_template: {
+      id: "mock-prompt-01",
+      version: "v0-mock",
+      text: "Dịch Hán-Việt theo hồ sơ t531-jcs-v1; giữ cờ đã đánh dấu."
+    },
+    labels: { client_kind: "codex_subscription_session" }
+  };
+  var pre = node("outbound-json");
+  if (pre) { pre.textContent = JSON.stringify(outbound, null, 2); }
+
+  /* S1 — điều hướng ID và sao chép hash: chỉ đổi văn bản trạng thái. */
+  function mockIdNav(direction) {
+    status("Mô phỏng: bản tĩnh chỉ có một ID (MOCK-DILA-0001); không đổi dữ liệu khi bấm " +
+      (direction < 0 ? "Trước" : "Sau") + ".");
+  }
+  node("btn-prev-id").addEventListener("click", function () { mockIdNav(-1); });
+  node("btn-next-id").addEventListener("click", function () { mockIdNav(1); });
+  node("btn-copy-hash").addEventListener("click", function () {
+    setText("btn-copy-hash", "Đã mô phỏng sao chép");
+    status("Mô phỏng: sao chép hash nguồn giả lập; không dùng bảng nhớ tạm thật.");
+  });
+
+  /* Nút bị khóa: vẫn focus được, khi kích hoạt chỉ đọc lý do vào vùng trạng thái. */
+  function wireBlocked(id, message) {
+    var b = node(id);
+    if (b) { b.addEventListener("click", function () { status(message); }); }
+  }
+  wireBlocked("btn-view-draft", "🔒 BLOCKED — quota chưa xác minh và lượt chạy chưa được phê duyệt. Điều kiện mở: preflight đạt và có phê duyệt lượt chạy (GĐ1/GĐ2).");
+  wireBlocked("btn-create-package", "🔒 Chưa đủ điều kiện: 3 mục chưa đạt (thiếu B9, keep_flag, chính sách xuất) và cần H2. Điều kiện mở: đủ U1 + chính sách D8 + H2.");
+  wireBlocked("btn-accept", "🔒 Chưa thể duyệt: còn 2 cờ chưa giải quyết và cần H2. Điều kiện mở: giải quyết cờ + xác thực máy chủ + D6.");
+  wireBlocked("btn-reject", "🔒 Cần xác thực máy chủ (H2) để ghi quyết định. Điều kiện mở: có danh tính H2.");
+  wireBlocked("btn-revalidate", "🔒 Chỉ hiện khi có B9 rút sau khi tạo D2; cần H2 và D6. Điều kiện mở: sự kiện xác nhận lại được ghi.");
+
+  /* S4 — mở/ẩn xem trước và mô phỏng xuất. */
+  node("btn-preview-toggle").addEventListener("click", function () {
+    var box = node("outbound-box");
+    var wasHidden = box.hasAttribute("hidden");
+    if (wasHidden) { box.removeAttribute("hidden"); }
+    else { box.setAttribute("hidden", ""); }
+    setText("btn-preview-toggle", wasHidden ? "Ẩn xem trước (mô phỏng)" : "Xem trước outbound (mô phỏng)");
+    status("Mô phỏng: " + (wasHidden ? "hiện" : "ẩn") + " vùng xem trước outbound; không gửi dữ liệu đi đâu.");
+  });
+  node("btn-export-mock").addEventListener("click", function () {
+    setText("export-note", "Đã mô phỏng xuất: KHÔNG có file nào được tạo và không có dữ liệu nào được gửi đi.");
+    status("Mô phỏng xuất outbound; không có hành động thật.");
+  });
+
+  /* S6 — tick xác nhận bật/tắt nút Nộp (mô phỏng) và phát lỗi cố định. */
+  var ack = node("ack");
+  var submit = node("btn-submit-mock");
+  ack.addEventListener("change", function () {
+    if (ack.checked) {
+      submit.setAttribute("aria-disabled", "false");
+      submit.setAttribute("aria-describedby", "submit-hint");
+      node("submit-lock-reason").setAttribute("hidden", "");
+      node("submit-hint").removeAttribute("hidden");
+      status("Mô phỏng: đã tick xác nhận; nút Nộp sẵn sàng. Không gửi dữ liệu đi đâu.");
+    } else {
+      submit.setAttribute("aria-disabled", "true");
+      submit.setAttribute("aria-describedby", "submit-lock-reason");
+      node("submit-lock-reason").removeAttribute("hidden");
+      node("submit-hint").setAttribute("hidden", "");
+      setText("import-result", "");
+      errorMsg("");
+      status("Mô phỏng: bỏ tick xác nhận; nút Nộp bị khóa.");
+    }
+  });
+  submit.addEventListener("click", function () {
+    if (!ack.checked) {
+      status("Phải tick xác nhận trước khi nộp (mô phỏng).");
+      return;
+    }
+    var msg = "✖ FLAG_RESOLUTION_INVALID — quyết định không có trong gói. Trường: resolved[1].flag_id (B9 #17) không có trong MOCK-P001. Không tạo bản nháp.";
+    setText("import-result", msg);
+    errorMsg(msg);
+    status("Mô phỏng nộp kết quả: lỗi cố định FLAG_RESOLUTION_INVALID; không có bản nào được tạo.");
+  });
+  node("session-ref").addEventListener("input", function (e) {
+    var value = e.target.value;
+    if (value === "") { status("Chưa nhập tham chiếu phiên (mô phỏng)."); return; }
+    status(/^MOCK-P[0-9]{3}$/.test(value)
+      ? "Mô phỏng: định dạng tham chiếu hợp lệ; không gửi đi đâu."
+      : "Mô phỏng: tham chiếu sai định dạng.");
+  });
+
+  /* S6/S7 — chuyển cặp so sánh bằng nút hoặc phím ←/→. */
+  var pairButtons = [node("pair-0"), node("pair-1")];
+  var pairCards = [node("pair-card-0"), node("pair-card-1")];
+  var pairIndex = 0;
+  function showPair(index) {
+    pairIndex = (index + pairCards.length) % pairCards.length;
+    pairCards.forEach(function (card, i) {
+      if (i === pairIndex) { card.removeAttribute("hidden"); }
+      else { card.setAttribute("hidden", ""); }
+    });
+    pairButtons.forEach(function (b, i) { b.setAttribute("aria-pressed", i === pairIndex ? "true" : "false"); });
+    status("Mô phỏng: đang xem cặp " + (pairIndex + 1) + "/" + pairCards.length + ".");
+  }
+  pairButtons.forEach(function (b, i) { b.addEventListener("click", function () { showPair(i); }); });
+  node("pair-group").addEventListener("keydown", function (e) {
+    if (e.key === "ArrowRight") { e.preventDefault(); showPair(pairIndex + 1); }
+    if (e.key === "ArrowLeft") { e.preventDefault(); showPair(pairIndex - 1); }
+  });
+  showPair(0);
+
+  /* S8 — đánh dấu đã đọc banner: không làm đổi trạng thái D2. */
+  node("btn-ack-banner").addEventListener("click", function () {
+    setText("banner-ack-state", "Đã đánh dấu đã đọc (mô phỏng) — trạng thái D2 vẫn giữ nguyên.");
+    status("Mô phỏng: đánh dấu đã đọc banner; D2 vẫn awaiting_admin.");
+  });
+
+  /* S2 — nút chạy nháp bị khóa: chỉ đọc lý do vào vùng trạng thái, không gọi model. */
+  wireBlocked("btn-run-draft", "🔒 BLOCKED: chưa có phê duyệt lượt chạy (GĐ1/GĐ2). Bản tĩnh không gọi model.");
+
+  /* S2 — tiến trình mẫu: chỉ đổi DOM cục bộ, 3 bước cố định. */
+  var progressLabels = ["Kiểm nguồn", "Tra thuật ngữ đã xác minh", "Dịch nháp (model)"];
+  var progressDone = 0;
+  node("btn-progress-demo").addEventListener("click", function () {
+    if (progressDone < progressLabels.length) { progressDone += 1; }
+    var total = progressLabels.length;
+    var fill = node("progress-fill");
+    if (fill) { fill.style.width = (progressDone / total * 100) + "%"; }
+    node("progress-bar").setAttribute("aria-valuenow", String(progressDone));
+    var steps = node("progress-steps").querySelectorAll("li");
+    for (var i = 0; i < steps.length; i++) {
+      steps[i].textContent = (i + 1) + ". " + progressLabels[i] + " — " + (i < progressDone ? "xong (mẫu)" : "chờ");
+    }
+    setText("progress-text", progressDone === total
+      ? "3/3 bước mẫu hoàn tất. Phạm vi partial, chưa đủ toàn bộ."
+      : progressDone + "/" + total + " bước — mô phỏng");
+    status("Mô phỏng: tiến trình mẫu " + progressDone + "/" + total + "; không gọi model.");
+  });
+
+  status("Đã tải mockup tĩnh. Dữ liệu cố định, mọi nút chỉ mô phỏng trong DOM.");
+}());
+</script>
+</body>
+</html>
