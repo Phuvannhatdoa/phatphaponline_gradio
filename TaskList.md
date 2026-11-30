@@ -126,3 +126,4 @@
 |------|--------|
 | 2026-03-30 | Created tasklist structure |
 | 2026-03-30 | Marked "Trace về Tổ" as DONE |
+| 2026-11-29 | T50 Build: port khối chạy nháp + khối duyệt (Task B) vào translation_progress.html (DT_RUN_APPROVED=false); thêm GET term-approval và draft-decisions (app.py worktree + sandbox); restart 5100 CHƯA XONG (PID 20304 Access denied) |

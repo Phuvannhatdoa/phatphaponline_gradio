@@ -29875,6 +29875,272 @@ def api_daitang_qa():
         conn.close()
 
 
+# ══════════════════════════════════════════════════════════════════════
+# T531 B7/B9 — ENDPOINT DUYỆT (CHỈ THÊM, chỉ INSERT; KHÔNG UPDATE, KHÔNG DELETE)
+# Danh tính và quyền lấy từ phiên server: 127.0.0.1:5101/api/login/check trả
+# {valid, email, is_admin}. Client KHÔNG được gửi decided_by/role; mọi giá trị đó bị bỏ qua.
+# Thiếu is_admin=true ⇒ 403 (đóng kín: auth cũ không trả is_admin cũng bị chặn).
+# ══════════════════════════════════════════════════════════════════════
+
+def _t531_admin_identity(token):
+    """Trả (status, email). status: 'ok' | 'unauthorized' | 'forbidden'."""
+    if not token:
+        return 'unauthorized', None
+    try:
+        d = requests.post('http://127.0.0.1:5101/api/login/check',
+                          json={'session_token': token}, timeout=5).json()
+    except Exception:
+        return 'unauthorized', None
+    if not d.get('valid') or not d.get('email'):
+        return 'unauthorized', None
+    if d.get('is_admin') is not True:
+        return 'forbidden', None
+    return 'ok', d['email']
+
+
+def _t531_admin_gate():
+    """(email, None) nếu là admin hợp lệ; (None, (response, status)) nếu không."""
+    st, email = _t531_admin_identity(request.headers.get('X-Session-Token', ''))
+    if st == 'unauthorized':
+        return None, (jsonify({'ok': False, 'error': 'Unauthorized'}), 401)
+    if st == 'forbidden':
+        return None, (jsonify({'ok': False, 'error': 'Forbidden'}), 403)
+    return email, None
+
+
+@app.route('/daoanh/api/admin/glossary-verify', methods=['POST'])
+def api_admin_glossary_verify():
+    """POST — Admin xác minh một cặp Hán→Việt và khóa vào translation_glossary (is_locked=1).
+    Chỉ chạy khi Admin bấm nút. Lần dịch 2 chỉ dùng dòng is_locked=1 (theo T531).
+    Không tự chọn khi cùng Hán đã có âm khác đã khóa: trả về danh sách để Admin thấy."""
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    term_zh = (body.get('term_zh') or '').strip()
+    term_vi = (body.get('term_vi') or '').strip()
+    if not term_zh or not term_vi:
+        return jsonify({'ok': False, 'error': 'Thiếu term_zh hoặc term_vi'}), 400
+    if len(term_zh) > 32 or len(term_vi) > 64:
+        return jsonify({'ok': False, 'error': 'Chuỗi quá dài'}), 400
+    conn = get_db_connection()
+    try:
+        others = [r[0] for r in conn.execute(
+            "SELECT term_vi FROM translation_glossary WHERE term_zh=? AND is_locked=1 AND term_vi<>? ORDER BY id",
+            (term_zh, term_vi)).fetchall()]
+        row = conn.execute(
+            "SELECT id, is_locked FROM translation_glossary WHERE term_zh=? AND term_vi=?",
+            (term_zh, term_vi)).fetchone()
+        if row and row[1] == 1:
+            return jsonify({'ok': True, 'status': 'already_locked', 'glossary_id': row[0],
+                            'other_locked_vi': others})
+        if row:
+            # Dòng đã có nhưng chưa khóa: chỉ đổi cờ khóa, không đổi nội dung.
+            conn.execute("UPDATE translation_glossary SET is_locked=1 WHERE id=?", (row[0],))
+            gid, status = row[0], 'unlocked_existing'
+        else:
+            cur = conn.execute(
+                "INSERT INTO translation_glossary (term_zh, term_vi, source_label, is_locked) VALUES (?,?,?,1)",
+                (term_zh, term_vi, 'admin_verify:' + email))
+            gid, status = cur.lastrowid, 'inserted'
+        conn.commit()
+        return jsonify({'ok': True, 'status': status, 'glossary_id': gid,
+                        'other_locked_vi': others, 'decided_by': email})
+    except Exception as e:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/term-approval', methods=['POST'])
+def api_admin_term_approval_create():
+    """POST — ghi 1 bản duyệt thuật ngữ (B9). Phiên bản do server tính (MAX+1), không nhận từ client."""
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    term_zh = (body.get('term_zh') or '').strip()
+    term_vi = (body.get('term_vi') or '').strip()
+    entity_type = (body.get('entity_type') or '').strip()
+    entity_ref = (body.get('entity_ref') or '').strip() or None
+    scope = (body.get('scope') or '').strip() or None
+    glossary_id = body.get('glossary_id')
+    if not term_zh or not term_vi or not entity_type:
+        return jsonify({'ok': False, 'error': 'Thiếu term_zh, term_vi hoặc entity_type'}), 400
+    if glossary_id is not None and not isinstance(glossary_id, int):
+        return jsonify({'ok': False, 'error': 'glossary_id phải là số nguyên'}), 400
+    evidence = body.get('evidence')
+    evidence_json = json.dumps(evidence, ensure_ascii=False) if evidence is not None else None
+    conn = get_db_connection()
+    try:
+        # SQLite không bật khóa ngoại mặc định ở get_db_connection ⇒ kiểm tường minh.
+        if glossary_id is not None and not conn.execute(
+                "SELECT 1 FROM translation_glossary WHERE id=?", (glossary_id,)).fetchone():
+            return jsonify({'ok': False, 'error': 'glossary_id không tồn tại'}), 400
+        cur_ver = conn.execute(
+            "SELECT COALESCE(MAX(version), 0) FROM term_approval WHERE term_zh=? AND term_vi=? "
+            "AND entity_type=? AND COALESCE(entity_ref,'')=COALESCE(?, '')",
+            (term_zh, term_vi, entity_type, entity_ref)).fetchone()
+        version = cur_ver[0] + 1
+        cur = conn.execute(
+            "INSERT INTO term_approval (term_zh, term_vi, glossary_id, entity_type, entity_ref, scope, "
+            "evidence, version, decided_by, decided_role) VALUES (?,?,?,?,?,?,?,?,?,'admin')",
+            (term_zh, term_vi, glossary_id, entity_type, entity_ref, scope, evidence_json, version, email))
+        conn.commit()
+        return jsonify({'ok': True, 'approval_id': cur.lastrowid, 'version': version, 'decided_by': email})
+    except Exception as e:
+        conn.rollback()
+        if 'UNIQUE' in str(e):
+            return jsonify({'ok': False, 'error': 'Trùng phiên bản, thử lại'}), 409
+        if 'FOREIGN KEY' in str(e):
+            return jsonify({'ok': False, 'error': 'glossary_id không tồn tại'}), 400
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/term-approval/<int:approval_id>/revoke', methods=['POST'])
+def api_admin_term_approval_revoke(approval_id):
+    """POST — rút duyệt: chỉ thêm 1 sự kiện revoke vào term_approval_event. Không sửa bản duyệt cũ."""
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    reason = (body.get('reason') or '').strip()
+    if not reason or len(reason) > 2000:
+        return jsonify({'ok': False, 'error': 'Cần lý do rút duyệt (tối đa 2000 ký tự)'}), 400
+    conn = get_db_connection()
+    try:
+        if not conn.execute("SELECT 1 FROM term_approval WHERE approval_id=?", (approval_id,)).fetchone():
+            return jsonify({'ok': False, 'error': 'Không tìm thấy bản duyệt'}), 404
+        if conn.execute("SELECT 1 FROM term_approval_event WHERE approval_id=? AND event_type='revoke' LIMIT 1",
+                        (approval_id,)).fetchone():
+            return jsonify({'ok': False, 'error': 'Bản duyệt này đã được rút trước đó'}), 409
+        cur = conn.execute(
+            "INSERT INTO term_approval_event (approval_id, event_type, reason, decided_by, decided_role) "
+            "VALUES (?,'revoke',?,?,'admin')", (approval_id, reason, email))
+        conn.commit()
+        return jsonify({'ok': True, 'event_id': cur.lastrowid, 'approval_id': approval_id, 'decided_by': email})
+    except Exception as e:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
+# ══════════════════════════════════════════════════════════════════════
+# T531 B9 — GET danh sách duyệt (CHỈ SELECT; cùng quyền admin với POST; không UPDATE/DELETE)
+# ══════════════════════════════════════════════════════════════════════
+
+@app.route('/daoanh/api/admin/term-approval', methods=['GET'])
+def api_admin_term_approval_list():
+    """GET — liệt kê bản duyệt thuật ngữ, mới nhất trước. Lọc tùy chọn: entity_ref. Cờ revoked do server tính."""
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    entity_ref = (request.args.get('entity_ref') or '').strip() or None
+    try:
+        limit = min(max(int(request.args.get('limit', 100)), 1), 200)
+    except (TypeError, ValueError):
+        limit = 100
+    conn = get_db_connection()
+    try:
+        sql = ("SELECT a.approval_id, a.term_zh, a.term_vi, a.entity_type, a.entity_ref, a.scope, "
+               "a.version, a.decided_by, a.decided_at, "
+               "EXISTS(SELECT 1 FROM term_approval_event e WHERE e.approval_id = a.approval_id "
+               "AND e.event_type = 'revoke') AS revoked "
+               "FROM term_approval a")
+        params = []
+        if entity_ref:
+            sql += " WHERE a.entity_ref = ?"
+            params.append(entity_ref)
+        sql += " ORDER BY a.approval_id DESC LIMIT ?"
+        params.append(limit)
+        items = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        for it in items:
+            it['revoked'] = bool(it['revoked'])
+        return jsonify({'ok': True, 'items': items, 'count': len(items), 'viewer': email})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/draft-decisions', methods=['GET'])
+def api_admin_draft_decisions_list():
+    """GET — liệt kê quyết định accept/reject của bản nháp (chỉ SELECT). Lọc tùy chọn: draft_id."""
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    draft_id = request.args.get('draft_id', type=int)
+    try:
+        limit = min(max(int(request.args.get('limit', 100)), 1), 200)
+    except (TypeError, ValueError):
+        limit = 100
+    conn = get_db_connection()
+    try:
+        sql = ("SELECT decision_id, draft_id, draft_hash, decision, reason, decided_by, decided_at "
+               "FROM openrouter_draft_decision")
+        params = []
+        if draft_id is not None:
+            sql += " WHERE draft_id = ?"
+            params.append(draft_id)
+        sql += " ORDER BY decision_id DESC LIMIT ?"
+        params.append(limit)
+        items = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        return jsonify({'ok': True, 'items': items, 'count': len(items), 'viewer': email})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/draft-decision/<int:draft_id>', methods=['POST'])
+def api_admin_draft_decision(draft_id):
+    """POST — quyết định accept/reject cho 1 bản nháp t531_draft (B7). Chỉ khi status='ok' (chờ Admin).
+    invalid_output = lỗi, không nhận quyết định. Không có bản ghi (blocked) ⇒ 404. Chỉ INSERT."""
+    import hashlib
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    decision = body.get('decision')
+    reason = (body.get('reason') or '').strip() or None
+    if decision not in ('accept', 'reject'):
+        return jsonify({'ok': False, 'error': "decision phải là 'accept' hoặc 'reject'"}), 400
+    if reason and len(reason) > 2000:
+        return jsonify({'ok': False, 'error': 'Lý do tối đa 2000 ký tự'}), 400
+    conn = get_db_connection()
+    try:
+        conn.execute(_OPENROUTER_DRAFT_DDL)
+        row = conn.execute("SELECT id, draft, source FROM openrouter_draft WHERE id=?", (draft_id,)).fetchone()
+        if not row or row['source'] != 't531_draft':
+            return jsonify({'ok': False, 'error': 'Không tìm thấy bản nháp'}), 404
+        try:
+            payload = json.loads(row['draft'] or '{}')
+        except (TypeError, ValueError):
+            payload = {}
+        status = payload.get('status')
+        if status != 'ok':
+            return jsonify({'ok': False,
+                            'error': f"Bản nháp không ở trạng thái chờ Admin (status={status})"}), 409
+        draft_hash = hashlib.sha256((row['draft'] or '').encode('utf-8')).hexdigest()
+        cur = conn.execute(
+            "INSERT INTO openrouter_draft_decision (draft_id, draft_hash, decision, reason, decided_by, decided_role) "
+            "VALUES (?,?,?,?,?,'admin')", (draft_id, draft_hash, decision, reason, email))
+        conn.commit()
+        return jsonify({'ok': True, 'decision_id': cur.lastrowid, 'draft_id': draft_id,
+                        'decision': decision, 'decided_by': email})
+    except Exception as e:
+        conn.rollback()
+        if 'FOREIGN KEY' in str(e) or 'no such table' in str(e):
+            return jsonify({'ok': False, 'error': 'Thiếu bảng duyệt (chưa migrate)'}), 500
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+
+
 # ============================================================
 
 if __name__ == '__main__':

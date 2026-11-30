@@ -12,7 +12,10 @@
       tránh vỡ link 404 từ bookmark/lịch sử; bản gốc đã backup tại
       docs/sessions/2026-11-05/t50-progress.html.bak.
     -->
-    <meta http-equiv="refresh" content="0; url=translation_progress.html#t50">
+    <!-- Fallback khi JS bị tắt: chờ 2s để script bên dưới kịp chuyển trang kèm hash.
+         Không dùng delay 0 vì meta-refresh có thể tranh chấp với location.replace
+         và làm mất #catalog trên link cũ. -->
+    <meta http-equiv="refresh" content="2; url=translation_progress.html#t50">
     <script>
       (function () {
         // Giữ hash cũ (#catalog, #nexus, #t50...) nếu URL có; mặc định #t50
