@@ -563,3 +563,18 @@ class MarkerNestingQA4(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_citation_parenthesis_not_flagged():
+    import or_draft_rules as r
+    text = 'Tổ Đường Tập, Năm Đường thứ tư (Tổ Đường Tập: 260; Phật Quang: 4347).'
+    out, n, unl = r.highlight_draft_detailed(text, [('唐', 'Đường')])
+    assert '(Tổ Đường Tập: 260' in out, out
+    assert out.count('[?Đường]') == 2, out  # hai chỗ ngoài ngoặc; trong ngoặc trích dẫn thì không
+
+
+def test_glossary_violation_detected():
+    import or_draft_rules as r
+    v = r.glossary_violations('bình thường tâm thị đạo', {'心': 'Ủy Tâm', '法嗣': 'pháp tự'})
+    assert v == [{'han': '心', 'vi': 'Ủy Tâm'}, {'han': '法嗣', 'vi': 'pháp tự'}], v
+    assert r.glossary_violations('bình thường Ủy Tâm thị đạo', {'心': 'Ủy Tâm'}) == []
