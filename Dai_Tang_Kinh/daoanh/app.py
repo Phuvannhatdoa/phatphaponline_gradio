@@ -24694,10 +24694,12 @@ def _or_trial_person(conn, person_id):
     proposed = dict(parsed['terms'])
     cls = _ord.classify_terms(list(proposed) + list(hits), hits)
     flags = [(h, proposed[h]) for h in cls['flag'] if h in proposed]
-    highlighted, n_hl = _ord.highlight_draft(parsed['draft'], flags)
+    highlighted, n_hl, unlocated = _ord.highlight_draft_detailed(parsed['draft'], flags)
     payload = {'status': 'ok', 'draft_highlighted': highlighted, 'draft_raw': parsed['draft'],
                'verified': cls['verified'], 'ambiguous': {k: v for k, v in cls['ambiguous'].items()},
                'flags': [{'han': h, 'vi': v} for h, v in flags], 'highlight_applied': n_hl,
+               'unlocated_flags': list(unlocated), 'term_coverage': 'partial',
+               'reported_review_coverage': 'not_run', 'anchors': [],
                'provenance': _ord.provenance(prompt, _ord.DRAFT_MODEL, _res_src, rules_text,
                                              [(r['term_zh'], r['term_vi']) for r in grows])}
     cur = conn.execute(
@@ -24862,6 +24864,44 @@ def api_admin_openrouter_draft_get(person_id):
     finally:
         conn.close()
 
+
+@app.route('/daoanh/api/admin/openrouter-pilot', methods=['POST'])
+def api_admin_openrouter_pilot():
+    """POST {n} — pilot T531 trên tối đa n Person đủ điều kiện (có bio_zh, chưa có nháp t531_draft).
+    Dùng đúng _or_trial_person (cùng cổng kiểm và ghi openrouter_draft). Dừng ngay khi gặp 429. KHÔNG ghi translation_cache."""
+    token = request.headers.get('X-Session-Token', '')
+    if not verify_session(token):
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    body = request.get_json(silent=True) or {}
+    try:
+        n = int(body.get('n', 20))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "n không hợp lệ"}), 400
+    n = max(1, min(n, 20))
+    conn = get_db_connection()
+    try:
+        conn.execute(_OPENROUTER_DRAFT_DDL)
+        cand = [r['id'] for r in conn.execute(
+            "SELECT p.id FROM people p WHERE p.bio IS NOT NULL AND p.bio <> '' "
+            "AND NOT EXISTS (SELECT 1 FROM openrouter_draft d WHERE d.person_id = p.id AND d.source = 't531_draft') "
+            "ORDER BY p.id LIMIT ?", (n,)).fetchall()]
+        results = []
+        stopped = None
+        for pid in cand:
+            try:
+                out = _or_trial_person(conn, pid)
+                conn.commit()
+            except Exception as e:
+                conn.rollback()
+                out = {'status': 'error', 'reason': str(e)}
+            reason = str(out.get('reason') or '')
+            results.append({'person_id': pid, 'status': out.get('status'), 'reason': reason})
+            if out.get('status') == 'error' and '429' in reason:
+                stopped = 'http_429'
+                break
+        return jsonify({"ok": True, "requested": n, "candidates": len(cand), "results": results, "stopped": stopped})
+    finally:
+        conn.close()
 
 @app.route('/daoanh/api/admin/openrouter-trial', methods=['GET'])
 def api_admin_openrouter_trial_list():
