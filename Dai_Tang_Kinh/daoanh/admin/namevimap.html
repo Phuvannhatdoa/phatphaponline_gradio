@@ -2299,9 +2299,10 @@
     async function xcmPassFlag(btn) {
         const tr = btn.closest('tr');
         const dila_id  = tr.dataset.dilaId;
-        const ttl_name = tr.dataset.ttlName;
+        // Có TTL: xác nhận tên TTL. Chưa có TTL (chỉ có DILA): xác nhận tên DILA — cùng một người.
+        const ttl_name = tr.dataset.ttlName || tr.dataset.dilaName;
         if (!dila_id || !ttl_name) {
-            alert('Thiếu TTL name — hàng này không có tên TTL để xác nhận.\nDùng Tab ETL để nhập tên thủ công.');
+            alert('Thiếu tên Việt (cả TTL lẫn DILA) — không có gì để xác nhận.');
             return;
         }
         btn.textContent = '...'; btn.disabled = true;
@@ -2543,6 +2544,7 @@
                 const tr = document.createElement('tr');
                 tr.dataset.dilaId  = item.dila_id;
                 tr.dataset.ttlName = item.ttl_name_vi || '';   // cần cho unrejectEtlFlag
+                tr.dataset.dilaName = item.dila_name_vi || '';  // người chỉ có DILA: tên DILA là tên được xác nhận
 
                 // TTL cell: rejected → hiện "✗ Không cùng người";
                 // filter=rejected → nút "✓ Cùng người" thay vì [—]
