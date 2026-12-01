@@ -1973,6 +1973,27 @@ function dtS3ApplySuggest(cells, res, han) {
     cells.nemotron.textContent = nemo.suggestion ? String(nemo.suggestion) : '—';
   }
 }
+async function dtS3NemoDraft(btn) {
+  // Nemotron phiên âm CẢ bản nháp: 1 lần gọi model. Không có hộp xác nhận (theo yêu cầu người dùng).
+  const draftId = dtLastDraft && dtLastDraft.item ? dtLastDraft.item.id : null;
+  if (!draftId) return;
+  btn.disabled = true;
+  btn.textContent = 'Đang phiên âm…';
+  let d = { ok: false, error: 'lỗi' };
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/term-llm-suggestions/nemotron-draft', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
+      body: JSON.stringify({ draft_id: draftId })
+    });
+    d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+  } catch (e) { d = { ok: false, error: e.message }; }
+  dtS3SuggestCache.clear();
+  btn.disabled = false;
+  btn.textContent = d.ok ? 'Nemotron: đã phiên âm ' + d.count + ' thuật ngữ (bấm để làm mới)'
+    : 'Lỗi: ' + (d.error || 'lỗi');
+  if (d.ok) dtRenderS3();
+}
 function dtRenderS3() {
   const view = document.getElementById('dt-s3-view');
   if (!view) return;
@@ -1990,6 +2011,12 @@ function dtRenderS3() {
   head.style.cssText = 'font-size:12px;color:var(--muted);margin-bottom:6px;';
   head.textContent = 'Nguồn: bản nháp #' + dtLastDraft.item.id + ' của ' + dtCurrentId +
     ' (cùng dữ liệu với khối S2) · CHƯA DUYỆT';
+  const nb = document.createElement('button');
+  nb.className = 'btn';
+  nb.style.marginLeft = '8px';
+  nb.textContent = 'Nemotron: phiên âm cả bản nháp này';
+  nb.addEventListener('click', () => dtS3NemoDraft(nb));
+  head.append(nb);
   view.append(head);
   if (p.status !== 'ok') {
     const e = document.createElement('div');
@@ -2018,7 +2045,7 @@ function dtRenderS3() {
   table.style.cssText = 'width:100%;border-collapse:collapse;font-size:13px;';
   const thead = document.createElement('thead');
   const hr = document.createElement('tr');
-  for (const label of ['Nguyên văn (Hán)', 'Dịch đề xuất', 'Codex', 'Claude', 'Nemotron', 'Trạng thái', 'Xác minh']) {
+  for (const label of ['Nguyên văn (Hán)', 'Ernie', 'Nemotron', 'Claude', 'Codex', 'Xác minh']) {
     const th = document.createElement('th');
     th.scope = 'col';
     th.style.cssText = 'text-align:left;border-bottom:1px solid var(--line);padding:4px 6px;';
@@ -2040,20 +2067,18 @@ function dtRenderS3() {
     codexTd.textContent = '';
     claudeTd.textContent = 'chưa cấu hình';
     nemoTd.textContent = '…';
-    const cells = [r.han, r.vi, null, null, null, r.st];
+    const cells = [r.han, r.vi];
     cells.forEach((txt, i) => {
-      if (i === 2) { tr.append(codexTd); return; }
-      if (i === 3) { tr.append(claudeTd); return; }
-      if (i === 4) { tr.append(nemoTd); return; }
       const td = document.createElement('td');
       td.style.cssText = 'padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top;' +
         (i === 0 ? 'font-family:"Noto Serif TC",serif;' : '') +
-        (i === 5 && r.st === 'mơ hồ' ? 'color:#fbbf24;' : '') +
-        (i === 5 && r.st === 'vi phạm glossary' ? 'color:#f87171;' : '') +
-        (i === 5 && r.st === 'đã xác minh' ? 'color:#94a3b8;' : '');
+        (i === 1 && r.st === 'mơ hồ' ? 'color:#fbbf24;' : '') +
+        (i === 1 && r.st === 'vi phạm glossary' ? 'color:#f87171;' : '') +
+        (i === 1 && r.st === 'đã xác minh' ? 'color:#94a3b8;' : '');
       td.textContent = txt;
       tr.append(td);
     });
+    tr.append(nemoTd, claudeTd, codexTd);
     const key = String(r.han || '');
     if (!pending.has(key)) pending.set(key, []);
     pending.get(key).push({ codex: codexTd, claude: claudeTd, nemotron: nemoTd });
@@ -2078,7 +2103,6 @@ function dtRenderS3() {
     dtS3LoadSuggest(han).then(res => {
       for (const cells of cellList) {
         dtS3ApplySuggest(cells, res, han);
-        dtS3AddNemoButton(cells, res, han);
       }
     });
   }

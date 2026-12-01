@@ -24997,6 +24997,75 @@ def _term_llm_items(conn, han):
     return items
 
 
+@app.route('/daoanh/api/admin/term-llm-suggestions/nemotron-draft', methods=['POST'])
+def api_admin_term_llm_nemotron_draft():
+    """POST {draft_id} — Nemotron đọc TOÀN BỘ Hán văn của bản nháp, dịch nội bộ trong ngữ cảnh,
+    và chỉ trả danh sách thuật ngữ + phiên âm. KHÔNG trả/lưu bản dịch đầy đủ. Đúng 1 lần gọi model/bản nháp."""
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    try:
+        draft_id = int(body.get('draft_id'))
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'error': 'draft_id không hợp lệ'}), 400
+    conn = get_db_connection()
+    try:
+        conn.execute(_TERM_LLM_DDL)
+        conn.execute(_TERM_LLM_IDX)
+        row = conn.execute("SELECT id, han FROM openrouter_draft WHERE id=?", (draft_id,)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return jsonify({'ok': False, 'error': 'Không có bản nháp'}), 404
+    src = (row['han'] or '').strip()
+    if not src:
+        return jsonify({'ok': False, 'error': 'Bản nháp không có Hán văn'}), 400
+    prompt = (
+        "Bạn là chuyên gia Hán-Việt Phật học. Đọc toàn bộ đoạn Hán văn dưới đây và dịch nó trong ngữ cảnh "
+        "(dùng nội bộ, KHÔNG xuất bản dịch). Sau đó CHỈ trả về một mảng JSON, mỗi phần tử gồm: "
+        "\"han\" (chuỗi Hán đúng như trong văn bản), \"vi_ngu_canh\" (cách dịch trong ngữ cảnh), "
+        "\"phien_am\" (phiên âm Hán-Việt). Chỉ liệt kê thuật ngữ, tên riêng, địa danh, niên hiệu, tên sách. "
+        "Không thêm chữ nào ngoài mảng JSON.\n\nHán văn:\n" + src)
+    import openrouter_client as _orc
+    try:
+        text, model = _orc.chat(prompt, timeout=180)
+    except _orc.OpenRouterError as e:
+        return jsonify({'ok': False, 'error': str(e)}), 502
+    import re as _re
+    m = _re.search(r'\[.*\]', text or '', _re.S)
+    try:
+        items = json.loads(m.group(0)) if m else None
+    except ValueError:
+        items = None
+    if not isinstance(items, list):
+        return jsonify({'ok': False, 'error': 'Nemotron trả sai định dạng JSON'}), 502
+    now = datetime.now().isoformat()
+    saved = 0
+    conn = get_db_connection()
+    try:
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            han = str(it.get('han') or '').strip()
+            vi = str(it.get('vi_ngu_canh') or '').strip()
+            pa = str(it.get('phien_am') or '').strip()
+            if not han or not (vi or pa):
+                continue
+            conn.execute(
+                "INSERT INTO term_llm_suggestion (han, llm, model, suggestion, status, error, created_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (han, 'nemotron', model, (vi + ' · ' + pa) if (vi and pa) else (vi or pa), 'ok', None, now))
+            saved += 1
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
+    return jsonify({'ok': True, 'draft_id': draft_id, 'count': saved, 'model': model})
+
+
 @app.route('/daoanh/api/admin/term-llm-suggestions', methods=['GET'])
 def api_admin_term_llm_suggestions_get():
     """GET ?han=... — gợi ý đã lưu cho 1 thuật ngữ. Chỉ đọc. Không yêu cầu thuật ngữ có trong glossary."""
