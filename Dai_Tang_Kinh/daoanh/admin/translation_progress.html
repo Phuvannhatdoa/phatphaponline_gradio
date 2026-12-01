@@ -1992,6 +1992,39 @@ async function dtS3RequestNemo(han, cells, btn) {
   dtS3AddNemoButton(cells, res, han);
   if (!d.ok) cells.nemotron.append(' · ' + String(d.error || 'lỗi'));
 }
+function dtS3PhienAm(s) {
+  // Nemotron lưu 'nghĩa · phiên âm' (app.py nemotron-draft); Codex lưu chỉ phiên âm.
+  const t = String(s || '');
+  const i = t.lastIndexOf(' · ');
+  return (i >= 0 ? t.slice(i + 3) : t).trim();
+}
+function dtS3UseBtn(cell, han, candidate) {
+  // Nút 'Dùng âm này': chỉ khi Admin bấm mới khóa âm đó làm CHÍNH THỨC trong glossary.
+  if (!candidate) return;
+  const b = document.createElement('button');
+  b.className = 'btn'; b.style.cssText = 'margin-top:4px;font-size:12px;';
+  b.textContent = 'Dùng âm này';
+  b.addEventListener('click', () => dtS3UseSuggestion(han, candidate, b));
+  cell.append(document.createElement('br'), b);
+}
+async function dtS3UseSuggestion(han, candidate, btn) {
+  if (!confirm('Dùng "' + candidate + '" làm ÂM CHÍNH THỨC cho "' + han + '"?\n' +
+    'Sẽ khóa vào glossary. Các lần dịch ID khác sau sẽ dùng âm này.')) return;
+  btn.disabled = true;
+  btn.textContent = 'Đang khóa…';
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/glossary-verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
+      body: JSON.stringify({ term_zh: han, term_vi: candidate })
+    });
+    const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+    if (!d.ok) { btn.disabled = false; btn.textContent = 'Lỗi: ' + (d.error || 'lỗi'); return; }
+    const other = d.other_locked_vi || [];
+    btn.textContent = 'Đã khóa: ' + candidate + ' (#' + d.glossary_id + ')' +
+      (other.length ? ' · Hán này còn âm khác đã khóa: ' + other.join(', ') : '');
+  } catch (e) { btn.disabled = false; btn.textContent = 'Lỗi: ' + e.message; }
+}
 function dtS3ApplySuggest(cells, res, han) {
   // Codex để trống. Claude chưa cấu hình. Nemotron: suggestion đã lưu / — khi empty / lỗi khi error.
   cells.claude.textContent = 'chưa cấu hình';
@@ -2003,9 +2036,11 @@ function dtS3ApplySuggest(cells, res, han) {
   const nemo = items.find(it => it && it.llm === 'nemotron');
   const cdx = items.find(it => it && it.llm === 'codex');
   cells.codex.textContent = cdx && cdx.suggestion ? String(cdx.suggestion) : '—';
+  if (cdx && cdx.suggestion) dtS3UseBtn(cells.codex, han, dtS3PhienAm(cdx.suggestion));
   if (!nemo) { cells.nemotron.textContent = '—'; return; }
   if (nemo.status === 'ok') {
     cells.nemotron.textContent = nemo.suggestion ? String(nemo.suggestion) : '—';
+    if (nemo.suggestion) dtS3UseBtn(cells.nemotron, han, dtS3PhienAm(nemo.suggestion));
   } else if (nemo.status === 'error') {
     cells.nemotron.textContent = 'Lỗi: ' + String(nemo.error || 'lỗi');
   } else if (nemo.status === 'empty') {
