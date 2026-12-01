@@ -2034,14 +2034,90 @@ async function dtS3NemoDraft(btn) {
     : 'Lỗi: ' + (d.error || 'lỗi');
   if (d.ok) dtRenderS3();
 }
+const DT_S2_LLMS = [
+  { key: 'nemotron', label: 'Nemotron', route: 'term-llm-suggestions/nemotron-draft', btnText: 'Nemotron: dịch cả bản nháp này' },
+  { key: 'gemini', label: 'Gemini', route: 'gemini-draft', btnText: 'Gemini: dịch cả bản nháp này' },
+  { key: 'groq', label: 'Groq', route: 'groq-draft', btnText: 'Groq: dịch cả bản nháp này' }
+];
+function dtS2Keywords(p) {
+  // Từ khóa = các thuật ngữ đang hiện ở S3 (chưa xác minh + mơ hồ + đã xác minh), lấy phần Việt.
+  const seen = new Set();
+  const out = [];
+  for (const r of dtS3Rows(p)) {
+    for (const part of String(r.vi || '').split(' | ')) {
+      const k = part.trim();
+      if (k.length < 2 || seen.has(k.toLowerCase())) continue;
+      seen.add(k.toLowerCase());
+      out.push(k);
+    }
+  }
+  return out;
+}
+function dtS2Mark(text, kws) {
+  // Tô VÀNG mọi lần xuất hiện của từ khóa (không phân biệt hoa thường). An toàn: dùng DOM, không innerHTML.
+  const frag = document.createDocumentFragment();
+  const list = kws.slice().sort((x, y) => y.length - x.length);
+  if (!text || !list.length) { frag.append(text || ''); return frag; }
+  const re = new RegExp('(' + list.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
+  text.split(re).forEach((part, i) => {
+    if (!part) return;
+    if (i % 2 === 1) {
+      const m = document.createElement('mark');
+      m.textContent = part;
+      m.style.cssText = 'background:#fde68a;color:#111;border-radius:2px;padding:0 2px;';
+      frag.append(m);
+    } else {
+      frag.append(part);
+    }
+  });
+  return frag;
+}
+function dtS2FillAlt(out, text, kws) {
+  out.replaceChildren();
+  out.append(dtS2Mark(text, kws));
+  const low = text.toLowerCase();
+  const missing = kws.filter(k => !low.includes(k.toLowerCase()));
+  if (!missing.length) return;
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'margin-top:8px;font-size:12px;';
+  const h = document.createElement('div');
+  h.textContent = 'Khác Ernie (tra lại ở S3):';
+  wrap.append(h);
+  for (const k of missing) {
+    const chip = document.createElement('span');
+    chip.textContent = k;
+    chip.style.cssText = 'display:inline-block;margin:2px 4px 2px 0;background:#fecaca;color:#7f1d1d;border-radius:3px;padding:0 4px;';
+    wrap.append(chip);
+  }
+  out.append(wrap);
+}
+async function dtFillAlt(draftId, cell, kws) {
+  const out = cell.body;
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/draft-alt?draft_id=' + encodeURIComponent(draftId) +
+      '&llm=' + encodeURIComponent(cell.L.key), { headers: { 'X-Session-Token': token() } });
+    const d = await r.json().catch(() => ({ ok: false }));
+    if (d.ok && d.found) {
+      dtS2FillAlt(out, String(d.translation || ''), kws);
+      cell.btn.disabled = true;
+      cell.btn.textContent = cell.L.label + ': đã có bản dịch';
+    } else if (d.ok) {
+      out.textContent = 'Chưa có bản dịch ' + cell.L.label + '. Bấm nút bên dưới.';
+    } else {
+      out.textContent = 'Lỗi: ' + (d.error || 'lỗi');
+    }
+  } catch (e) { out.textContent = 'Lỗi: ' + e.message; }
+}
 async function dtRenderCompare() {
-  // S2: ba bản dịch song song — Ernie (bản nháp) | Nemotron | Gemini. Chỉ hiển thị.
+  // S2: Ernie | Nemotron | Gemini | Groq. Mở S2 chỉ ĐỌC kết quả đã lưu; LLM chỉ chạy khi bấm.
+  // Có bản dịch thì nút bị khóa. Từ khóa Ernie: vàng = có trong bản LLM; đỏ = bản LLM không có (tra S3).
   const box = document.getElementById('dt-compare');
   if (!box) return;
   box.replaceChildren();
   if (!(dtLastDraft && dtCurrentId && dtLastDraft.id === dtCurrentId)) return;
   const p = dtLastDraft.item.payload || {};
   const draftId = dtLastDraft.item.id;
+  const kws = dtS2Keywords(p);
   const grid = document.createElement('div');
   grid.style.cssText = 'display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;';
   const mkCol = (title) => {
@@ -2056,34 +2132,21 @@ async function dtRenderCompare() {
     return { col: c, body: b };
   };
   const E = mkCol('Ernie · bản nháp #' + draftId);
-  E.body.textContent = String(p.draft_highlighted || p.draft_raw || '');
-  const N = mkCol('Nemotron · dịch cả đoạn');
-  const G = mkCol('Gemini · dịch cả đoạn');
-  const H = mkCol('Groq · dịch cả đoạn');
-  N.body.textContent = 'Đang tải…';
-  G.body.textContent = 'Đang tải…';
-  H.body.textContent = 'Đang tải…';
-  const nb = document.createElement('button');
-  nb.className = 'btn'; nb.style.marginTop = '8px';
-  nb.textContent = 'Nemotron: dịch cả bản nháp này';
-  nb.addEventListener('click', () => dtS2AltDraft(nb, N.body, 'term-llm-suggestions/nemotron-draft', 'Nemotron'));
-  N.col.append(nb);
-  const gb = document.createElement('button');
-  gb.className = 'btn'; gb.style.marginTop = '8px';
-  gb.textContent = 'Gemini: dịch cả bản nháp này';
-  gb.addEventListener('click', () => dtS2AltDraft(gb, G.body, 'gemini-draft', 'Gemini'));
-  const hb = document.createElement('button');
-  hb.className = 'btn'; hb.style.marginTop = '8px';
-  hb.textContent = 'Groq: dịch cả bản nháp này';
-  hb.addEventListener('click', () => dtS2AltDraft(hb, H.body, 'groq-draft', 'Groq'));
-  H.col.append(hb);
-  G.col.append(gb);
-  grid.append(E.col, N.col, G.col, H.col);
+  E.body.append(dtS2Mark(String(p.draft_highlighted || p.draft_raw || ''), kws));
+  const cells = {};
+  for (const L of DT_S2_LLMS) {
+    const c = mkCol(L.label + ' · dịch cả đoạn');
+    c.body.textContent = 'Đang tải…';
+    const b = document.createElement('button');
+    b.className = 'btn'; b.style.marginTop = '8px'; b.textContent = L.btnText;
+    b.addEventListener('click', () => dtS2AltDraft(b, c.body, L.route, L.label));
+    c.col.append(b);
+    cells[L.key] = { col: c.col, body: c.body, btn: b, L: L };
+  }
+  grid.append(E.col, cells.nemotron.col, cells.gemini.col, cells.groq.col);
   box.append(grid);
   box.append(dtAltBatchBar());
-  await dtLoadAlt(draftId, 'nemotron', N.body, 'Chưa có bản dịch Nemotron. Bấm nút bên dưới.');
-  await dtLoadAlt(draftId, 'gemini', G.body, 'Chưa có bản dịch Gemini. Bấm nút bên dưới.');
-  await dtLoadAlt(draftId, 'groq', H.body, 'Chưa có bản dịch Groq. Bấm nút bên dưới.');
+  await Promise.all(DT_S2_LLMS.map(L => dtFillAlt(draftId, cells[L.key], kws)));
 }
 function dtAltBatchBar() {
   const bar = document.createElement('div');
