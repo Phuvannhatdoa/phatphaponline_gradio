@@ -2818,8 +2818,24 @@ async function dtDecideDraft(decision) {
   if (!dtApprovalDraft) return;
   const reason = (document.getElementById('dt-ap-reason').value || '').trim() || null;
   const { status, d } = await dtApiPost('/daoanh/api/admin/draft-decision/' + dtApprovalDraft.id, { decision, reason });
-  if (d.ok) dtApproveMsg('Đã ghi quyết định ' + decision + ' cho bản nháp #' + dtApprovalDraft.id + ' (decision_id ' + d.decision_id + ')');
-  else dtApproveMsg('Lỗi quyết định bản nháp (HTTP ' + status + '): ' + (d.error || ''), true);
+  if (!d.ok) { dtApproveMsg('Lỗi quyết định bản nháp (HTTP ' + status + '): ' + (d.error || ''), true); return; }
+  const id = dtApprovalDraft.id;
+  if (decision !== 'accept') {
+    dtApproveMsg('Đã từ chối bản nháp #' + id + ' (decision_id ' + d.decision_id + ')');
+    dtSetDraftButtons(false);
+    dtS8Refresh();
+    return;
+  }
+  // DUYỆT = ghi quyết định accept + lưu vào DB làm bản dịch chính thức (một bước).
+  dtApproveMsg('Đã ghi quyết định duyệt (decision_id ' + d.decision_id + '). Đang lưu vào DB…');
+  const pub = await dtApiPost('/daoanh/api/admin/official-translation/publish', { draft_id: id });
+  if (pub.d.ok) {
+    dtApproveMsg('Đã DUYỆT và LƯU VÀO DB làm bản dịch chính thức của ' + dtCurrentId + ' (bản #' + pub.d.id + '). Xem tại person.html.');
+    dtSetDraftButtons(false);
+  } else {
+    dtApproveMsg('Quyết định đã ghi nhưng LƯU DB lỗi (HTTP ' + pub.status + '): ' + (pub.d.error || '') + '. Bấm DUYỆT BẢN NHÁP lại để thử lưu.', true);
+  }
+  dtS8Refresh();
 }
 document.getElementById('dt-ap-accept').addEventListener('click', () => dtDecideDraft('accept'));
 document.getElementById('dt-ap-reject').addEventListener('click', () => dtDecideDraft('reject'));
@@ -3060,29 +3076,25 @@ async function dtS8Refresh() {
   box.textContent = 'Bản nháp #' + dtApprovalDraft.id + ' · trạng thái: ' + (st || '?') + ' · ' +
     (last ? ('quyết định gần nhất: ' + last.decision + ' (' + last.decided_by + ', ' + dtShort(last.decided_at) + ')') : 'chưa có quyết định') +
     '. Chờ Admin quyết định; không có duyệt tự động.';
-  if (last && last.decision === 'accept') {
-    const pb = document.createElement('button');
-    pb.id = 'dt-s8-pub'; pb.className = 't50-btn-run'; pb.style.marginTop = '6px';
-    pb.textContent = 'Xuất bản làm bản dịch chính thức (bản nháp #' + dtApprovalDraft.id + ')';
-    pb.addEventListener('click', () => dtS8Publish(dtApprovalDraft.id, pb));
-    box.parentNode.insertBefore(pb, box.nextSibling);
+  const pl = dtApprovalDraft.payload || {};
+  const pending = (pl.flags || []).filter(f => !dtApprovalList.some(x => x.term_zh === f.han && !x.revoked)).length;
+  let full = document.getElementById('dt-s8-full');
+  if (!full) {
+    full = document.createElement('div');
+    full.id = 'dt-s8-full';
+    box.parentNode.insertBefore(full, box.nextSibling);
   }
+  full.replaceChildren();
+  const h = document.createElement('div');
+  h.style.cssText = 'font-size:12px;color:var(--muted);margin:8px 0 4px;';
+  h.textContent = 'Bản dịch đầy đủ (bản nháp #' + dtApprovalDraft.id + ')' +
+    (pending ? ' · thuật ngữ CHƯA duyệt: ' + pending + ' — kiểm tra trước khi duyệt' : ' · mọi thuật ngữ highlight đã có bản duyệt');
+  const body = document.createElement('div');
+  body.style.cssText = 'white-space:pre-wrap;font-size:14px;line-height:1.7;border:1px solid var(--line);border-radius:6px;padding:10px;';
+  const txt = String(pl.draft_raw || pl.draft_highlighted || '');
+  body.textContent = txt || 'Chưa có nội dung dịch.';
+  full.append(h, body);
 }
-async function dtS8Publish(draftId, btn) {
-  if (!confirm('Xuất bản bản nháp #' + draftId + ' làm BẢN DỊCH CHÍNH THỨC của ' + dtCurrentId + '?\n' +
-    'Thay bản chính thức đang hiệu lực (nếu có). Có thể gỡ sau. Không tự khóa glossary.')) return;
-  btn.disabled = true; btn.textContent = 'Đang xuất bản…';
-  try {
-    const r = await fetch(API + '/daoanh/api/admin/official-translation/publish', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
-      body: JSON.stringify({ draft_id: draftId })
-    });
-    const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
-    if (d.ok) btn.textContent = 'Đã xuất bản (#' + d.id + '). Xem tại person.html?id=' + d.person_id;
-    else { btn.disabled = false; btn.textContent = 'Lỗi: ' + (d.error || 'lỗi'); }
-  } catch (e) { btn.disabled = false; btn.textContent = 'Lỗi: ' + e.message; }
-}
-
 /* Gọi deep-link SAU KHI toàn bộ const/let của các tab đã được khởi tạo (tránh TDZ). */
 openTabFromLocation();
 /* ══════════════════════════════════════════
