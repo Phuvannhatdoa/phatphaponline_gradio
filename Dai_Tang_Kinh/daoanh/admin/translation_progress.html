@@ -2004,6 +2004,7 @@ function dtS3UseBtn(cell, han, candidate) {
   const b = document.createElement('button');
   b.className = 'btn'; b.style.cssText = 'margin-top:4px;font-size:12px;';
   b.textContent = 'Dùng âm này';
+  b.dataset.cand = candidate;
   b.addEventListener('click', () => dtS3UseSuggestion(han, candidate, b));
   cell.append(document.createElement('br'), b);
 }
@@ -2405,6 +2406,25 @@ async function dtLexOpen(han, vi) {
     }
   } catch (e) { st.textContent = 'Lỗi: ' + e.message; }
 }
+async function dtS3ApplyLocked() {
+  // Trạng thái 'đã khóa' lấy từ glossary (is_locked=1), để F5 vẫn đúng. Chỉ đọc.
+  const trs = Array.from(document.querySelectorAll('#dt-s3-view tbody tr[data-han]'));
+  if (!trs.length) return;
+  const hans = [...new Set(trs.map(x => x.dataset.han))];
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/glossary-locked?han=' + encodeURIComponent(hans.join(',')),
+      { headers: { 'X-Session-Token': token() } });
+    const d = await r.json().catch(() => ({ ok: false }));
+    if (!d.ok) return;
+    for (const tr of trs) {
+      const locked = d.locked[tr.dataset.han] || [];
+      if (locked.includes(tr.dataset.vi)) tr.lastElementChild.textContent = 'Đã khóa ✓';
+      tr.querySelectorAll('button[data-cand]').forEach(b => {
+        if (locked.includes(b.dataset.cand)) { b.disabled = true; b.textContent = 'Đã khóa: ' + b.dataset.cand; }
+      });
+    }
+  } catch (e) { /* giữ nguyên hiển thị nếu lỗi mạng */ }
+}
 function dtRenderS3() {
   dtRenderCompare();
   const view = document.getElementById('dt-s3-view');
@@ -2485,6 +2505,7 @@ function dtRenderS3() {
       tr.append(td);
     });
     tr.append(nemoTd, claudeTd, codexTd);
+    tr.dataset.han = String(r.han || ''); tr.dataset.vi = String(r.vi || '');
     const key = String(r.han || '');
     if (!pending.has(key)) pending.set(key, []);
     pending.get(key).push({ codex: codexTd, claude: claudeTd, nemotron: nemoTd });
@@ -2512,13 +2533,12 @@ function dtRenderS3() {
   table.append(tbody);
   wrap.append(table);
   view.append(wrap);
-  for (const [han, cellList] of pending.entries()) {
+  Promise.all(Array.from(pending.entries()).map(([han, cellList]) =>
     dtS3LoadSuggest(han).then(res => {
       for (const cells of cellList) {
         dtS3ApplySuggest(cells, res, han);
       }
-    });
-  }
+    }))).then(() => dtS3ApplyLocked());
 }
 async function dtVerifyTerm(han, vi, btn, cell) {
   // Admin bấm xác minh: ghi translation_glossary với is_locked=1. Không tự động.
