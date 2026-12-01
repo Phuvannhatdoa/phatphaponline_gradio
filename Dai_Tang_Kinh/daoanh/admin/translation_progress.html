@@ -2024,6 +2024,7 @@ async function dtS3UseSuggestion(han, candidate, btn) {
     const other = d.other_locked_vi || [];
     btn.textContent = 'Đã khóa: ' + candidate + ' (#' + d.glossary_id + ')' +
       (other.length ? ' · Hán này còn âm khác đã khóa: ' + other.join(', ') : '');
+    dtS3ApplyLocked();
   } catch (e) { btn.disabled = false; btn.textContent = 'Lỗi: ' + e.message; }
 }
 function dtS3ApplySuggest(cells, res, han) {
@@ -2418,11 +2419,14 @@ async function dtS3ApplyLocked() {
     if (!d.ok) return;
     for (const tr of trs) {
       const locked = d.locked[tr.dataset.han] || [];
-      if (locked.includes(tr.dataset.vi)) tr.lastElementChild.textContent = 'Đã khóa ✓';
+      if (locked.includes(tr.dataset.vi)) { tr.lastElementChild.textContent = 'Đã khóa ✓'; tr.dataset.locked = '1'; }
       tr.querySelectorAll('button[data-cand]').forEach(b => {
         if (locked.includes(b.dataset.cand)) { b.disabled = true; b.textContent = 'Đã khóa: ' + b.dataset.cand; }
       });
     }
+    // Từ đã khóa xuống dưới; từ cần xác minh ở trên (giữ thứ tự tương đối).
+    const tb = document.querySelector('#dt-s3-view tbody');
+    if (tb) trs.filter(x => x.dataset.locked === '1').forEach(x => tb.appendChild(x));
   } catch (e) { /* giữ nguyên hiển thị nếu lỗi mạng */ }
 }
 function dtRenderS3() {
@@ -2555,6 +2559,7 @@ async function dtVerifyTerm(han, vi, btn, cell) {
     const other = d.other_locked_vi || [];
     cell.textContent = 'Đã khóa (#' + d.glossary_id + ')' +
       (other.length ? ' · Hán này còn âm khác đã khóa: ' + other.join(', ') + ' → lần 2 sẽ đánh dấu để Admin chọn' : '');
+  dtS3ApplyLocked();
   } catch (e) { btn.disabled = false; cell.textContent = 'Lỗi: ' + e.message; }
 }
 let dtBatchRunning = false, dtBatchStopReq = false;
