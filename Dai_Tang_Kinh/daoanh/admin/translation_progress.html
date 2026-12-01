@@ -2073,23 +2073,105 @@ function dtS2Mark(text, kws) {
   });
   return frag;
 }
-function dtS2FillAlt(out, text, kws) {
+const DT_S2_AMBER = '#fbbf24';
+const DT_S2_RED = '#f87171';
+function dtS2Words(text) {
+  // Từ = cụm không khoảng trắng, bỏ dấu câu đầu/cuối, chữ thường để so sánh.
+  const out = [];
+  const re = /\S+/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    out.push({ w: m[0].toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''), s: m.index, e: m.index + m[0].length });
+  }
+  return out;
+}
+function dtS2KwSpans(text, kws) {
+  // Vị trí ký tự của mọi lần xuất hiện từ khóa (không phân biệt hoa thường), theo thứ tự xuất hiện.
+  const list = kws.slice().sort((x, y) => y.length - x.length);
+  if (!text || !list.length) return [];
+  const re = new RegExp('(' + list.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
+  const spans = [];
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (!m[0].length) { re.lastIndex++; continue; }
+    spans.push({ s: m.index, e: m.index + m[0].length });
+  }
+  return spans;
+}
+function dtS2Paint(text, ranges) {
+  // Vẽ văn bản; ranges đã sắp theo vị trí, không chồng nhau. CHỈ đổi màu chữ, không nền.
+  const frag = document.createDocumentFragment();
+  let pos = 0;
+  for (const r of ranges) {
+    if (r.s < pos) continue;
+    if (r.s > pos) frag.append(text.slice(pos, r.s));
+    const sp = document.createElement('span');
+    sp.textContent = text.slice(r.s, r.e);
+    sp.style.color = r.color;
+    sp.style.fontWeight = '600';
+    frag.append(sp);
+    pos = r.e;
+  }
+  if (pos < text.length) frag.append(text.slice(pos));
+  return frag;
+}
+function dtS2ErnieFrag(text, kws) {
+  return dtS2Paint(text, dtS2KwSpans(text, kws).map(sp => ({ s: sp.s, e: sp.e, color: DT_S2_AMBER })));
+}
+function dtS2Lcs(a, b) {
+  // Căn chỉnh theo từ: cặp [i, j] trùng nhau theo thứ tự (LCS).
+  const n = a.length, m = b.length;
+  const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const pairs = [];
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) { pairs.push([i, j]); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+    else j++;
+  }
+  return pairs;
+}
+function dtS2Compare(ernieRaw, altText, kws) {
+  // Trả về các vùng màu cho bản LLM.
+  //  - Từ khóa Ernie có trong bản LLM (cùng vị trí căn chỉnh) -> VÀNG.
+  //  - Đoạn bản LLM đối ứng với một từ khóa Ernie bị dịch khác -> ĐỎ.
+  const eT = dtS2Words(ernieRaw);
+  const aT = dtS2Words(altText);
+  const eSpans = dtS2KwSpans(ernieRaw, kws);
+  const eKw = eT.map(t => eSpans.some(sp => t.s < sp.e && t.e > sp.s));
+  const pairs = dtS2Lcs(eT.map(t => t.w), aT.map(t => t.w));
+  const color = new Array(aT.length).fill(null);
+  const seq = [[-1, -1]].concat(pairs, [[eT.length, aT.length]]);
+  for (let k = 0; k + 1 < seq.length; k++) {
+    const pi = seq[k][0], pj = seq[k][1], ni = seq[k + 1][0], nj = seq[k + 1][1];
+    let hasKw = false;
+    for (let i = pi + 1; i < ni; i++) { if (eKw[i]) { hasKw = true; break; } }
+    if (hasKw) for (let j = pj + 1; j < nj; j++) color[j] = DT_S2_RED;
+  }
+  for (const [i, j] of pairs) { if (eKw[i]) color[j] = DT_S2_AMBER; }
+  const ranges = [];
+  aT.forEach((t, j) => { if (color[j]) ranges.push({ s: t.s, e: t.e, color: color[j] }); });
+  return ranges;
+}
+function dtS2FillAlt(out, text, kws, ernieRaw) {
   out.replaceChildren();
-  out.append(dtS2Mark(text, kws));
+  out.append(dtS2Paint(text, dtS2Compare(ernieRaw || '', text, kws)));
   const low = text.toLowerCase();
   const missing = kws.filter(k => !low.includes(k.toLowerCase()));
   if (!missing.length) return;
   const wrap = document.createElement('div');
   wrap.style.cssText = 'margin-top:8px;font-size:12px;';
   const h = document.createElement('div');
-  h.textContent = 'Khác Ernie (tra lại ở S3):';
-  wrap.append(h);
-  for (const k of missing) {
-    const chip = document.createElement('span');
-    chip.textContent = k;
-    chip.style.cssText = 'display:inline-block;margin:2px 4px 2px 0;background:#fecaca;color:#7f1d1d;border-radius:3px;padding:0 4px;';
-    wrap.append(chip);
-  }
+  h.textContent = 'Từ khóa Ernie không thấy trong bản này (tra lại ở S3):';
+  const chips = document.createElement('div');
+  chips.style.cssText = 'color:' + DT_S2_RED + ';';
+  chips.textContent = missing.join(' · ');
+  wrap.append(h, chips);
   out.append(wrap);
 }
 async function dtFillAlt(draftId, cell, kws) {
@@ -2099,7 +2181,7 @@ async function dtFillAlt(draftId, cell, kws) {
       '&llm=' + encodeURIComponent(cell.L.key), { headers: { 'X-Session-Token': token() } });
     const d = await r.json().catch(() => ({ ok: false }));
     if (d.ok && d.found) {
-      dtS2FillAlt(out, String(d.translation || ''), kws);
+      dtS2FillAlt(out, String(d.translation || ''), kws, cell.ernie);
       cell.btn.disabled = true;
       cell.btn.textContent = cell.L.label + ': đã có bản dịch';
     } else if (d.ok) {
@@ -2133,7 +2215,7 @@ async function dtRenderCompare() {
     return { col: c, body: b };
   };
   const E = mkCol('Ernie · bản nháp #' + draftId);
-  E.body.append(dtS2Mark(String(p.draft_highlighted || p.draft_raw || ''), kws));
+  E.body.append(dtS2ErnieFrag(String(p.draft_highlighted || p.draft_raw || ''), kws));
   const cells = {};
   for (const L of DT_S2_LLMS) {
     const c = mkCol(L.label + ' · dịch cả đoạn');
@@ -2142,7 +2224,7 @@ async function dtRenderCompare() {
     b.className = 'btn'; b.style.marginTop = '8px'; b.textContent = L.btnText;
     b.addEventListener('click', () => dtS2AltDraft(b, c.body, L.route, L.label));
     c.col.append(b);
-    cells[L.key] = { col: c.col, body: c.body, btn: b, L: L };
+    cells[L.key] = { col: c.col, body: c.body, btn: b, L: L, ernie: String(p.draft_raw || '') };
   }
   grid.append(E.col, cells.nemotron.col, cells.gemini.col, cells.groq.col);
   box.append(grid);
