@@ -18487,16 +18487,22 @@ def admin_namevi_flag_list():
     mode        = request.args.get('mode', '').strip()          # 'xcm' = tab Xác Minh
     filter_param = request.args.get('filter', '').strip()       # 'rejected' = chỉ đã Reject (—)
     offset      = (page - 1) * per_page
+    # include_dila_only=1 (tab Xác Minh): cũng liệt kê người chỉ có DILA (chưa có dòng TTL).
+    dila_only   = request.args.get('include_dila_only', '').strip() == '1' and filter_param != 'rejected'
 
     try:
         conn = get_db()
 
         # Điều kiện cơ bản: TTL có name_vi, DILA có name_vi, hai bên khác nhau
-        conds = [
+        if dila_only:
+            conds = ["p.name_vi IS NOT NULL", "p.name_vi != ''",
+                     "(va.name_vi IS NULL OR va.name_vi = '' OR va.name_vi != p.name_vi)"]
+        else:
+          conds = [
             "va.name_vi IS NOT NULL", "va.name_vi != ''",
             "p.name_vi IS NOT NULL",  "p.name_vi != ''",
             "va.name_vi != p.name_vi",
-        ]
+          ]
         params = []
 
         if q:
@@ -18553,6 +18559,11 @@ def admin_namevi_flag_list():
         else:
             order_clause = "p.id"
 
+        _agg = "SELECT dila_id, MAX(name_vi) AS name_vi, MAX(status) AS status FROM vn_person_authority WHERE dila_id IS NOT NULL AND dila_id != '' GROUP BY dila_id"
+        if dila_only:
+            from_sql = f"FROM people p LEFT JOIN ({_agg}) va ON va.dila_id = p.id"
+        else:
+            from_sql = f"FROM ({_agg}) va JOIN people p ON p.id = va.dila_id"
         sql_data = f"""
             SELECT p.id AS dila_id,
                    p.name_zh,
@@ -18563,14 +18574,7 @@ def admin_namevi_flag_list():
                    va.status    AS vnpa_status,
                    ai.name_vi_ai AS ai_name_vi,
                    {codex_select}
-            FROM (
-                SELECT dila_id, MAX(name_vi) AS name_vi,
-                       MAX(status) AS status
-                FROM vn_person_authority
-                WHERE dila_id IS NOT NULL AND dila_id != ''
-                GROUP BY dila_id
-            ) va
-            JOIN people p ON p.id = va.dila_id
+            {from_sql}
             LEFT JOIN ai_person_name ai ON ai.dila_id = p.id
             {codex_join}
             WHERE {where}
@@ -18579,13 +18583,7 @@ def admin_namevi_flag_list():
         """
         sql_count = f"""
             SELECT COUNT(DISTINCT p.id)
-            FROM (
-                SELECT dila_id, MAX(name_vi) AS name_vi
-                FROM vn_person_authority
-                WHERE dila_id IS NOT NULL AND dila_id != ''
-                GROUP BY dila_id
-            ) va
-            JOIN people p ON p.id = va.dila_id
+            {from_sql}
             WHERE {where}
         """
 
