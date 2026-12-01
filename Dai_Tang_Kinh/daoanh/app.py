@@ -24714,6 +24714,13 @@ def _or_trial_person(conn, person_id):
     except sqlite3.OperationalError:
         cat_rows = []
     verified_pairs = [(r['term_zh'], r['term_vi']) for r in grows] + [(r['title_zh'], r['title_vi']) for r in cat_rows]
+    # Tên địa danh Admin đã Pass ở tab Place (vn_name_status='reviewed') cũng là đã xác minh.
+    try:
+        pl_rows = conn.execute("SELECT name_zh, name_vi FROM namevi_map_places WHERE vn_name_status='reviewed' "
+                               "AND COALESCE(name_zh,'')<>'' AND COALESCE(name_vi,'')<>''").fetchall()
+    except sqlite3.OperationalError:
+        pl_rows = []
+    verified_pairs += [(r['name_zh'], r['name_vi']) for r in pl_rows]
     hits = _ord.find_glossary_hits(_res_src, verified_pairs)
     # Quy tắc dịch: cùng bộ translation_rules status='active' mà Codex dùng (t167_gateway).
     import t167_gateway as _t167_g
@@ -25342,6 +25349,18 @@ def api_admin_glossary_locked():
             pass
         finally:
             conn2.close()
+    if hans:
+        conn3 = get_db_connection()
+        try:
+            q3 = ','.join('?' * len(hans))
+            for r in conn3.execute("SELECT name_zh, name_vi FROM namevi_map_places "
+                                   "WHERE vn_name_status='reviewed' AND COALESCE(name_vi,'')<>'' "
+                                   "AND name_zh IN (" + q3 + ")", hans).fetchall():
+                cp.setdefault(r['name_zh'], []).append(r['name_vi'])
+        except sqlite3.Error:
+            pass
+        finally:
+            conn3.close()
     return jsonify({'ok': True, 'locked': out, 'catalog_passed': cp})
 
 
