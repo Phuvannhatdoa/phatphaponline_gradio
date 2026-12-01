@@ -33,6 +33,7 @@
 <div class="min-h-screen p-4 md:p-6 max-w-[1440px] mx-auto">
 
   <div id="loading" class="text-slate-600 mono text-sm mt-20 text-center animate-pulse">Đang tải…</div>
+  <div id="official-tr" hidden class="mb-6 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4"></div>
   <div id="errbox" hidden class="text-red-500/70 mono text-sm mt-20 text-center"></div>
 
   <!-- HEADER -->
@@ -168,6 +169,38 @@
 })();
 
 var personId = new URLSearchParams(location.search).get('id') || '';
+function loadOfficialTr() {
+  var box = document.getElementById('official-tr');
+  if (!box || !personId) return;
+  var tk = localStorage.getItem('admin_session') || '';
+  fetch('/daoanh/api/admin/person/' + encodeURIComponent(personId) + '/official-translation', {headers: {'X-Session-Token': tk}})
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (!d.ok || !d.item) { box.hidden = true; return; }
+      var it = d.item;
+      box.replaceChildren();
+      var h = document.createElement('div');
+      h.className = 'text-[11px] mono text-amber-400 mb-2';
+      h.textContent = 'Bản dịch chính thức · từ bản nháp #' + it.draft_id + ' · model ' + (it.model || '?') +
+        ' · duyệt bởi ' + (it.published_by || '?') + ' · ' + (it.published_at || '');
+      var body = document.createElement('div');
+      body.className = 'text-sm text-slate-200';
+      body.style.whiteSpace = 'pre-wrap';
+      body.textContent = it.text_vi || '';
+      var gb = document.createElement('button');
+      gb.className = 'mt-3 text-[11px] mono text-slate-400 border border-slate-700/50 rounded-lg px-2 py-1';
+      gb.textContent = 'Gỡ bản chính thức';
+      gb.addEventListener('click', function(){
+        if (!confirm('Gỡ bản dịch chính thức này?')) return;
+        fetch('/daoanh/api/admin/official-translation/' + it.id + '/withdraw', {method: 'POST', headers: {'X-Session-Token': tk}})
+          .then(function(r){ return r.json(); })
+          .then(function(x){ if (x.ok) loadOfficialTr(); else gb.textContent = 'Lỗi: ' + (x.error || ''); });
+      });
+      box.append(h, body, gb);
+      box.hidden = false;
+    }).catch(function(){});
+}
+loadOfficialTr();
 var _personBioZh = '';
 var _personData = null;
 var _dilaViData = null;

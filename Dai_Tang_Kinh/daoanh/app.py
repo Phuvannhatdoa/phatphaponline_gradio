@@ -25287,6 +25287,117 @@ def api_admin_glossary_locked():
     return jsonify({'ok': True, 'locked': out})
 
 
+_OFFICIAL_TR_DDL = """CREATE TABLE IF NOT EXISTS person_official_translation (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_id TEXT NOT NULL,
+    draft_id INTEGER NOT NULL,
+    decision_id INTEGER,
+    draft_hash TEXT,
+    text_vi TEXT NOT NULL,
+    model TEXT,
+    published_by TEXT,
+    published_at TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    withdrawn_by TEXT,
+    withdrawn_at TEXT)"""
+_OFFICIAL_TR_IDX = ("CREATE INDEX IF NOT EXISTS idx_pot_person ON person_official_translation "
+                    "(person_id, is_active)")
+
+
+def _official_tr_ensure(conn):
+    conn.execute(_OFFICIAL_TR_DDL)
+    conn.execute(_OFFICIAL_TR_IDX)
+
+
+@app.route('/daoanh/api/admin/official-translation/publish', methods=['POST'])
+def api_admin_official_translation_publish():
+    """POST {draft_id} — xuất bản bản nháp ĐÃ ACCEPT (S8) thành bản dịch chính thức của ID. Chỉ INSERT + đặt
+    bản cũ is_active=0. Không tự khóa glossary."""
+    import hashlib
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    try:
+        draft_id = int(body.get('draft_id'))
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'error': 'draft_id không hợp lệ'}), 400
+    conn = get_db_connection()
+    try:
+        _official_tr_ensure(conn)
+        row = conn.execute("SELECT id, person_id, draft, model, source FROM openrouter_draft WHERE id=?",
+                           (draft_id,)).fetchone()
+        if not row or row['source'] != 't531_draft':
+            return jsonify({'ok': False, 'error': 'Không tìm thấy bản nháp'}), 404
+        dec = conn.execute("SELECT decision_id, decision, draft_hash FROM openrouter_draft_decision "
+                           "WHERE draft_id=? ORDER BY decision_id DESC LIMIT 1", (draft_id,)).fetchone()
+        if not dec or dec['decision'] != 'accept':
+            return jsonify({'ok': False, 'error': 'Bản nháp chưa được accept ở S8 (quyết định mới nhất không phải accept)'}), 409
+        cur_hash = hashlib.sha256((row['draft'] or '').encode('utf-8')).hexdigest()
+        if cur_hash != dec['draft_hash']:
+            return jsonify({'ok': False, 'error': 'Nội dung bản nháp đã đổi sau khi accept; cần accept lại'}), 409
+        try:
+            payload = json.loads(row['draft'] or '{}')
+        except (TypeError, ValueError):
+            payload = {}
+        text = str(payload.get('draft_raw') or '').strip()
+        if not text:
+            return jsonify({'ok': False, 'error': 'Bản nháp không có nội dung dịch'}), 400
+        now = datetime.now().isoformat()
+        conn.execute("UPDATE person_official_translation SET is_active=0, withdrawn_by=?, withdrawn_at=? "
+                     "WHERE person_id=? AND is_active=1", (email, now, row['person_id']))
+        cur = conn.execute(
+            "INSERT INTO person_official_translation (person_id, draft_id, decision_id, draft_hash, text_vi, model, "
+            "published_by, published_at, is_active) VALUES (?,?,?,?,?,?,?,?,1)",
+            (row['person_id'], draft_id, dec['decision_id'], cur_hash, text, row['model'], email, now))
+        conn.commit()
+        return jsonify({'ok': True, 'id': cur.lastrowid, 'person_id': row['person_id'], 'draft_id': draft_id})
+    except Exception as e:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': str(e)[:200]}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/official-translation/<int:row_id>/withdraw', methods=['POST'])
+def api_admin_official_translation_withdraw(row_id):
+    """POST — gỡ bản dịch chính thức (is_active=0). Không xóa dòng."""
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    conn = get_db_connection()
+    try:
+        _official_tr_ensure(conn)
+        cur = conn.execute("UPDATE person_official_translation SET is_active=0, withdrawn_by=?, withdrawn_at=? "
+                           "WHERE id=? AND is_active=1", (email, datetime.now().isoformat(), row_id))
+        conn.commit()
+        if cur.rowcount == 0:
+            return jsonify({'ok': False, 'error': 'Không có bản đang hiệu lực để gỡ'}), 404
+        return jsonify({'ok': True, 'id': row_id})
+    except Exception as e:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': str(e)[:200]}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/person/<person_id>/official-translation', methods=['GET'])
+def api_admin_person_official_translation_get(person_id):
+    """GET — bản dịch chính thức đang hiệu lực của ID (chỉ đọc)."""
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    conn = get_db_connection()
+    try:
+        _official_tr_ensure(conn)
+        r = conn.execute("SELECT id, draft_id, text_vi, model, published_by, published_at FROM "
+                         "person_official_translation WHERE person_id=? AND is_active=1 ORDER BY id DESC LIMIT 1",
+                         (person_id,)).fetchone()
+        return jsonify({'ok': True, 'item': dict(r) if r else None})
+    finally:
+        conn.close()
+
+
 @app.route('/daoanh/api/admin/gemini-draft', methods=['POST'])
 def api_admin_gemini_draft():
     """POST {draft_id} — Gemini (model free, GEMINI_MODEL) dịch CẢ đoạn Hán văn của bản nháp.
