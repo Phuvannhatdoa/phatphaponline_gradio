@@ -25005,6 +25005,27 @@ def _term_llm_items(conn, han):
     return items
 
 
+def _s2_context_block(src):
+    """Ngữ cảnh chung cho Nemotron/Groq/Gemini dịch cả đoạn (S2): thuật ngữ ĐÃ XÁC MINH có trong văn bản
+    + quy tắc dịch active (cùng bộ với Ernie/Codex) + yêu cầu phiên âm Hán-Việt (không để Latin/Pinyin)."""
+    conn = get_db_connection()
+    try:
+        rules = _or_rules_text(conn)
+        grows = conn.execute("SELECT term_zh, term_vi FROM translation_glossary WHERE is_locked = 1").fetchall()
+    finally:
+        conn.close()
+    lines = ['- %s → %s' % (r['term_zh'], r['term_vi']) for r in grows
+             if r['term_zh'] and r['term_vi'] and r['term_zh'] in src]
+    parts = []
+    if lines:
+        parts.append('THUẬT NGỮ ĐÃ XÁC MINH (dùng đúng cách dịch này):\n' + '\n'.join(lines))
+    if rules:
+        parts.append('QUY TẮC DỊCH (bắt buộc tuân thủ):\n' + rules)
+    parts.append('Tên người, địa danh, thuật ngữ Hán: phiên âm Hán-Việt, KHÔNG để nguyên chữ Latin/Pinyin '
+                 '(ví dụ 臨濟 → Lâm Tế).')
+    return '\n\n'.join(parts) + '\n\n'
+
+
 @app.route('/daoanh/api/admin/term-llm-suggestions/nemotron-draft', methods=['POST'])
 def api_admin_term_llm_nemotron_draft():
     """POST {draft_id} — Nemotron dịch CẢ đoạn Hán văn của bản nháp (lưu bản dịch vào draft_alt, hiện ở S2),
@@ -25036,7 +25057,7 @@ def api_admin_term_llm_nemotron_draft():
         "=== BẢN DỊCH ===\n(bản dịch tiếng Việt đầy đủ)\n"
         "=== THUẬT NGỮ ===\n(một mảng JSON, mỗi phần tử gồm \"han\" (chuỗi Hán đúng như trong văn bản), "
         "\"vi_ngu_canh\" (cách dịch trong ngữ cảnh), \"phien_am\" (phiên âm Hán-Việt). "
-        "Chỉ thuật ngữ, tên riêng, địa danh, niên hiệu, tên sách.)\n\nHán văn:\n" + src)
+        "Chỉ thuật ngữ, tên riêng, địa danh, niên hiệu, tên sách.)\n\n" + _s2_context_block(src) + "Hán văn:\n" + src)
     import openrouter_client as _orc
     try:
         text, model = _orc.chat(prompt, timeout=300)
@@ -25113,7 +25134,7 @@ def api_admin_groq_draft():
     if not src:
         return jsonify({'ok': False, 'error': 'Bản nháp không có Hán văn'}), 400
     prompt = ("Bạn là chuyên gia Hán-Việt Phật học. Dịch toàn bộ đoạn Hán văn dưới đây sang tiếng Việt, "
-              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\nHán văn:\n" + src)
+              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\n" + _s2_context_block(src) + "Hán văn:\n" + src)
     import urllib.request, urllib.error
     payload = json.dumps({'model': model, 'messages': [{'role': 'user', 'content': prompt}]}).encode('utf-8')
     req = urllib.request.Request('https://api.groq.com/openai/v1/chat/completions', data=payload, method='POST',
@@ -25225,7 +25246,7 @@ def api_admin_gemini_draft():
     if not src:
         return jsonify({'ok': False, 'error': 'Bản nháp không có Hán văn'}), 400
     prompt = ("Bạn là chuyên gia Hán-Việt Phật học. Dịch toàn bộ đoạn Hán văn dưới đây sang tiếng Việt, "
-              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\nHán văn:\n" + src)
+              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\n" + _s2_context_block(src) + "Hán văn:\n" + src)
     import urllib.request, urllib.error
     url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent'
     payload = json.dumps({'contents': [{'parts': [{'text': prompt}]}]}).encode('utf-8')
