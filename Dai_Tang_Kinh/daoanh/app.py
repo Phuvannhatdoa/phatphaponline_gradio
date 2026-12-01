@@ -25087,7 +25087,7 @@ def api_admin_term_llm_nemotron_draft():
 
 @app.route('/daoanh/api/admin/draft-alt', methods=['GET'])
 def api_admin_draft_alt_get():
-    """GET ?draft_id=N — bản dịch Nemotron mới nhất của bản nháp (chỉ đọc)."""
+    """GET ?draft_id=N&llm=nemotron|gemini — bản dịch cả đoạn mới nhất của llm đó (chỉ đọc)."""
     _, err = _t531_admin_gate()
     if err:
         return err
@@ -25095,17 +25095,74 @@ def api_admin_draft_alt_get():
         draft_id = int(request.args.get('draft_id'))
     except (TypeError, ValueError):
         return jsonify({'ok': False, 'error': 'draft_id không hợp lệ'}), 400
+    llm = (request.args.get('llm') or 'nemotron').strip().lower()
+    cond = "model LIKE 'gemini:%'" if llm == 'gemini' else "model NOT LIKE 'gemini:%'"
     conn = get_db_connection()
     try:
         conn.execute(_DRAFT_ALT_DDL)
-        r = conn.execute("SELECT model, translation, created_at FROM draft_alt WHERE draft_id=? "
-                         "ORDER BY id DESC LIMIT 1", (draft_id,)).fetchone()
+        r = conn.execute("SELECT model, translation, created_at FROM draft_alt WHERE draft_id=? AND "
+                         + cond + " ORDER BY id DESC LIMIT 1", (draft_id,)).fetchone()
         if not r:
             return jsonify({'ok': True, 'found': False})
         return jsonify({'ok': True, 'found': True, 'model': r['model'], 'translation': r['translation'],
                         'created_at': r['created_at']})
     finally:
         conn.close()
+
+
+@app.route('/daoanh/api/admin/gemini-draft', methods=['POST'])
+def api_admin_gemini_draft():
+    """POST {draft_id} — Gemini (model free, GEMINI_MODEL) dịch CẢ đoạn Hán văn của bản nháp.
+    Lưu vào draft_alt (model='gemini:<tên>'). Đúng 1 lần gọi/bản nháp. Không retry."""
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    try:
+        draft_id = int(body.get('draft_id'))
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'error': 'draft_id không hợp lệ'}), 400
+    key = os.environ.get('GEMINI_API_KEY', '').strip()
+    if not key:
+        return jsonify({'ok': False, 'error': 'Thiếu GEMINI_API_KEY trong .env'}), 503
+    model = (os.environ.get('GEMINI_MODEL') or 'gemini-3.8-flash').strip()
+    conn = get_db_connection()
+    try:
+        conn.execute(_DRAFT_ALT_DDL)
+        row = conn.execute("SELECT id, han FROM openrouter_draft WHERE id=?", (draft_id,)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return jsonify({'ok': False, 'error': 'Không có bản nháp'}), 404
+    src = (row['han'] or '').strip()
+    if not src:
+        return jsonify({'ok': False, 'error': 'Bản nháp không có Hán văn'}), 400
+    prompt = ("Bạn là chuyên gia Hán-Việt Phật học. Dịch toàn bộ đoạn Hán văn dưới đây sang tiếng Việt, "
+              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\nHán văn:\n" + src)
+    import urllib.request, urllib.error
+    url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent'
+    payload = json.dumps({'contents': [{'parts': [{'text': prompt}]}]}).encode('utf-8')
+    req = urllib.request.Request(url, data=payload, method='POST',
+                                 headers={'Content-Type': 'application/json', 'x-goog-api-key': key})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            d = json.loads(r.read().decode('utf-8'))
+        text = d['candidates'][0]['content']['parts'][0]['text']
+    except urllib.error.HTTPError as e:
+        return jsonify({'ok': False, 'error': 'Gemini HTTP ' + str(e.code)}), 502
+    except Exception as e:
+        return jsonify({'ok': False, 'error': 'Gemini: ' + str(e)[:200]}), 502
+    dich = (text or '').strip()
+    if not dich:
+        return jsonify({'ok': False, 'error': 'Gemini không trả bản dịch'}), 502
+    conn = get_db_connection()
+    try:
+        conn.execute("INSERT INTO draft_alt (draft_id, model, translation, created_at) VALUES (?,?,?,?)",
+                     (draft_id, 'gemini:' + model, dich, datetime.now().isoformat()))
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({'ok': True, 'draft_id': draft_id, 'model': model})
 
 
 @app.route('/daoanh/api/admin/term-llm-suggestions', methods=['GET'])
