@@ -23121,6 +23121,15 @@ def api_person_by_id(person_id):
                 result['rules_outdated'] = _t165_is_rules_outdated(
                     cached, _lk.get('constitution_hash'))
 
+        # Bản dịch chính thức đang hiệu lực (S8 duyệt -> person_official_translation). Chỉ đọc;
+        # bọc try vì bảng có thể chưa tồn tại.
+        try:
+            _off = conn.execute("SELECT text_vi, draft_id, model, published_at FROM "
+                                "person_official_translation WHERE person_id=? AND is_active=1 "
+                                "ORDER BY id DESC LIMIT 1", (person_id,)).fetchone()
+            result['official_bio_vi'] = dict(_off) if _off else None
+        except Exception:
+            result['official_bio_vi'] = None
         # T82 Step4 — wire timeline từ vn_person_events (T79 birth/death, T81 active/floruit, T82 legacy)
         timeline = []
         rows = conn.execute(
