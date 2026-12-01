@@ -2625,6 +2625,8 @@ async function dtStatsLoad() {
     const d = await (await fetch(API + '/daoanh/api/admin/dt-stats', { headers: { 'X-Session-Token': token() } })).json();
     if (!d.ok) { box.textContent = 'Lỗi: ' + (d.error || ''); return; }
     if (!d.items.length) { box.textContent = 'Chưa có bản nháp nào.'; return; }
+    // Số [?] còn lại lớn nằm trên.
+    d.items.sort((a, b) => (Number(b.flagged) || 0) - (Number(a.flagged) || 0));
     const t = document.createElement('table');
     t.style.cssText = 'width:100%;border-collapse:collapse;font-size:13px;';
     const hr = document.createElement('tr');
