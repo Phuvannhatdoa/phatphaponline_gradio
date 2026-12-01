@@ -2232,6 +2232,61 @@ async function dtS2AltDraft(btn, outEl, route, label) {
     outEl.textContent = 'Lỗi: ' + (d.error || 'lỗi');
   }
 }
+function dtLexClose() {
+  const o = document.getElementById('dt-lex-pop');
+  if (o) o.remove();
+}
+async function dtLexOpen(han, vi) {
+  // Popup chỉ đọc: tra bảng lexicon (22 bộ từ điển). Không gọi model, không ghi DB.
+  dtLexClose();
+  const ov = document.createElement('div');
+  ov.id = 'dt-lex-pop';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;';
+  ov.addEventListener('click', (e) => { if (e.target === ov) dtLexClose(); });
+  const box = document.createElement('div');
+  box.style.cssText = 'background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:8px;max-width:760px;width:100%;max-height:80vh;overflow:auto;padding:12px 14px;font-size:13px;';
+  const top = document.createElement('div');
+  top.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;';
+  const ttl = document.createElement('div');
+  ttl.style.cssText = 'font-weight:700;';
+  ttl.textContent = 'Lexicon · ' + (han || '') + (vi ? ' · ' + vi : '');
+  const x = document.createElement('button');
+  x.className = 'btn'; x.textContent = 'Đóng'; x.addEventListener('click', dtLexClose);
+  top.append(ttl, x);
+  const st = document.createElement('div');
+  st.style.cssText = 'color:#94a3b8;margin-bottom:8px;';
+  st.textContent = 'Đang tra…';
+  const list = document.createElement('div');
+  box.append(top, st, list);
+  ov.append(box);
+  document.body.append(ov);
+  try {
+    const qs = 'han=' + encodeURIComponent(han || '') + '&vi=' + encodeURIComponent(vi || '') + '&limit=30';
+    const r = await fetch(API + '/daoanh/api/admin/lexicon-search?' + qs, { headers: { 'X-Session-Token': token() } });
+    const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+    if (!d.ok) { st.textContent = 'Lỗi: ' + (d.error || 'lỗi'); return; }
+    st.textContent = d.count
+      ? (d.count + ' mục (tối đa ' + d.limit + '). Vàng = đoạn khớp. Thứ tự: khớp đúng tên → Hán trong nghĩa → cụm Việt trong nghĩa.')
+      : 'Không có mục nào trong 22 bộ từ điển. Admin tự tra thủ công.';
+    for (const it of d.items) {
+      const item = document.createElement('div');
+      item.style.cssText = 'border-top:1px solid #334155;padding:8px 0;';
+      const head = document.createElement('div');
+      head.style.cssText = 'font-size:12px;color:#94a3b8;';
+      head.textContent = it.source + ' · ' + it.term;
+      const body = document.createElement('div');
+      body.style.cssText = 'white-space:pre-wrap;margin-top:4px;';
+      const text = String(it.definition || '');
+      const idx = it.needle ? text.toLowerCase().indexOf(String(it.needle).toLowerCase()) : -1;
+      const snip = idx >= 0
+        ? text.slice(Math.max(0, idx - 160), Math.min(text.length, idx + String(it.needle).length + 240))
+        : text.slice(0, 400);
+      body.append(dtS2Mark(snip, it.needle ? [String(it.needle)] : []));
+      item.append(head, body);
+      list.append(item);
+    }
+  } catch (e) { st.textContent = 'Lỗi: ' + e.message; }
+}
 function dtRenderS3() {
   dtRenderCompare();
   const view = document.getElementById('dt-s3-view');
@@ -2278,7 +2333,7 @@ function dtRenderS3() {
   table.style.cssText = 'width:100%;border-collapse:collapse;font-size:13px;';
   const thead = document.createElement('thead');
   const hr = document.createElement('tr');
-  for (const label of ['Nguyên văn (Hán)', 'Ernie', 'Nemotron', 'Claude', 'Codex', 'Xác minh']) {
+  for (const label of ['Nguyên văn (Hán)', 'Ernie', 'Nemotron', 'Claude', 'Codex', 'Lexicon', 'Xác minh']) {
     const th = document.createElement('th');
     th.scope = 'col';
     th.style.cssText = 'text-align:left;border-bottom:1px solid var(--line);padding:4px 6px;';
@@ -2326,6 +2381,13 @@ function dtRenderS3() {
     } else {
       vtd.textContent = '—';
     }
+    const lxTd = document.createElement('td');
+    lxTd.style.cssText = 'padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top;';
+    const lxb = document.createElement('button');
+    lxb.className = 'btn'; lxb.textContent = '?'; lxb.title = 'Tra 22 bộ từ điển (Lexicon)';
+    lxb.addEventListener('click', () => dtLexOpen(r.han, r.vi));
+    lxTd.append(lxb);
+    tr.append(lxTd);
     tr.append(vtd);
     tbody.append(tr);
   }
