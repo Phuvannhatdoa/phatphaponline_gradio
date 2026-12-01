@@ -2541,12 +2541,12 @@ function dtRenderS3() {
   table.append(tbody);
   wrap.append(table);
   view.append(wrap);
-  Promise.all(Array.from(pending.entries()).map(([han, cellList]) =>
+  Promise.allSettled(Array.from(pending.entries()).map(([han, cellList]) =>
     dtS3LoadSuggest(han).then(res => {
       for (const cells of cellList) {
         dtS3ApplySuggest(cells, res, han);
       }
-    }))).then(() => dtS3ApplyLocked());
+    }))).then(() => dtS3ApplyLocked()).catch(() => dtS3ApplyLocked());
 }
 async function dtVerifyTerm(han, vi, btn, cell) {
   // Admin bấm xác minh: ghi translation_glossary với is_locked=1. Không tự động.
