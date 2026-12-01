@@ -25267,6 +25267,26 @@ def api_admin_lexicon_search():
     return jsonify({'ok': True, 'han': han, 'vi': vi_list, 'count': len(hits), 'limit': limit, 'items': hits})
 
 
+@app.route('/daoanh/api/admin/glossary-locked', methods=['GET'])
+def api_admin_glossary_locked():
+    """GET ?han=a,b,c — các âm ĐÃ KHÓA (is_locked=1) trong translation_glossary cho từng Hán. Chỉ đọc."""
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    hans = [h.strip() for h in (request.args.get('han') or '').split(',') if h.strip()][:300]
+    out = {h: [] for h in hans}
+    if hans:
+        conn = get_db_connection()
+        try:
+            q = ','.join('?' * len(hans))
+            for r in conn.execute("SELECT term_zh, term_vi FROM translation_glossary "
+                                  "WHERE is_locked = 1 AND term_zh IN (" + q + ")", hans).fetchall():
+                out.setdefault(r['term_zh'], []).append(r['term_vi'])
+        finally:
+            conn.close()
+    return jsonify({'ok': True, 'locked': out})
+
+
 @app.route('/daoanh/api/admin/gemini-draft', methods=['POST'])
 def api_admin_gemini_draft():
     """POST {draft_id} — Gemini (model free, GEMINI_MODEL) dịch CẢ đoạn Hán văn của bản nháp.
