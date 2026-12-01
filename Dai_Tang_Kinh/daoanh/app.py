@@ -24965,7 +24965,7 @@ _DRAFT_ALT_DDL = """CREATE TABLE IF NOT EXISTS draft_alt (
 
 _TERM_LLM_IDX = "CREATE INDEX IF NOT EXISTS idx_term_llm_han ON term_llm_suggestion (han, llm, id)"
 _TERM_LLM_ORDER = ('codex', 'claude', 'nemotron')
-_TERM_LLM_ACTIVE = ('nemotron',)
+_TERM_LLM_ACTIVE = ('codex', 'nemotron')  # codex: phiên âm do Codex (llm=codex) ghi bởi script; không có route request cho codex
 
 
 def _term_llm_prompt(han):
