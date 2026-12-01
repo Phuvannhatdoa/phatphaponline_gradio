@@ -2420,6 +2420,9 @@ async function dtS3ApplyLocked() {
     if (!d.ok) return;
     for (const tr of trs) {
       const locked = d.locked[tr.dataset.han] || [];
+      // Đã Pass ở tab Catalog: không liệt kê nữa.
+      const cpass = (d.catalog_passed || {})[tr.dataset.han] || [];
+      if (cpass.includes(tr.dataset.vi)) { tr.remove(); continue; }
       if (locked.includes(tr.dataset.vi)) { tr.lastElementChild.textContent = 'Đã khóa ✓'; tr.dataset.locked = '1'; }
       tr.querySelectorAll('button[data-cand]').forEach(b => {
         if (locked.includes(b.dataset.cand)) { b.disabled = true; b.textContent = 'Đã khóa: ' + b.dataset.cand; }

@@ -25329,7 +25329,20 @@ def api_admin_glossary_locked():
                 out.setdefault(r['term_zh'], []).append(r['term_vi'])
         finally:
             conn.close()
-    return jsonify({'ok': True, 'locked': out})
+    cp = {h: [] for h in hans}
+    if hans:
+        conn2 = get_db_connection()
+        try:
+            q2 = ','.join('?' * len(hans))
+            for r in conn2.execute("SELECT title_zh, title_vi FROM dila_catalog_works "
+                                   "WHERE vi_source='admin_pass' AND vi_status='approved' "
+                                   "AND title_zh IN (" + q2 + ")", hans).fetchall():
+                cp.setdefault(r['title_zh'], []).append(r['title_vi'])
+        except sqlite3.Error:
+            pass
+        finally:
+            conn2.close()
+    return jsonify({'ok': True, 'locked': out, 'catalog_passed': cp})
 
 
 _OFFICIAL_TR_DDL = """CREATE TABLE IF NOT EXISTS person_official_translation (
