@@ -2833,6 +2833,15 @@ async function dtDecideDraft(decision) {
   const pub = await dtApiPost('/daoanh/api/admin/official-translation/publish', { draft_id: id });
   if (pub.d.ok) {
     dtApproveMsg('Đã DUYỆT và LƯU VÀO DB làm bản dịch chính thức của ' + dtCurrentId + ' (bản #' + pub.d.id + '). Xem tại person.html.');
+    const msgEl = document.getElementById('dt-ap-msg');
+    if (msgEl) {
+      const a = document.createElement('a');
+      a.href = '/daoanh/admin/person.html?id=' + encodeURIComponent(dtCurrentId);
+      a.target = '_blank'; a.rel = 'noopener';
+      a.textContent = 'Mở person.html?id=' + dtCurrentId;
+      a.style.cssText = 'margin-left:8px;text-decoration:underline;';
+      msgEl.append(a);
+    }
     dtSetDraftButtons(false);
   } else {
     dtApproveMsg('Quyết định đã ghi nhưng LƯU DB lỗi (HTTP ' + pub.status + '): ' + (pub.d.error || '') + '. Bấm DUYỆT BẢN NHÁP lại để thử lưu.', true);
