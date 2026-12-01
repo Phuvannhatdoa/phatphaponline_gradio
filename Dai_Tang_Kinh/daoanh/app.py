@@ -25218,6 +25218,55 @@ def api_admin_draft_alt_get():
         conn.close()
 
 
+@app.route('/daoanh/api/admin/lexicon-search', methods=['GET'])
+def api_admin_lexicon_search():
+    """GET ?han=&vi=&limit= — tra bảng lexicon (166K mục, 22 bộ từ điển) để admin đối chiếu thuật ngữ.
+    Thứ tự: (0) khớp đúng headword theo tên Việt; (1) Hán xuất hiện trong nghĩa/headword (cả dạng '義 玄');
+    (2) cụm Việt trong nội dung nghĩa (FTS). CHỈ ĐỌC, không gọi model."""
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    han = (request.args.get('han') or '').strip()
+    vi_list = [v.strip() for v in (request.args.get('vi') or '').split(' | ') if v.strip()][:3]
+    try:
+        limit = max(1, min(50, int(request.args.get('limit') or 30)))
+    except ValueError:
+        limit = 30
+    hits, seen = [], set()
+
+    def add(tier, r, needle):
+        if r['id'] in seen or len(hits) >= limit:
+            return
+        seen.add(r['id'])
+        hits.append({'id': r['id'], 'term': r['term'], 'source': r['source'],
+                     'definition': (r['definition'] or '')[:4000], 'needle': needle, 'tier': tier})
+
+    conn = get_db_connection()
+    try:
+        for v in vi_list:
+            for r in conn.execute("SELECT id, term, source, definition FROM lexicon WHERE term = ? COLLATE NOCASE "
+                                  "ORDER BY priority, id LIMIT ?", (v, limit)).fetchall():
+                add(0, r, v)
+        if han:
+            for p in dict.fromkeys([han, ' '.join(han)]):
+                for r in conn.execute("SELECT id, term, source, definition FROM lexicon "
+                                      "WHERE definition LIKE ? OR term LIKE ? ORDER BY priority, id LIMIT ?",
+                                      ('%' + p + '%', '%' + p + '%', limit)).fetchall():
+                    add(1, r, p)
+        for v in vi_list[:2]:
+            q = '"' + v.replace('"', '""') + '"'
+            for r in conn.execute("SELECT l.id, l.term, l.source, l.definition FROM lexicon_fts f "
+                                  "JOIN lexicon l ON l.id = f.rowid WHERE lexicon_fts MATCH ? "
+                                  "ORDER BY f.rank LIMIT ?", (q, limit)).fetchall():
+                add(2, r, v)
+    except sqlite3.Error as e:
+        return jsonify({'ok': False, 'error': 'Lỗi tra từ điển: ' + str(e)[:200]}), 500
+    finally:
+        conn.close()
+    hits.sort(key=lambda h: h['tier'])
+    return jsonify({'ok': True, 'han': han, 'vi': vi_list, 'count': len(hits), 'limit': limit, 'items': hits})
+
+
 @app.route('/daoanh/api/admin/gemini-draft', methods=['POST'])
 def api_admin_gemini_draft():
     """POST {draft_id} — Gemini (model free, GEMINI_MODEL) dịch CẢ đoạn Hán văn của bản nháp.
