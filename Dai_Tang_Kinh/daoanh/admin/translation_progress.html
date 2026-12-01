@@ -1834,6 +1834,7 @@ async function dtLookup() {
     dtUpdateRunButton();
     dtLoadDraft(p.id);
     dtLoadApprovalBlock(p.id);
+    if (document.querySelector("#dt-pane-s4.active")) dtS4Build();
   } catch (e) {
     out.textContent = 'Lỗi: ' + e.message;
   }
@@ -2501,7 +2502,7 @@ document.getElementById('dt-run-btn').addEventListener('click', dtRunDraft);
 /* ── S4 / S5 / S6-S7 / S8 (Dịch Trường). Chỉ đọc; mọi ghi quyết định vẫn ở khối S8 có sẵn.
    Không gọi model. Không POST. Mọi nội dung đưa lên màn qua textContent. ── */
 function dtPaneShown(key) {
-  if (key === 's4') dtS4Refresh();
+  if (key === 's4') { dtS4Refresh(); if (dtCurrentId) dtS4Build(); }
   else if (key === 's5') dtS5Refresh();
   else if (key === 's67') dtS67Refresh();
   else if (key === 's8') dtS8Refresh();
