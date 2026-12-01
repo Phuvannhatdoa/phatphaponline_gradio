@@ -459,9 +459,44 @@
   </div>
   </div>
   <div class="dt-pane" id="dt-pane-s3"><div id="dt-s3-view" style="margin-top:8px;"></div></div>
-  <div class="dt-pane" id="dt-pane-s4"><div class="dt-placeholder">S4 — Gói và outbound: chưa triển khai theo wireframe.</div></div>
-  <div class="dt-pane" id="dt-pane-s5"><div class="dt-placeholder">S5 — Lịch sử artifact theo ID: chưa triển khai theo wireframe.</div></div>
-  <div class="dt-pane" id="dt-pane-s67"><div class="dt-placeholder">S6/S7 — Nhập kết quả và so sánh D1/D2/D3: chưa triển khai theo wireframe.</div></div>
+  <div class="dt-pane" id="dt-pane-s4">
+    <p style="margin:0 0 6px;font-size:13px;"><strong>S4 — Gói &amp; outbound</strong> <span style="font-size:12px;color:var(--muted);">(chỉ tạo gói xem/tải về máy; không gửi đi đâu; không gọi model)</span></p>
+    <div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;">
+      <div id="dt-s4-status" style="color:var(--muted);">Chưa có ID đang nạp.</div>
+      <div style="margin:6px 0;">
+        <button type="button" id="dt-s4-build" class="t50-btn-run" onclick="dtS4Build()" disabled aria-disabled="true">Tạo gói xem trước</button>
+        <button type="button" id="dt-s4-dl" class="t50-btn-run" onclick="dtS4Download()" disabled aria-disabled="true">Tải JSON về máy</button>
+        <button type="button" class="t50-btn-run" disabled aria-disabled="true" title="Chưa đáp ứng điều kiện U1 và xác thực H2; không có tiến trình xuất.">Xuất outbound — chưa mở</button>
+      </div>
+      <div id="dt-s4-msg" style="margin-top:6px;color:var(--muted);"></div>
+      <pre id="dt-s4-json" style="white-space:pre-wrap;font-size:12px;max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:8px;margin-top:6px;"></pre>
+    </div>
+  </div>
+  <div class="dt-pane" id="dt-pane-s5">
+    <p style="margin:0 0 6px;font-size:13px;"><strong>S5 — Lịch sử artifact theo ID</strong> <span style="font-size:12px;color:var(--muted);">(chỉ đọc)</span></p>
+    <div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;">
+      <div id="dt-s5-status" style="color:var(--muted);">Chưa có ID đang nạp.</div>
+      <div style="margin:6px 0;"><button type="button" class="t50-btn-run" onclick="dtS5Refresh()">Làm mới</button></div>
+      <div id="dt-s5-terms" style="margin-top:6px;"></div>
+      <div id="dt-s5-timeline" style="margin-top:8px;"></div>
+    </div>
+  </div>
+  <div class="dt-pane" id="dt-pane-s67">
+    <p style="margin:0 0 6px;font-size:13px;"><strong>S6/S7 — So sánh cặp bản nháp</strong> <span style="font-size:12px;color:var(--muted);">(chỉ đọc trước; nhập kết quả làm sau)</span></p>
+    <div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;">
+      <div style="border-left:3px solid #fbbf24;padding:4px 8px;margin-bottom:6px;color:#fbbf24;">⚠ Phạm vi thuật ngữ chưa xác minh: không thể coi bản so sánh này là sẵn sàng (M2).</div>
+      <div id="dt-s67-status" style="color:var(--muted);">Chưa có ID đang nạp.</div>
+      <div style="margin:6px 0;">
+        <label for="dt-s67-a">Bản A:</label> <select id="dt-s67-a" onchange="dtS67Render()" style="font:inherit;max-width:100%;"></select>
+        <label for="dt-s67-b">Bản B:</label> <select id="dt-s67-b" onchange="dtS67Render()" style="font:inherit;max-width:100%;"></select>
+      </div>
+      <div id="dt-s67-table" style="overflow-x:auto;margin-top:6px;"></div>
+      <div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px;">
+        <div><strong>Nhập kết quả</strong> <span style="font-size:12px;color:var(--muted);">— chưa mở; làm sau, khi có lệnh riêng.</span></div>
+        <button type="button" class="t50-btn-run" disabled aria-disabled="true" style="margin-top:4px;">Nộp kết quả — chưa mở</button>
+      </div>
+    </div>
+  </div>
   <div class="dt-pane" id="dt-pane-stat">
     <div style="font-size:13px;margin-bottom:8px;">Chạy lần 1 tuần tự: lấy tối đa 20 ID có tiểu sử nhưng chưa có bản nháp, dịch từng ID, cách nhau 3 giây. Dừng ngay khi gặp 429 hoặc lỗi.</div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
@@ -476,6 +511,7 @@
   </div>
   <div class="dt-pane" id="dt-pane-s8">
     <p style="margin:0 0 6px;font-size:13px;"><strong>S8 — Quyết định Admin</strong></p>
+    <div id="dt-s8-status" style="font-size:12px;color:var(--muted);margin:0 0 8px;">Chưa có bản nháp đang xem.</div>
     <div id="dt-approve" style="margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;">
       <div><strong>Duyệt bản nháp và thuật ngữ (chỉ khi Admin bấm)</strong></div>
       <div style="font-size:12px;color:var(--muted);margin:4px 0;">Chỉ bản nháp đang chờ Admin (status=ok) mới nhận quyết định. Nút Rút dùng được với mọi bản duyệt còn hiệu lực của ID này (danh sách đọc từ server, chỉ GET).</div>
@@ -922,6 +958,7 @@ function dtSwitch(key, btn) {
   if (pane) pane.classList.add('active');
   document.querySelectorAll('#tab-dich-truong .da-tab').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
+  if (typeof dtPaneShown === 'function') dtPaneShown(key);
 }
 
 /* Deep-link: mở sẵn 1 tab qua #<id> hoặc ?tab=<id> (dùng bởi redirect từ t50-progress.html cũ).
@@ -2460,6 +2497,230 @@ document.getElementById('dt-run-btn').addEventListener('click', dtRunDraft);
   if (inp) inp.value = id;
   dtLookup();
 })();
+
+/* ── S4 / S5 / S6-S7 / S8 (Dịch Trường). Chỉ đọc; mọi ghi quyết định vẫn ở khối S8 có sẵn.
+   Không gọi model. Không POST. Mọi nội dung đưa lên màn qua textContent. ── */
+function dtPaneShown(key) {
+  if (key === 's4') dtS4Refresh();
+  else if (key === 's5') dtS5Refresh();
+  else if (key === 's67') dtS67Refresh();
+  else if (key === 's8') dtS8Refresh();
+}
+async function dtGetJson(url) {
+  const r = await fetch(API + url, { headers: { 'X-Session-Token': token() } });
+  const d = await r.json().catch(() => null);
+  return { status: r.status, d: d || {} };
+}
+function dtShort(ts) { return String(ts || '').replace('T', ' ').slice(0, 19); }
+/* Thuật ngữ của một bản nháp, cùng nguồn với S3: flags (chưa xác minh) + khóa ambiguous (mơ hồ). */
+function dtDraftTermRows(payload) {
+  const out = [];
+  for (const f of (payload.flags || [])) out.push({ han: String(f.han || ''), vi: String(f.vi || ''), st: 'chưa xác minh' });
+  for (const [k, v] of Object.entries(payload.ambiguous || {})) {
+    out.push({ han: String(k), vi: Array.isArray(v) ? v.join(' | ') : String(v), st: 'mơ hồ' });
+  }
+  return out;
+}
+function dtTd(txt, css) { const td = document.createElement('td'); td.textContent = txt; td.style.cssText = 'padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top;' + (css || ''); return td; }
+function dtTable(headers, rows) {
+  const wrap = document.createElement('div'); wrap.style.cssText = 'overflow-x:auto;';
+  const t = document.createElement('table'); t.style.cssText = 'width:100%;border-collapse:collapse;font-size:13px;';
+  const tr = document.createElement('tr');
+  for (const h of headers) { const th = document.createElement('th'); th.scope = 'col'; th.textContent = h; th.style.cssText = 'text-align:left;border-bottom:1px solid var(--line);padding:4px 6px;'; tr.append(th); }
+  const thead = document.createElement('thead'); thead.append(tr); t.append(thead);
+  const tb = document.createElement('tbody');
+  for (const r of rows) { const row = document.createElement('tr'); r.forEach(c => row.append(c)); tb.append(row); }
+  t.append(tb); wrap.append(t); return wrap;
+}
+
+/* ---------- S4: gói xem trước (chỉ tổng hợp từ GET, tải về máy) ---------- */
+let dtS4Last = null;
+function dtS4Refresh() {
+  const st = document.getElementById('dt-s4-status');
+  const b = document.getElementById('dt-s4-build');
+  if (!st || !b) return;
+  if (!dtCurrentId) {
+    st.textContent = 'Chưa có ID đang nạp. Hãy tra cứu một ID ở S1.';
+    b.disabled = true; b.setAttribute('aria-disabled', 'true');
+    return;
+  }
+  st.textContent = 'ID đang xem: ' + dtCurrentId + '. Bấm "Tạo gói xem trước" để tổng hợp (chỉ đọc).';
+  b.disabled = false; b.setAttribute('aria-disabled', 'false');
+}
+async function dtBuildPackage(id) {
+  const dr = await dtGetJson('/daoanh/api/admin/openrouter-draft/' + encodeURIComponent(id));
+  if (!dr.d.ok) throw new Error(dr.d.error || ('HTTP ' + dr.status));
+  const drafts = dr.d.items || [];
+  const dec = await dtGetJson('/daoanh/api/admin/draft-decisions?limit=200');
+  const decs = dec.d.items || [];
+  const appr = await dtGetJson('/daoanh/api/admin/term-approval?entity_ref=' + encodeURIComponent(id) + '&limit=200');
+  const approvals = appr.d.items || [];
+  const t531 = drafts.find(d => d.source === 't531_draft');
+  const terms = t531 ? dtDraftTermRows((t531.payload || {})) : [];
+  const sugg = {};
+  await Promise.all(terms.map(async t => {
+    const s = await dtGetJson('/daoanh/api/admin/term-llm-suggestions?han=' + encodeURIComponent(t.han));
+    sugg[t.han] = s.d.items || [];
+  }));
+  return {
+    loai: 'goi_xem_truoc_noi_bo',
+    ghi_chu: 'Chỉ để xem/tải trên máy. KHÔNG phải gói xuất outbound; chưa đủ điều kiện U1/H2. Không gửi đi đâu.',
+    person_id: id,
+    tao_luc: new Date().toISOString(),
+    ban_nhap: drafts.map(d => ({
+      draft_id: d.id, nguon: d.source, model: d.model, tao_luc: d.created_at,
+      trang_thai: (d.payload || {}).status || null,
+      noi_dung: (d.payload || {}).draft_highlighted || (d.payload || {}).draft_raw || null,
+      quyet_dinh: decs.filter(x => String(x.draft_id) === String(d.id)).map(x => ({
+        decision: x.decision, decided_by: x.decided_by, decided_at: x.decided_at, reason: x.reason || null })),
+    })),
+    thuat_ngu: terms.map(t => {
+      const phien_am = {};
+      for (const it of (sugg[t.han] || [])) {
+        phien_am[it.llm] = { status: it.status, suggestion: it.suggestion || null, error: it.error || null };
+      }
+      return { han: t.han, trang_thai: t.st, ernie_de_xuat: t.vi, phien_am: phien_am };
+    }),
+    duyet_thuat_ngu: approvals.map(a => ({
+      approval_id: a.approval_id, han: a.term_zh, vi: a.term_vi, phien_ban: a.version,
+      quyet_boi: a.decided_by, thoi_diem: a.decided_at, da_rut: !!a.revoked })),
+  };
+}
+async function dtS4Build() {
+  if (!dtCurrentId) return;
+  const msg = document.getElementById('dt-s4-msg');
+  const pre = document.getElementById('dt-s4-json');
+  const dl = document.getElementById('dt-s4-dl');
+  msg.textContent = 'Đang tổng hợp (chỉ đọc)…';
+  try {
+    const pack = await dtBuildPackage(dtCurrentId);
+    dtS4Last = pack;
+    pre.textContent = JSON.stringify(pack, null, 2);
+    dl.disabled = false; dl.setAttribute('aria-disabled', 'false');
+    msg.textContent = 'Đã tạo gói xem trước: ' + pack.ban_nhap.length + ' bản nháp, ' + pack.thuat_ngu.length + ' thuật ngữ, ' + pack.duyet_thuat_ngu.length + ' bản duyệt. Chưa gửi đi đâu.';
+  } catch (e) {
+    msg.textContent = 'Lỗi tạo gói: ' + e.message;
+  }
+}
+function dtS4Download() {
+  if (!dtS4Last) return;
+  const blob = new Blob([JSON.stringify(dtS4Last, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'goi-xem-truoc-' + dtS4Last.person_id + '.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/* ---------- S5: lịch sử 1 ID theo thời gian (chỉ GET) ---------- */
+async function dtS5Refresh() {
+  const st = document.getElementById('dt-s5-status');
+  const tb = document.getElementById('dt-s5-terms');
+  const tl = document.getElementById('dt-s5-timeline');
+  if (!st) return;
+  if (!dtCurrentId) { st.textContent = 'Chưa có ID đang nạp. Hãy tra cứu một ID ở S1.'; tb.replaceChildren(); tl.replaceChildren(); return; }
+  st.textContent = 'Đang tải lịch sử ' + dtCurrentId + '…';
+  try {
+    const dr = await dtGetJson('/daoanh/api/admin/openrouter-draft/' + encodeURIComponent(dtCurrentId));
+    if (!dr.d.ok) throw new Error(dr.d.error || ('HTTP ' + dr.status));
+    const drafts = dr.d.items || [];
+    const dec = await dtGetJson('/daoanh/api/admin/draft-decisions?limit=200');
+    const decs = (dec.d.items || []).filter(x => drafts.some(d => String(d.id) === String(x.draft_id)));
+    const appr = await dtGetJson('/daoanh/api/admin/term-approval?entity_ref=' + encodeURIComponent(dtCurrentId) + '&limit=200');
+    const approvals = appr.d.items || [];
+    const events = [];
+    for (const d of drafts) {
+      const p = d.payload || {};
+      events.push({ t: d.created_at, loai: 'bản nháp', nd: '#' + d.id + ' · ' + (d.source || '?') + ' · ' + (d.model || '?') + ' · trạng thái: ' + (p.status || '?') });
+    }
+    for (const x of decs) events.push({ t: x.decided_at, loai: 'quyết định bản nháp', nd: '#' + x.draft_id + ' · ' + x.decision + ' · ' + x.decided_by + (x.reason ? ' · ' + x.reason : '') });
+    for (const a of approvals) events.push({ t: a.decided_at, loai: 'duyệt thuật ngữ', nd: a.term_zh + ' → ' + a.term_vi + ' · phiên bản ' + a.version + ' · ' + a.decided_by + (a.revoked ? ' · ĐÃ RÚT' : '') });
+    events.sort((x, y) => dtShort(x.t).localeCompare(dtShort(y.t)));
+    st.textContent = 'ID ' + dtCurrentId + ': ' + drafts.length + ' bản nháp (tối đa 5 mới nhất), ' + decs.length + ' quyết định, ' + approvals.length + ' bản duyệt thuật ngữ. Chỉ đọc.';
+    // Thuật ngữ của bản t531 mới nhất và trạng thái duyệt gần nhất của từng thuật ngữ
+    const t531 = drafts.find(d => d.source === 't531_draft');
+    const rows = t531 ? dtDraftTermRows(t531.payload || {}) : [];
+    const latest = {};
+    for (const a of approvals) { if (!latest[a.term_zh] || a.approval_id > latest[a.term_zh].approval_id) latest[a.term_zh] = a; }
+    tb.replaceChildren();
+    const h = document.createElement('div'); h.style.cssText = 'font-size:12px;color:var(--muted);margin-bottom:4px;';
+    h.textContent = 'Thuật ngữ của bản nháp t531 mới nhất (' + rows.length + '):';
+    tb.append(h);
+    if (!rows.length) {
+      const z = document.createElement('div'); z.textContent = 'Không có bản nháp t531 để liệt kê thuật ngữ.'; tb.append(z);
+    } else {
+      tb.append(dtTable(['Nguyên văn (Hán)', 'Dịch đề xuất', 'Loại', 'Duyệt gần nhất'], rows.map(r => {
+        const a = latest[r.han];
+        const state = !a ? 'chưa duyệt' : (a.revoked ? 'đã rút (phiên bản ' + a.version + ')' : 'đã duyệt (phiên bản ' + a.version + ')');
+        return [dtTd(r.han, 'font-family:"Noto Serif TC",serif;'), dtTd(r.vi), dtTd(r.st), dtTd(state)];
+      })));
+    }
+    tl.replaceChildren();
+    const h2 = document.createElement('div'); h2.style.cssText = 'font-size:12px;color:var(--muted);margin:8px 0 4px;';
+    h2.textContent = 'Theo thời gian (' + events.length + ' mục):';
+    tl.append(h2);
+    if (!events.length) { const z = document.createElement('div'); z.textContent = 'Chưa có sự kiện nào.'; tl.append(z); }
+    else tl.append(dtTable(['Thời điểm', 'Loại', 'Nội dung'], events.map(e => [dtTd(dtShort(e.t)), dtTd(e.loai), dtTd(e.nd)])));
+  } catch (e) {
+    st.textContent = 'Lỗi tải lịch sử: ' + e.message;
+  }
+}
+
+/* ---------- S6/S7: so sánh hai bản nháp của cùng ID (chỉ đọc) ---------- */
+let dtS67Drafts = [];
+function dtS67Label(d) { return '#' + d.id + ' · ' + (d.source || '?') + ' · ' + (d.model || '?') + ' · ' + dtShort(d.created_at); }
+async function dtS67Refresh() {
+  const st = document.getElementById('dt-s67-status');
+  const sa = document.getElementById('dt-s67-a');
+  const sb = document.getElementById('dt-s67-b');
+  if (!st || !sa || !sb) return;
+  if (!dtCurrentId) { st.textContent = 'Chưa có ID đang nạp. Hãy tra cứu một ID ở S1.'; sa.replaceChildren(); sb.replaceChildren(); dtS67Drafts = []; document.getElementById('dt-s67-table').replaceChildren(); return; }
+  try {
+    const dr = await dtGetJson('/daoanh/api/admin/openrouter-draft/' + encodeURIComponent(dtCurrentId));
+    if (!dr.d.ok) throw new Error(dr.d.error || ('HTTP ' + dr.status));
+    dtS67Drafts = dr.d.items || [];
+    sa.replaceChildren(); sb.replaceChildren();
+    dtS67Drafts.forEach((d, i) => {
+      for (const sel of [sa, sb]) { const o = document.createElement('option'); o.value = String(i); o.textContent = dtS67Label(d); sel.append(o); }
+    });
+    sb.value = dtS67Drafts.length > 1 ? '1' : '0';
+    st.textContent = dtS67Drafts.length ? ('ID ' + dtCurrentId + ': ' + dtS67Drafts.length + ' bản nháp (tối đa 5 mới nhất).') : ('Chưa có bản nháp cho ID ' + dtCurrentId + '.');
+    dtS67Render();
+  } catch (e) {
+    st.textContent = 'Lỗi tải bản nháp: ' + e.message;
+  }
+}
+function dtS67Render() {
+  const out = document.getElementById('dt-s67-table');
+  const sa = document.getElementById('dt-s67-a');
+  const sb = document.getElementById('dt-s67-b');
+  if (!out || !sa || !sb) return;
+  out.replaceChildren();
+  const A = dtS67Drafts[Number(sa.value)], B = dtS67Drafts[Number(sb.value)];
+  if (!A || !B) return;
+  const ra = new Map(dtDraftTermRows(A.payload || {}).map(r => [r.han, r]));
+  const rb = new Map(dtDraftTermRows(B.payload || {}).map(r => [r.han, r]));
+  const hans = [...new Set([...ra.keys(), ...rb.keys()])];
+  const rows = hans.map(h => {
+    const a = ra.get(h), b = rb.get(h);
+    const note = (a && b) ? (a.vi === b.vi ? 'giống nhau' : 'khác nhau') : (a ? 'chỉ có ở bản A' : 'chỉ có ở bản B');
+    return [dtTd(h, 'font-family:"Noto Serif TC",serif;'), dtTd(a ? a.vi : '—'), dtTd(b ? b.vi : '—'), dtTd(note)];
+  });
+  out.append(dtTable(['Nguyên văn (Hán)', 'Bản A', 'Bản B', 'So sánh'], rows.length ? rows : [[dtTd('—'), dtTd('—'), dtTd('—'), dtTd('không có thuật ngữ')]]));
+}
+
+/* ---------- S8: dòng trạng thái (đọc). Logic duyệt giữ nguyên ở khối cũ. ---------- */
+async function dtS8Refresh() {
+  const box = document.getElementById('dt-s8-status');
+  if (!box) return;
+  if (!dtApprovalDraft) { box.textContent = dtCurrentId ? ('Chưa có bản nháp t531 cho ID ' + dtCurrentId + '.') : 'Chưa có ID đang nạp.'; return; }
+  const st = (dtApprovalDraft.payload || {}).status;
+  const r = await dtGetJson('/daoanh/api/admin/draft-decisions?draft_id=' + encodeURIComponent(dtApprovalDraft.id) + '&limit=1');
+  const last = (r.d.items || [])[0];
+  box.textContent = 'Bản nháp #' + dtApprovalDraft.id + ' · trạng thái: ' + (st || '?') + ' · ' +
+    (last ? ('quyết định gần nhất: ' + last.decision + ' (' + last.decided_by + ', ' + dtShort(last.decided_at) + ')') : 'chưa có quyết định') +
+    '. Chờ Admin quyết định; không có duyệt tự động.';
+}
 
 /* Gọi deep-link SAU KHI toàn bộ const/let của các tab đã được khởi tạo (tránh TDZ). */
 openTabFromLocation();
