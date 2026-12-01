@@ -10471,10 +10471,10 @@ def api_dila_places_search():
         rows = conn.execute(
             f"""SELECT pd.id, pd.name_zh, pd.name, pd.note_category, pd.district,
                        pd.geo_lat, pd.geo_long,
-                       (SELECT nm.name_vi FROM namevi_map_places nm WHERE nm.name_zh = pd.name_zh
+                       (SELECT nm.name_vi FROM namevi_map_places nm WHERE nm.dila_id = pd.id
                         AND nm.dila_id IS NOT NULL
                         ORDER BY (nm.vn_name_status='reviewed') DESC, nm.confidence DESC LIMIT 1) AS name_vi,
-                       (SELECT nm.confidence FROM namevi_map_places nm WHERE nm.name_zh = pd.name_zh
+                       (SELECT nm.confidence FROM namevi_map_places nm WHERE nm.dila_id = pd.id
                         AND nm.dila_id IS NOT NULL
                         ORDER BY (nm.vn_name_status='reviewed') DESC, nm.confidence DESC LIMIT 1) AS confidence
                 FROM places_dila pd
