@@ -3055,9 +3055,32 @@ async function dtS8Refresh() {
   const st = (dtApprovalDraft.payload || {}).status;
   const r = await dtGetJson('/daoanh/api/admin/draft-decisions?draft_id=' + encodeURIComponent(dtApprovalDraft.id) + '&limit=1');
   const last = (r.d.items || [])[0];
+  const oldPub = document.getElementById('dt-s8-pub');
+  if (oldPub) oldPub.remove();
   box.textContent = 'Bản nháp #' + dtApprovalDraft.id + ' · trạng thái: ' + (st || '?') + ' · ' +
     (last ? ('quyết định gần nhất: ' + last.decision + ' (' + last.decided_by + ', ' + dtShort(last.decided_at) + ')') : 'chưa có quyết định') +
     '. Chờ Admin quyết định; không có duyệt tự động.';
+  if (last && last.decision === 'accept') {
+    const pb = document.createElement('button');
+    pb.id = 'dt-s8-pub'; pb.className = 't50-btn-run'; pb.style.marginTop = '6px';
+    pb.textContent = 'Xuất bản làm bản dịch chính thức (bản nháp #' + dtApprovalDraft.id + ')';
+    pb.addEventListener('click', () => dtS8Publish(dtApprovalDraft.id, pb));
+    box.parentNode.insertBefore(pb, box.nextSibling);
+  }
+}
+async function dtS8Publish(draftId, btn) {
+  if (!confirm('Xuất bản bản nháp #' + draftId + ' làm BẢN DỊCH CHÍNH THỨC của ' + dtCurrentId + '?\n' +
+    'Thay bản chính thức đang hiệu lực (nếu có). Có thể gỡ sau. Không tự khóa glossary.')) return;
+  btn.disabled = true; btn.textContent = 'Đang xuất bản…';
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/official-translation/publish', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
+      body: JSON.stringify({ draft_id: draftId })
+    });
+    const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+    if (d.ok) btn.textContent = 'Đã xuất bản (#' + d.id + '). Xem tại person.html?id=' + d.person_id;
+    else { btn.disabled = false; btn.textContent = 'Lỗi: ' + (d.error || 'lỗi'); }
+  } catch (e) { btn.disabled = false; btn.textContent = 'Lỗi: ' + e.message; }
 }
 
 /* Gọi deep-link SAU KHI toàn bộ const/let của các tab đã được khởi tạo (tránh TDZ). */
