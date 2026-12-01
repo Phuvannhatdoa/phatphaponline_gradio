@@ -24653,6 +24653,33 @@ _OPENROUTER_DRAFT_DDL = """CREATE TABLE IF NOT EXISTS openrouter_draft (
 )"""
 
 
+def _t531_extra_source_lines(extra):
+    """Các trường S1 hiển thị mà _res_src chưa có: tên khác, thầy/học trò, trích dẫn CBETA, tác phẩm,
+    được nhắc trong. Trả chuỗi nhiều dòng (rỗng nếu không có)."""
+    lines = []
+    alt = [str(x) for x in (extra.get('alt_names') or []) if x]
+    if alt:
+        lines.append('Tên khác: ' + '; '.join(alt))
+    rel = [r for r in (extra.get('relations') or []) if isinstance(r, dict)]
+    teachers = [str(r.get('name') or r.get('person_id') or '') for r in rel if r.get('type') == 'teacher']
+    students = [str(r.get('name') or r.get('person_id') or '') for r in rel if r.get('type') == 'student']
+    if teachers:
+        lines.append('Thầy: ' + '; '.join(x for x in teachers if x))
+    if students:
+        lines.append('Học trò: ' + '; '.join(x for x in students if x))
+    bib = [str(x) for x in (extra.get('listbibl') or []) if x]
+    if bib:
+        lines.append('Trích dẫn CBETA: ' + ' | '.join(bib))
+    for key, label in (('works_tripitaka', 'Kinh điển trong Đại Tạng'), ('works_by', 'Tác phẩm'),
+                       ('mentioned_in', 'Được nhắc trong')):
+        v = extra.get(key)
+        if isinstance(v, list):
+            v = ' | '.join(str(x) for x in v if x)
+        if v:
+            lines.append(label + ': ' + str(v))
+    return ('\n' + '\n'.join(lines)) if lines else ''
+
+
 def _or_trial_person(conn, person_id):
     """T531: dịch nháp 1 Person (tuần tự, 1 ID mỗi lần). Trả dict có status/person_id/name_zh."""
     import openrouter_client as _orc
@@ -24669,6 +24696,7 @@ def _or_trial_person(conn, person_id):
     name_vi_map = _dila_person_name_vi_map(conn, extra)
     person_name_lock = _dila_person_name_lock(extra, name_vi_map)
     _sd, _h, _res_src, _nl = _dila_person_source(extra, name_zh, bio_zh, person_name_lock)
+    _res_src = (_res_src or '') + _t531_extra_source_lines(extra)  # phủ đủ các trường S1 hiển thị
     if _dila_qc_gaiji(_res_src):
         return {**base, 'status': 'skip', 'reason': 'gaiji_source'}
     # T531 bước 1: ký tự hiếm (CJK Ext / PUA) có thể là dị thể → không gửi model, chờ Admin xác nhận.
