@@ -5620,9 +5620,11 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
 
                     // Biography — ưu tiên bản dịch, fallback hán văn + nút DỊCH AI
                     html += '<div id="_gmpBioBlock" style="margin-bottom:10px">';
-                    if (d.bio_vi) {
+                    var _offTxt = (!d.bio_vi && d.official_bio_vi) ? d.official_bio_vi.text_vi : null;
+                    if (d.bio_vi || _offTxt) {
                         html += '<div style="font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--da-muted);margin-bottom:5px">Tiểu sử</div>';
-                        html += '<div id="_gmpBioText" style="font-size:11px;color:var(--da-text);line-height:1.7">' + _escHtml(d.bio_vi) + '</div>';
+                        html += '<div id="_gmpBioText" style="font-size:11px;color:var(--da-text);line-height:1.7;white-space:pre-wrap">' + _escHtml(d.bio_vi || _offTxt) + '</div>';
+                        if (_offTxt) html += '<div style="font-size:9px;color:var(--da-gold);margin-top:4px">Nguồn: bản dịch chính thức t531 (bản nháp #' + d.official_bio_vi.draft_id + ', ' + _escHtml(d.official_bio_vi.model || '?') + ') — không phải DILA</div>';
                     } else if (d.bio_zh) {
                         html += '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px">';
                         html += '<span style="font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--da-muted)">Tiểu sử (原文)</span>';
