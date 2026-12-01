@@ -2043,7 +2043,7 @@ async function dtRenderCompare() {
   const p = dtLastDraft.item.payload || {};
   const draftId = dtLastDraft.item.id;
   const grid = document.createElement('div');
-  grid.style.cssText = 'display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;';
+  grid.style.cssText = 'display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;';
   const mkCol = (title) => {
     const c = document.createElement('div');
     c.style.cssText = 'min-width:0;border:1px solid var(--line);border-radius:6px;padding:8px;';
@@ -2059,22 +2059,80 @@ async function dtRenderCompare() {
   E.body.textContent = String(p.draft_highlighted || p.draft_raw || '');
   const N = mkCol('Nemotron · dịch cả đoạn');
   const G = mkCol('Gemini · dịch cả đoạn');
+  const H = mkCol('Groq · dịch cả đoạn');
   N.body.textContent = 'Đang tải…';
   G.body.textContent = 'Đang tải…';
+  H.body.textContent = 'Đang tải…';
   const nb = document.createElement('button');
   nb.className = 'btn'; nb.style.marginTop = '8px';
   nb.textContent = 'Nemotron: dịch cả bản nháp này';
-  nb.addEventListener('click', () => dtS2AltDraft(nb, N.body, 'nemotron-draft', 'Nemotron'));
+  nb.addEventListener('click', () => dtS2AltDraft(nb, N.body, 'term-llm-suggestions/nemotron-draft', 'Nemotron'));
   N.col.append(nb);
   const gb = document.createElement('button');
   gb.className = 'btn'; gb.style.marginTop = '8px';
   gb.textContent = 'Gemini: dịch cả bản nháp này';
   gb.addEventListener('click', () => dtS2AltDraft(gb, G.body, 'gemini-draft', 'Gemini'));
+  const hb = document.createElement('button');
+  hb.className = 'btn'; hb.style.marginTop = '8px';
+  hb.textContent = 'Groq: dịch cả bản nháp này';
+  hb.addEventListener('click', () => dtS2AltDraft(hb, H.body, 'groq-draft', 'Groq'));
+  H.col.append(hb);
   G.col.append(gb);
-  grid.append(E.col, N.col, G.col);
+  grid.append(E.col, N.col, G.col, H.col);
   box.append(grid);
+  box.append(dtAltBatchBar());
   await dtLoadAlt(draftId, 'nemotron', N.body, 'Chưa có bản dịch Nemotron. Bấm nút bên dưới.');
   await dtLoadAlt(draftId, 'gemini', G.body, 'Chưa có bản dịch Gemini. Bấm nút bên dưới.');
+  await dtLoadAlt(draftId, 'groq', H.body, 'Chưa có bản dịch Groq. Bấm nút bên dưới.');
+}
+function dtAltBatchBar() {
+  const bar = document.createElement('div');
+  bar.style.cssText = 'margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;';
+  bar.innerHTML = '';
+  const lbl = document.createElement('span');
+  lbl.style.cssText = 'font-size:13px;';
+  lbl.textContent = 'Chạy lô (5–20 ID):';
+  const inp = document.createElement('input');
+  inp.type = 'number'; inp.min = '5'; inp.max = '20'; inp.value = '5';
+  inp.style.cssText = 'width:70px;'; inp.id = 'dt-alt-n';
+  const bg = document.createElement('button'); bg.className = 'btn'; bg.textContent = 'Lô Gemini';
+  bg.addEventListener('click', () => dtAltBatch('gemini', 'gemini-draft', bg));
+  const bh = document.createElement('button'); bh.className = 'btn'; bh.textContent = 'Lô Groq';
+  bh.addEventListener('click', () => dtAltBatch('groq', 'groq-draft', bh));
+  const log = document.createElement('pre');
+  log.id = 'dt-alt-log';
+  log.style.cssText = 'width:100%;white-space:pre-wrap;font-size:12px;max-height:160px;overflow:auto;margin:0;';
+  bar.append(lbl, inp, bg, bh, log);
+  return bar;
+}
+function dtAltLog(msg) {
+  const el = document.getElementById('dt-alt-log');
+  if (el) { el.textContent += msg + '\n'; el.scrollTop = el.scrollHeight; }
+}
+async function dtAltBatch(llm, route, btn) {
+  // Lô tuần tự: lấy N ID chưa có bản dịch llm, gọi từng ID (1 lần/ID), dừng ngay khi lỗi.
+  const n = Math.max(5, Math.min(20, parseInt((document.getElementById('dt-alt-n') || {}).value, 10) || 5));
+  btn.disabled = true;
+  dtAltLog('--- Lô ' + llm + ': ' + n + ' ID ---');
+  try {
+    const c = await (await fetch(API + '/daoanh/api/admin/alt-candidates?llm=' + llm + '&limit=' + n,
+      { headers: { 'X-Session-Token': token() } })).json();
+    if (!c.ok) { dtAltLog('Lỗi lấy danh sách: ' + (c.error || '')); return; }
+    if (!c.items.length) { dtAltLog('Không còn ID nào chưa có bản dịch ' + llm + '.'); return; }
+    for (const it of c.items) {
+      dtAltLog('Đang dịch ' + it.person_id + ' (bản nháp #' + it.draft_id + ')…');
+      const r = await fetch(API + '/daoanh/api/admin/' + route, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
+        body: JSON.stringify({ draft_id: it.draft_id })
+      });
+      const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+      if (!d.ok) { dtAltLog('DỪNG: ' + (d.error || 'lỗi') + ' tại ' + it.person_id + '.'); break; }
+      dtAltLog('OK ' + it.person_id);
+      await new Promise(res => setTimeout(res, 2000));
+    }
+    dtAltLog('Kết thúc lô.');
+  } catch (e) { dtAltLog('Lỗi: ' + e.message); }
+  finally { btn.disabled = false; await dtRenderCompare(); }
 }
 async function dtLoadAlt(draftId, llm, outEl, emptyMsg) {
   try {
@@ -2094,7 +2152,7 @@ async function dtS2AltDraft(btn, outEl, route, label) {
   btn.textContent = 'Đang dịch…';
   let d = { ok: false, error: 'lỗi' };
   try {
-    const r = await fetch(API + '/daoanh/api/admin/' + route.replace('-', '/').replace('nemotron/draft', 'term-llm-suggestions/nemotron-draft').replace('gemini/draft', 'gemini-draft'), {
+    const r = await fetch(API + '/daoanh/api/admin/' + route, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
       body: JSON.stringify({ draft_id: draftId })
