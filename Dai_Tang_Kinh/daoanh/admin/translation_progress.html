@@ -1799,7 +1799,8 @@ async function dtLookup() {
       dtField('Trích dẫn CBETA (' + cb.length + ' Hán / ' + cbVi.length + ' Việt)', cb, cbVi, DF + '.listbibl / ' + TV + '.vi.listbibl_vi', false),
     ]));
     grid.appendChild(dtCard('Tiểu sử', [
-      dtField('Tiểu sử vắn tắt', han, v.bio_concise_vi, SP + '.bio_zh (Hán) / ' + TV + '.vi.bio_concise_vi (Việt)', false),
+      dtField('Tiểu sử vắn tắt', han, v.bio_concise_vi || (p.official_bio_vi && p.official_bio_vi.text_vi) || null,
+        SP + '.bio_zh (Hán) / ' + TV + '.vi.bio_concise_vi; nếu thiếu thì dùng bản dịch chính thức t531 (persons.official_bio_vi)', false),
       dtField('Tiểu sử chi tiết', ext, v.bio_extensive_vi, DF + '.bio_extensive / ' + TV + '.vi.bio_extensive_vi', false),
     ]));
     root.appendChild(grid);
