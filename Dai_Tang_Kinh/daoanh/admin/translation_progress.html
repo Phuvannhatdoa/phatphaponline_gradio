@@ -1934,8 +1934,7 @@ function dtS3AddNemoButton(cells, res, han) {
   cells.nemotron.append(b);
 }
 async function dtS3RequestNemo(han, cells, btn) {
-  // Mỗi lần bấm = đúng 1 lần gọi Nemotron (tham khảo). Không tự động, không retry.
-  if (!confirm('Gọi Nemotron để gợi ý phiên âm cho "' + han + '"? (1 lần gọi model, chỉ để tham khảo)')) return;
+  // Mỗi lần bấm = đúng 1 lần gọi Nemotron (tham khảo). Không tự động, không retry. Không hỏi xác nhận.
   btn.disabled = true;
   btn.textContent = 'Đang gợi ý…';
   let d = { ok: false, error: 'lỗi' };
