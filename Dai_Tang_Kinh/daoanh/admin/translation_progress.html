@@ -2035,7 +2035,7 @@ async function dtS3NemoDraft(btn) {
   if (d.ok) dtRenderS3();
 }
 async function dtRenderCompare() {
-  // S2: hai bản dịch song song — Ernie (bản nháp) | Nemotron (bản dịch cả đoạn). Chỉ hiển thị.
+  // S2: ba bản dịch song song — Ernie (bản nháp) | Nemotron | Gemini. Chỉ hiển thị.
   const box = document.getElementById('dt-compare');
   if (!box) return;
   box.replaceChildren();
@@ -2043,48 +2043,58 @@ async function dtRenderCompare() {
   const p = dtLastDraft.item.payload || {};
   const draftId = dtLastDraft.item.id;
   const grid = document.createElement('div');
-  grid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:12px;';
-  const colE = document.createElement('div');
-  const colN = document.createElement('div');
-  for (const c of [colE, colN]) c.style.cssText = 'min-width:0;border:1px solid var(--line);border-radius:6px;padding:8px;';
-  const hE = document.createElement('div');
-  hE.style.cssText = 'font-size:12px;font-weight:700;margin-bottom:6px;';
-  hE.textContent = 'Ernie · bản nháp #' + draftId;
-  const bE = document.createElement('div');
-  bE.style.cssText = 'font-size:13px;white-space:pre-wrap;';
-  bE.textContent = String(p.draft_highlighted || p.draft_raw || '');
-  colE.append(hE, bE);
-  const hN = document.createElement('div');
-  hN.style.cssText = 'font-size:12px;font-weight:700;margin-bottom:6px;';
-  hN.textContent = 'Nemotron · dịch cả đoạn';
-  const bN = document.createElement('div');
-  bN.style.cssText = 'font-size:13px;white-space:pre-wrap;';
-  bN.textContent = 'Đang tải…';
+  grid.style.cssText = 'display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;';
+  const mkCol = (title) => {
+    const c = document.createElement('div');
+    c.style.cssText = 'min-width:0;border:1px solid var(--line);border-radius:6px;padding:8px;';
+    const h = document.createElement('div');
+    h.style.cssText = 'font-size:12px;font-weight:700;margin-bottom:6px;';
+    h.textContent = title;
+    const b = document.createElement('div');
+    b.style.cssText = 'font-size:13px;white-space:pre-wrap;';
+    c.append(h, b);
+    return { col: c, body: b };
+  };
+  const E = mkCol('Ernie · bản nháp #' + draftId);
+  E.body.textContent = String(p.draft_highlighted || p.draft_raw || '');
+  const N = mkCol('Nemotron · dịch cả đoạn');
+  const G = mkCol('Gemini · dịch cả đoạn');
+  N.body.textContent = 'Đang tải…';
+  G.body.textContent = 'Đang tải…';
   const nb = document.createElement('button');
-  nb.className = 'btn';
-  nb.style.marginTop = '8px';
+  nb.className = 'btn'; nb.style.marginTop = '8px';
   nb.textContent = 'Nemotron: dịch cả bản nháp này';
-  nb.addEventListener('click', () => dtS2NemoDraft(nb, bN));
-  colN.append(hN, bN, nb);
-  grid.append(colE, colN);
+  nb.addEventListener('click', () => dtS2AltDraft(nb, N.body, 'nemotron-draft', 'Nemotron'));
+  N.col.append(nb);
+  const gb = document.createElement('button');
+  gb.className = 'btn'; gb.style.marginTop = '8px';
+  gb.textContent = 'Gemini: dịch cả bản nháp này';
+  gb.addEventListener('click', () => dtS2AltDraft(gb, G.body, 'gemini-draft', 'Gemini'));
+  G.col.append(gb);
+  grid.append(E.col, N.col, G.col);
   box.append(grid);
-  try {
-    const r = await fetch(API + '/daoanh/api/admin/draft-alt?draft_id=' + encodeURIComponent(draftId),
-      { headers: { 'X-Session-Token': token() } });
-    const d = await r.json().catch(() => ({ ok: false }));
-    if (d.ok && d.found) bN.textContent = String(d.translation || '');
-    else if (d.ok) bN.textContent = 'Chưa có bản dịch Nemotron. Bấm nút bên dưới.';
-    else bN.textContent = 'Lỗi: ' + (d.error || 'lỗi');
-  } catch (e) { bN.textContent = 'Lỗi: ' + e.message; }
+  await dtLoadAlt(draftId, 'nemotron', N.body, 'Chưa có bản dịch Nemotron. Bấm nút bên dưới.');
+  await dtLoadAlt(draftId, 'gemini', G.body, 'Chưa có bản dịch Gemini. Bấm nút bên dưới.');
 }
-async function dtS2NemoDraft(btn, outEl) {
+async function dtLoadAlt(draftId, llm, outEl, emptyMsg) {
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/draft-alt?draft_id=' + encodeURIComponent(draftId) +
+      '&llm=' + encodeURIComponent(llm), { headers: { 'X-Session-Token': token() } });
+    const d = await r.json().catch(() => ({ ok: false }));
+    if (d.ok && d.found) outEl.textContent = String(d.translation || '');
+    else if (d.ok) outEl.textContent = emptyMsg;
+    else outEl.textContent = 'Lỗi: ' + (d.error || 'lỗi');
+  } catch (e) { outEl.textContent = 'Lỗi: ' + e.message; }
+}
+async function dtS2AltDraft(btn, outEl, route, label) {
+  // Mỗi lần bấm = đúng 1 lần gọi model. Không có hộp xác nhận (theo yêu cầu người dùng).
   const draftId = dtLastDraft && dtLastDraft.item ? dtLastDraft.item.id : null;
   if (!draftId) return;
   btn.disabled = true;
   btn.textContent = 'Đang dịch…';
   let d = { ok: false, error: 'lỗi' };
   try {
-    const r = await fetch(API + '/daoanh/api/admin/term-llm-suggestions/nemotron-draft', {
+    const r = await fetch(API + '/daoanh/api/admin/' + route.replace('-', '/').replace('nemotron/draft', 'term-llm-suggestions/nemotron-draft').replace('gemini/draft', 'gemini-draft'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
       body: JSON.stringify({ draft_id: draftId })
@@ -2093,7 +2103,7 @@ async function dtS2NemoDraft(btn, outEl) {
   } catch (e) { d = { ok: false, error: e.message }; }
   dtS3SuggestCache.clear();
   btn.disabled = false;
-  btn.textContent = d.ok ? 'Nemotron: dịch lại (bấm để làm mới)' : 'Lỗi: ' + (d.error || 'lỗi');
+  btn.textContent = d.ok ? label + ': dịch lại (bấm để làm mới)' : 'Lỗi: ' + (d.error || 'lỗi');
   if (d.ok) {
     await dtRenderCompare();
     dtRenderS3();
