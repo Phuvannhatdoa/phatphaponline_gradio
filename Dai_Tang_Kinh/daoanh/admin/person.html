@@ -169,6 +169,22 @@
 })();
 
 var personId = new URLSearchParams(location.search).get('id') || '';
+var _officialItem = null;
+function applyOfficialToBio() {
+  // Chỉ HIỂN THỊ: ô Tiểu sử vắn tắt còn '(chưa dịch)' thì hiện bản dịch chính thức (có nhãn nguồn).
+  var it = _officialItem;
+  if (!it) return;
+  var el = document.getElementById('dila-v-bio_concise_vi');
+  if (!el || el.textContent.indexOf('chưa dịch') < 0) return;
+  el.replaceChildren();
+  el.style.whiteSpace = 'pre-wrap';
+  el.append(document.createTextNode(it.text_vi || ''));
+  var note = document.createElement('div');
+  note.className = 'text-[10px] mono text-amber-400 mt-1';
+  note.textContent = 'Nguồn: bản dịch chính thức t531 (bản nháp #' + it.draft_id + ', ' + (it.model || '?') +
+    ') — không phải dữ liệu DILA';
+  el.append(note);
+}
 function loadOfficialTr() {
   var box = document.getElementById('official-tr');
   if (!box || !personId) return;
@@ -178,6 +194,7 @@ function loadOfficialTr() {
     .then(function(d){
       if (!d.ok || !d.item) { box.hidden = true; return; }
       var it = d.item;
+      _officialItem = it;
       box.replaceChildren();
       var h = document.createElement('div');
       h.className = 'text-[11px] mono text-amber-400 mb-2';
@@ -194,13 +211,17 @@ function loadOfficialTr() {
         if (!confirm('Gỡ bản dịch chính thức này?')) return;
         fetch('/daoanh/api/admin/official-translation/' + it.id + '/withdraw', {method: 'POST', headers: {'X-Session-Token': tk}})
           .then(function(r){ return r.json(); })
-          .then(function(x){ if (x.ok) loadOfficialTr(); else gb.textContent = 'Lỗi: ' + (x.error || ''); });
+          .then(function(x){ if (x.ok) location.reload(); else gb.textContent = 'Lỗi: ' + (x.error || ''); });
       });
       box.append(h, body, gb);
       box.hidden = false;
+      applyOfficialToBio();
     }).catch(function(){});
 }
 loadOfficialTr();
+// Hiển thị bản chính thức vào ô bio khi DILA render lại (không ghi DB).
+var _renderDilaOrig = renderDilaSideBySide;
+renderDilaSideBySide = function() { var r = _renderDilaOrig.apply(this, arguments); applyOfficialToBio(); return r; };
 var _personBioZh = '';
 var _personData = null;
 var _dilaViData = null;
