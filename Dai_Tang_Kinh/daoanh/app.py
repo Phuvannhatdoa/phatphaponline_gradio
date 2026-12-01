@@ -24706,7 +24706,15 @@ def _or_trial_person(conn, person_id):
 
     # Chỉ glossary ĐÃ XÁC MINH (is_locked=1) mới được coi là căn cứ.
     grows = conn.execute("SELECT term_zh, term_vi FROM translation_glossary WHERE is_locked = 1").fetchall()
-    hits = _ord.find_glossary_hits(_res_src, [(r['term_zh'], r['term_vi']) for r in grows])
+    # Tên đã Pass ở tab Catalog (T519) cũng là đã xác minh.
+    try:
+        cat_rows = conn.execute("SELECT title_zh, title_vi FROM dila_catalog_works "
+                                "WHERE vi_source='admin_pass' AND vi_status='approved' "
+                                "AND COALESCE(title_zh,'')<>'' AND COALESCE(title_vi,'')<>''").fetchall()
+    except sqlite3.OperationalError:
+        cat_rows = []
+    verified_pairs = [(r['term_zh'], r['term_vi']) for r in grows] + [(r['title_zh'], r['title_vi']) for r in cat_rows]
+    hits = _ord.find_glossary_hits(_res_src, verified_pairs)
     # Quy tắc dịch: cùng bộ translation_rules status='active' mà Codex dùng (t167_gateway).
     import t167_gateway as _t167_g
     rrows = conn.execute("SELECT rule_code, rule_type, description, rule_text FROM translation_rules "
