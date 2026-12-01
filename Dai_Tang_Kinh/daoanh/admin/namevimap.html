@@ -2520,7 +2520,7 @@
                 } else if (_xcmQ) {
                     // Không tìm thấy trong danh sách FLAG (TTL≠DILA) — có thể ID/tên này
                     // đã khớp tên sẵn (không cần xác minh) hoặc chưa có trong vn_person_authority.
-                    emptyMsg = `"${_esc(_xcmQ)}" không có xung đột — TTL và DILA đã khớp (hoặc chưa có trong danh sách).`;
+                    emptyMsg = `"${_esc(_xcmQ)}": không có xung đột trong danh sách TTL↔DILA. Tab này CHỈ liệt kê người có cả tên TTL (vn_person_authority) lẫn tên DILA và hai tên khác nhau; người chưa có dòng TTL sẽ không hiện ở đây.`;
                     const idMatch = /^A\d{5,}$/i.test(_xcmQ.trim());
                     if (idMatch) {
                         const idVal = _xcmQ.trim().toUpperCase();
