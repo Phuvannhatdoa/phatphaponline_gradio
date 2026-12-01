@@ -973,6 +973,7 @@ function openTabFromLocation() {
     try { id = (new URLSearchParams(location.search)).get('tab') || ''; } catch (e) { id = ''; }
   }
   if (!id) id = 'dich-truong';  // mặc định mở tab Dịch Trường
+  if (id === 't50') id = 'dich-truong';  // #t50 = Dịch Trường (link làm việc); tab T50 Dịch Kinh vẫn mở bằng nút
   if (id && TAB_REGISTRY[id] && id !== 'progress') {
     const btn = document.getElementById('pagetab-' + id);
     if (btn) switchPage(id, btn);
