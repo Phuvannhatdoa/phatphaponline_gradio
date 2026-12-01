@@ -2501,6 +2501,7 @@
             // Normal: ẩn đã Pass, vẫn hiện rejected (mode=xcm) hoặc ẩn cả (showRej checked)
             params.set('hide_done', 'true');
             if (!showRej) params.set('mode', 'xcm');
+            params.set('include_dila_only', '1');
         }
 
         try {
