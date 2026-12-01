@@ -1994,7 +1994,6 @@ async function dtS3RequestNemo(han, cells, btn) {
 }
 function dtS3ApplySuggest(cells, res, han) {
   // Codex để trống. Claude chưa cấu hình. Nemotron: suggestion đã lưu / — khi empty / lỗi khi error.
-  cells.codex.textContent = '';
   cells.claude.textContent = 'chưa cấu hình';
   if (!res || !res.ok) {
     cells.nemotron.textContent = 'Lỗi: ' + ((res && res.error) || 'lỗi');
@@ -2002,6 +2001,8 @@ function dtS3ApplySuggest(cells, res, han) {
   }
   const items = Array.isArray(res.data && res.data.items) ? res.data.items : [];
   const nemo = items.find(it => it && it.llm === 'nemotron');
+  const cdx = items.find(it => it && it.llm === 'codex');
+  cells.codex.textContent = cdx && cdx.suggestion ? String(cdx.suggestion) : '—';
   if (!nemo) { cells.nemotron.textContent = '—'; return; }
   if (nemo.status === 'ok') {
     cells.nemotron.textContent = nemo.suggestion ? String(nemo.suggestion) : '—';
