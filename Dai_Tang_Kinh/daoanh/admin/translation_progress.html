@@ -451,6 +451,7 @@
       <button type="button" id="dt-run-btn" class="t50-btn-run" disabled aria-disabled="true" aria-describedby="dt-run-reason">🧪 Chạy nháp (thử) — đang khóa</button>
       <div id="dt-run-reason" style="margin-top:6px;color:var(--muted);">Chưa có ID đang nạp.</div>
       <div id="dt-draft-view" style="margin-top:8px;"></div>
+      <div id="dt-compare" style="margin-top:12px;"></div>
     </div>
   <div style="margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;">
     <div><strong>Tiến trình và bảng lỗi</strong></div>
@@ -1994,7 +1995,75 @@ async function dtS3NemoDraft(btn) {
     : 'Lỗi: ' + (d.error || 'lỗi');
   if (d.ok) dtRenderS3();
 }
+async function dtRenderCompare() {
+  // S2: hai bản dịch song song — Ernie (bản nháp) | Nemotron (bản dịch cả đoạn). Chỉ hiển thị.
+  const box = document.getElementById('dt-compare');
+  if (!box) return;
+  box.replaceChildren();
+  if (!(dtLastDraft && dtCurrentId && dtLastDraft.id === dtCurrentId)) return;
+  const p = dtLastDraft.item.payload || {};
+  const draftId = dtLastDraft.item.id;
+  const grid = document.createElement('div');
+  grid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:12px;';
+  const colE = document.createElement('div');
+  const colN = document.createElement('div');
+  for (const c of [colE, colN]) c.style.cssText = 'min-width:0;border:1px solid var(--line);border-radius:6px;padding:8px;';
+  const hE = document.createElement('div');
+  hE.style.cssText = 'font-size:12px;font-weight:700;margin-bottom:6px;';
+  hE.textContent = 'Ernie · bản nháp #' + draftId;
+  const bE = document.createElement('div');
+  bE.style.cssText = 'font-size:13px;white-space:pre-wrap;';
+  bE.textContent = String(p.draft_highlighted || p.draft_raw || '');
+  colE.append(hE, bE);
+  const hN = document.createElement('div');
+  hN.style.cssText = 'font-size:12px;font-weight:700;margin-bottom:6px;';
+  hN.textContent = 'Nemotron · dịch cả đoạn';
+  const bN = document.createElement('div');
+  bN.style.cssText = 'font-size:13px;white-space:pre-wrap;';
+  bN.textContent = 'Đang tải…';
+  const nb = document.createElement('button');
+  nb.className = 'btn';
+  nb.style.marginTop = '8px';
+  nb.textContent = 'Nemotron: dịch cả bản nháp này';
+  nb.addEventListener('click', () => dtS2NemoDraft(nb, bN));
+  colN.append(hN, bN, nb);
+  grid.append(colE, colN);
+  box.append(grid);
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/draft-alt?draft_id=' + encodeURIComponent(draftId),
+      { headers: { 'X-Session-Token': token() } });
+    const d = await r.json().catch(() => ({ ok: false }));
+    if (d.ok && d.found) bN.textContent = String(d.translation || '');
+    else if (d.ok) bN.textContent = 'Chưa có bản dịch Nemotron. Bấm nút bên dưới.';
+    else bN.textContent = 'Lỗi: ' + (d.error || 'lỗi');
+  } catch (e) { bN.textContent = 'Lỗi: ' + e.message; }
+}
+async function dtS2NemoDraft(btn, outEl) {
+  const draftId = dtLastDraft && dtLastDraft.item ? dtLastDraft.item.id : null;
+  if (!draftId) return;
+  btn.disabled = true;
+  btn.textContent = 'Đang dịch…';
+  let d = { ok: false, error: 'lỗi' };
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/term-llm-suggestions/nemotron-draft', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
+      body: JSON.stringify({ draft_id: draftId })
+    });
+    d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+  } catch (e) { d = { ok: false, error: e.message }; }
+  dtS3SuggestCache.clear();
+  btn.disabled = false;
+  btn.textContent = d.ok ? 'Nemotron: dịch lại (bấm để làm mới)' : 'Lỗi: ' + (d.error || 'lỗi');
+  if (d.ok) {
+    await dtRenderCompare();
+    dtRenderS3();
+  } else {
+    outEl.textContent = 'Lỗi: ' + (d.error || 'lỗi');
+  }
+}
 function dtRenderS3() {
+  dtRenderCompare();
   const view = document.getElementById('dt-s3-view');
   if (!view) return;
   view.replaceChildren();
@@ -2011,12 +2080,6 @@ function dtRenderS3() {
   head.style.cssText = 'font-size:12px;color:var(--muted);margin-bottom:6px;';
   head.textContent = 'Nguồn: bản nháp #' + dtLastDraft.item.id + ' của ' + dtCurrentId +
     ' (cùng dữ liệu với khối S2) · CHƯA DUYỆT';
-  const nb = document.createElement('button');
-  nb.className = 'btn';
-  nb.style.marginLeft = '8px';
-  nb.textContent = 'Nemotron: phiên âm cả bản nháp này';
-  nb.addEventListener('click', () => dtS3NemoDraft(nb));
-  head.append(nb);
   view.append(head);
   if (p.status !== 'ok') {
     const e = document.createElement('div');

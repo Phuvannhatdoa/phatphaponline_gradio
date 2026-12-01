@@ -24955,6 +24955,14 @@ _TERM_LLM_DDL = """CREATE TABLE IF NOT EXISTS term_llm_suggestion (
     error TEXT,
     created_at TEXT NOT NULL
 )"""
+_DRAFT_ALT_DDL = """CREATE TABLE IF NOT EXISTS draft_alt (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    draft_id INTEGER NOT NULL,
+    model TEXT,
+    translation TEXT NOT NULL,
+    created_at TEXT NOT NULL)"""
+
+
 _TERM_LLM_IDX = "CREATE INDEX IF NOT EXISTS idx_term_llm_han ON term_llm_suggestion (han, llm, id)"
 _TERM_LLM_ORDER = ('codex', 'claude', 'nemotron')
 _TERM_LLM_ACTIVE = ('nemotron',)
@@ -24999,8 +25007,8 @@ def _term_llm_items(conn, han):
 
 @app.route('/daoanh/api/admin/term-llm-suggestions/nemotron-draft', methods=['POST'])
 def api_admin_term_llm_nemotron_draft():
-    """POST {draft_id} — Nemotron đọc TOÀN BỘ Hán văn của bản nháp, dịch nội bộ trong ngữ cảnh,
-    và chỉ trả danh sách thuật ngữ + phiên âm. KHÔNG trả/lưu bản dịch đầy đủ. Đúng 1 lần gọi model/bản nháp."""
+    """POST {draft_id} — Nemotron dịch CẢ đoạn Hán văn của bản nháp (lưu bản dịch vào draft_alt, hiện ở S2),
+    đồng thời liệt kê thuật ngữ + phiên âm (lưu term_llm_suggestion, hiện ở S3). Đúng 1 lần gọi model/bản nháp."""
     email, err = _t531_admin_gate()
     if err:
         return err
@@ -25013,6 +25021,7 @@ def api_admin_term_llm_nemotron_draft():
     try:
         conn.execute(_TERM_LLM_DDL)
         conn.execute(_TERM_LLM_IDX)
+        conn.execute(_DRAFT_ALT_DDL)
         row = conn.execute("SELECT id, han FROM openrouter_draft WHERE id=?", (draft_id,)).fetchone()
     finally:
         conn.close()
@@ -25022,28 +25031,38 @@ def api_admin_term_llm_nemotron_draft():
     if not src:
         return jsonify({'ok': False, 'error': 'Bản nháp không có Hán văn'}), 400
     prompt = (
-        "Bạn là chuyên gia Hán-Việt Phật học. Đọc toàn bộ đoạn Hán văn dưới đây và dịch nó trong ngữ cảnh "
-        "(dùng nội bộ, KHÔNG xuất bản dịch). Sau đó CHỈ trả về một mảng JSON, mỗi phần tử gồm: "
-        "\"han\" (chuỗi Hán đúng như trong văn bản), \"vi_ngu_canh\" (cách dịch trong ngữ cảnh), "
-        "\"phien_am\" (phiên âm Hán-Việt). Chỉ liệt kê thuật ngữ, tên riêng, địa danh, niên hiệu, tên sách. "
-        "Không thêm chữ nào ngoài mảng JSON.\n\nHán văn:\n" + src)
+        "Bạn là chuyên gia Hán-Việt Phật học. Dịch toàn bộ đoạn Hán văn dưới đây sang tiếng Việt.\n"
+        "Trả về ĐÚNG hai phần, theo thứ tự:\n"
+        "=== BẢN DỊCH ===\n(bản dịch tiếng Việt đầy đủ)\n"
+        "=== THUẬT NGỮ ===\n(một mảng JSON, mỗi phần tử gồm \"han\" (chuỗi Hán đúng như trong văn bản), "
+        "\"vi_ngu_canh\" (cách dịch trong ngữ cảnh), \"phien_am\" (phiên âm Hán-Việt). "
+        "Chỉ thuật ngữ, tên riêng, địa danh, niên hiệu, tên sách.)\n\nHán văn:\n" + src)
     import openrouter_client as _orc
     try:
-        text, model = _orc.chat(prompt, timeout=180)
+        text, model = _orc.chat(prompt, timeout=300)
     except _orc.OpenRouterError as e:
         return jsonify({'ok': False, 'error': str(e)}), 502
-    import re as _re
-    m = _re.search(r'\[.*\]', text or '', _re.S)
+    text = text or ''
+    if '=== THUẬT NGỮ ===' in text:
+        dich, _, rest = text.partition('=== THUẬT NGỮ ===')
+    else:
+        dich, rest = text, ''
+    dich = dich.replace('=== BẢN DỊCH ===', '').strip()
+    m = re.search(r'\[.*\]', rest, re.S)
     try:
         items = json.loads(m.group(0)) if m else None
     except ValueError:
         items = None
+    if not dich:
+        return jsonify({'ok': False, 'error': 'Nemotron không trả bản dịch'}), 502
     if not isinstance(items, list):
-        return jsonify({'ok': False, 'error': 'Nemotron trả sai định dạng JSON'}), 502
+        items = []
     now = datetime.now().isoformat()
     saved = 0
     conn = get_db_connection()
     try:
+        conn.execute("INSERT INTO draft_alt (draft_id, model, translation, created_at) VALUES (?,?,?,?)",
+                     (draft_id, model, dich, now))
         for it in items:
             if not isinstance(it, dict):
                 continue
@@ -25064,6 +25083,29 @@ def api_admin_term_llm_nemotron_draft():
     finally:
         conn.close()
     return jsonify({'ok': True, 'draft_id': draft_id, 'count': saved, 'model': model})
+
+
+@app.route('/daoanh/api/admin/draft-alt', methods=['GET'])
+def api_admin_draft_alt_get():
+    """GET ?draft_id=N — bản dịch Nemotron mới nhất của bản nháp (chỉ đọc)."""
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    try:
+        draft_id = int(request.args.get('draft_id'))
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'error': 'draft_id không hợp lệ'}), 400
+    conn = get_db_connection()
+    try:
+        conn.execute(_DRAFT_ALT_DDL)
+        r = conn.execute("SELECT model, translation, created_at FROM draft_alt WHERE draft_id=? "
+                         "ORDER BY id DESC LIMIT 1", (draft_id,)).fetchone()
+        if not r:
+            return jsonify({'ok': True, 'found': False})
+        return jsonify({'ok': True, 'found': True, 'model': r['model'], 'translation': r['translation'],
+                        'created_at': r['created_at']})
+    finally:
+        conn.close()
 
 
 @app.route('/daoanh/api/admin/term-llm-suggestions', methods=['GET'])
