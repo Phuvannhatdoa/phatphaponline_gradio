@@ -25434,8 +25434,8 @@ def api_admin_glossary_locked():
                 "AND name_zh IN (" + q4 + ")", hans).fetchall():
                 if r['vi']:
                     cp.setdefault(r['name_zh'], []).append(r['vi'])
-        except sqlite3.Error:
-            pass
+        except sqlite3.Error as e:
+            print('[glossary-locked] name_vi_map lỗi SQL:', repr(e), flush=True)
         finally:
             conn4.close()
     # (b) dynasty_vi_manual: Admin đã chốt tên triều đại -> locked.
@@ -25447,8 +25447,8 @@ def api_admin_glossary_locked():
                 "SELECT dynasty_zh, dynasty_vi FROM dynasty_vi_manual "
                 "WHERE dynasty_zh IN (" + q5 + ")", hans).fetchall():
                 out.setdefault(r['dynasty_zh'], []).append(r['dynasty_vi'])
-        except sqlite3.Error:
-            pass
+        except sqlite3.Error as e:
+            print('[glossary-locked] dynasty_vi_manual lỗi SQL:', repr(e), flush=True)
         finally:
             conn5.close()
     return jsonify({'ok': True, 'locked': out, 'catalog_passed': cp})
