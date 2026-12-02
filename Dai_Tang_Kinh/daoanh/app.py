@@ -25381,13 +25381,8 @@ def api_admin_lexicon_search():
     return jsonify({'ok': True, 'han': han, 'vi': vi_list, 'count': len(hits), 'limit': limit, 'items': hits})
 
 
-@app.route('/daoanh/api/admin/glossary-locked', methods=['GET'])
-def api_admin_glossary_locked():
-    """GET ?han=a,b,c — các âm ĐÃ KHÓA (is_locked=1) trong translation_glossary cho từng Hán. Chỉ đọc."""
-    _, err = _t531_admin_gate()
-    if err:
-        return err
-    hans = [h.strip() for h in (request.args.get('han') or '').split(',') if h.strip()][:300]
+def _glossary_locked_maps(hans):
+    """(locked, catalog_passed) cho danh sách Hán — dùng chung route glossary-locked và dt-stats. Chỉ đọc."""
     out = {h: [] for h in hans}
     if hans:
         conn = get_db_connection()
@@ -25451,6 +25446,30 @@ def api_admin_glossary_locked():
             print('[glossary-locked] dynasty_vi_manual lỗi SQL:', repr(e), flush=True)
         finally:
             conn5.close()
+    return out, cp
+
+
+_S3_PLACEHOLDER_RE = re.compile(r'^\[REVIEW:')
+
+
+def _s3_flag_resolved(vi, cpass, locked):
+    """Khớp logic dtS3ApplyLocked (translation_progress.html): dòng bị ẩn vì đã Pass, hoặc đã khóa."""
+    cands = [c.strip() for c in vi.split('|') if c.strip()]
+    if vi in cpass or any(c in cpass for c in cands):
+        return True
+    if _S3_PLACEHOLDER_RE.match(vi) and cpass:
+        return True
+    return vi in locked
+
+
+@app.route('/daoanh/api/admin/glossary-locked', methods=['GET'])
+def api_admin_glossary_locked():
+    """GET ?han=a,b,c — các âm ĐÃ KHÓA (is_locked=1) trong translation_glossary cho từng Hán. Chỉ đọc."""
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    hans = [h.strip() for h in (request.args.get('han') or '').split(',') if h.strip()][:300]
+    out, cp = _glossary_locked_maps(hans)
     return jsonify({'ok': True, 'locked': out, 'catalog_passed': cp})
 
 
@@ -30741,7 +30760,7 @@ def api_admin_dt_stats():
             "SELECT d.id, d.person_id, d.model, d.created_at, d.draft FROM openrouter_draft d "
             "JOIN (SELECT person_id, MAX(id) AS mid FROM openrouter_draft GROUP BY person_id) m "
             "ON d.id = m.mid ORDER BY d.id DESC LIMIT ?", (limit,)).fetchall()
-        items = []
+        parsed = []
         for r in rows:
             try:
                 j = json.loads(r['draft'] or '{}')
@@ -30749,10 +30768,24 @@ def api_admin_dt_stats():
                 j = {}
             if not isinstance(j, dict):
                 j = {}
-            hl = str(j.get('draft_highlighted') or '')
+            parsed.append((r, j))
+        # 'flagged' = số thuật ngữ chưa xác minh còn lại (cùng quy tắc với S3), không phải số '[?' trong văn bản.
+        hans = sorted({str(f.get('han') or '') for _, j in parsed
+                       for f in (j.get('flags') or []) if isinstance(f, dict) and f.get('han')})
+        locked, cp = _glossary_locked_maps(hans) if hans else ({}, {})
+        items = []
+        for r, j in parsed:
+            remaining = 0
+            for f in (j.get('flags') or []):
+                if not isinstance(f, dict):
+                    continue
+                h = str(f.get('han') or '')
+                v = str(f.get('vi') or '')
+                if not _s3_flag_resolved(v, cp.get(h, []), locked.get(h, [])):
+                    remaining += 1
             items.append({'person_id': r['person_id'], 'draft_id': r['id'], 'model': r['model'],
                           'created_at': r['created_at'], 'status': j.get('status'),
-                          'flagged': hl.count('[?')})
+                          'flagged': remaining})
         return jsonify({'ok': True, 'items': items})
     finally:
         conn.close()
