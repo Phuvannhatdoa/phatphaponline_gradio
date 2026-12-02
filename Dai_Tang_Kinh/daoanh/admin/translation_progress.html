@@ -2468,7 +2468,9 @@ async function dtS3ApplyLocked() {
       const locked = d.locked[tr.dataset.han] || [];
       // Đã Pass ở tab Catalog: không liệt kê nữa.
       const cpass = (d.catalog_passed || {})[tr.dataset.han] || [];
-      if (cpass.includes(tr.dataset.vi)) { tr.remove(); continue; }
+      // Dòng placeholder "[REVIEW: …]" không khớp chuỗi Pass; nếu Han đã có Pass thì coi là đã Pass.
+      const isPlaceholder = /^\[REVIEW:/.test(tr.dataset.vi || '');
+      if (cpass.includes(tr.dataset.vi) || (isPlaceholder && cpass.length)) { tr.remove(); continue; }
       if (locked.includes(tr.dataset.vi)) { tr.lastElementChild.textContent = 'Đã khóa ✓'; tr.dataset.locked = '1'; }
       tr.querySelectorAll('button[data-cand]').forEach(b => {
         if (locked.includes(b.dataset.cand)) { b.disabled = true; b.textContent = 'Đã khóa: ' + b.dataset.cand; }
