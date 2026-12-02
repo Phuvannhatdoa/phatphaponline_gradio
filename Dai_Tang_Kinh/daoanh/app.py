@@ -24717,9 +24717,10 @@ def _or_trial_person(conn, person_id):
     import or_draft_rules as _ord
     conn.execute(_OPENROUTER_DRAFT_DDL)
     extra = _t148_get_extra(person_id) or {}
-    p = conn.execute("SELECT id, name_zh, bio FROM people WHERE id = ?", (person_id,)).fetchone()
+    p = conn.execute("SELECT id, name_zh, bio, dynasty FROM people WHERE id = ?", (person_id,)).fetchone()
     name_zh = (p['name_zh'] or '') if p else ''
     bio_zh = (p['bio'] or '') if p else ''
+    dynasty_zh = (p['dynasty'] or '') if p else ''
     base = {'person_id': person_id, 'name_zh': name_zh}
     if not extra and not bio_zh:
         return {**base, 'status': 'skip', 'reason': 'no_source'}
@@ -24752,17 +24753,66 @@ def _or_trial_person(conn, person_id):
     except sqlite3.OperationalError:
         pl_rows = []
     verified_pairs += [(r['name_zh'], r['name_vi']) for r in pl_rows]
+    # Admin đã chốt triều đại (dynasty_vi_manual) cũng là đã xác minh.
+    try:
+        dyn_rows = conn.execute("SELECT dynasty_zh, dynasty_vi FROM dynasty_vi_manual").fetchall()
+    except sqlite3.OperationalError:
+        dyn_rows = []
+    verified_pairs += [(r['dynasty_zh'], r['dynasty_vi']) for r in dyn_rows]
     hits = _ord.find_glossary_hits(_res_src, verified_pairs)
+
+    # Trường đã có bản duyệt: điền sẵn, KHÔNG gửi model (cột phải S1 lấy đúng bản đã duyệt).
+    approved = {}
+    if dynasty_zh:
+        drow = conn.execute("SELECT dynasty_vi FROM dynasty_vi_manual WHERE dynasty_zh = ?",
+                            (dynasty_zh,)).fetchone()
+        if drow and drow['dynasty_vi']:
+            approved['dynasty'] = drow['dynasty_vi']
+    if name_zh:
+        nrow = conn.execute("SELECT COALESCE(NULLIF(name_vi_final,''), name_vi) AS vi FROM name_vi_map "
+                            "WHERE approved_by IS NOT NULL AND name_zh = ? LIMIT 1", (name_zh,)).fetchone()
+        if nrow and nrow['vi']:
+            approved['name'] = nrow['vi']
+
+    def _lst(v):
+        return v if isinstance(v, list) else ([v] if v else [])
+    rel = [r for r in (extra.get('relations') or []) if isinstance(r, dict)]
+    fields_han = {
+        'name': name_zh,
+        'dynasty': dynasty_zh,
+        'alt_names': '; '.join(str(x) for x in _lst(extra.get('alt_names')) if x),
+        'teachers': '; '.join(str(r.get('name') or r.get('person_id') or '') for r in rel if r.get('type') == 'teacher'),
+        'students': '; '.join(str(r.get('name') or r.get('person_id') or '') for r in rel if r.get('type') == 'student'),
+        'listbibl': ' | '.join(str(x) for x in _lst(extra.get('listbibl')) if x),
+        'works': ' | '.join(str(x) for k in ('works_tripitaka', 'works_by', 'mentioned_in')
+                            for x in _lst(extra.get(k)) if x),
+        'bio': bio_zh,
+    }
+    fields_han = {k: (v or '').strip() for k, v in fields_han.items()}
+    fields_model = {k: v for k, v in fields_han.items() if v and k not in approved}
     # Quy tắc dịch: cùng bộ translation_rules status='active' mà Codex dùng (t167_gateway).
     import t167_gateway as _t167_g
     rrows = conn.execute("SELECT rule_code, rule_type, description, rule_text FROM translation_rules "
                          "WHERE status='active' ORDER BY priority, rule_code").fetchall()
     rules_text = _t167_g.rules_block([dict(r) for r in rrows])
-    prompt = _ord.build_prompt(_res_src, hits, rules_text=rules_text)
+    prompt = _ord.build_fields_prompt(fields_model, hits, rules_text=rules_text)
     try:
         text, model = _orc.chat(prompt, timeout=300, model=_ord.DRAFT_MODEL)
     except _orc.OpenRouterError as e:
         return {**base, 'status': 'error', 'reason': str(e)}
+
+    model_fields = _ord.parse_fields_output(text, fields_model)
+    fields_final = {**approved, **model_fields}
+    field_status = {}
+    for k, v in fields_han.items():
+        if not v:
+            field_status[k] = 'empty'
+        elif k in approved:
+            field_status[k] = 'approved'
+        elif k in model_fields:
+            field_status[k] = 'model'
+        else:
+            field_status[k] = 'missing'
 
     parsed = _ord.parse_model_output(text, _res_src)
     if not parsed['ok']:
@@ -24786,6 +24836,11 @@ def _or_trial_person(conn, person_id):
                'glossary_violations': _ord.glossary_violations(parsed['draft'], cls['verified']),
                'provenance': _ord.provenance(prompt, _ord.DRAFT_MODEL, _res_src, rules_text,
                                              [(r['term_zh'], r['term_vi']) for r in grows])}
+    # v2: bản Việt theo trường (cột phải S1). field_han = cột trái (Hán) cùng khóa.
+    payload['fields_version'] = 2
+    payload['fields'] = fields_final
+    payload['field_han'] = {k: v for k, v in fields_han.items() if v}
+    payload['field_status'] = field_status
     cur = conn.execute(
         "INSERT INTO openrouter_draft (person_id, han, draft, model, created_at, source) "
         "VALUES (?,?,?,?,?,?)",
