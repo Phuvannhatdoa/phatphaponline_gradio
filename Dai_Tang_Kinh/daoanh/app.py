@@ -13646,6 +13646,17 @@ _T427_FILTER_CACHE_TTL = 20.0
 # nên dựng bảng tạm có chỉ mục một lần cho mỗi kết nối (~0.3s).
 _GEMINI_PLACE_JOIN = "LEFT JOIN t_gem_place g ON g.pid = pd.id"
 
+# Tab Place — cột "Trung Hoa" (2026-12-02): bbox lat 18.0–54.0, long 73.0–135.0
+# theo đề xuất trong yêu cầu (đất liền Trung Quốc, gồm Tân Cương/Tây Tạng/Nội Mông).
+# ĐÃ ĐO trên data/lineage.db thật (places_dila, mode=ro, 2026-12-02): 57.689/59.167
+# dòng rơi trong bbox này, trong đó district bắt đầu bằng "中國" = 50.325, "台灣"
+# (Đài Loan) = 5.635, "香港" (Hồng Kông) = 33, "澳門" (Macau) = 2 — bbox hiện KHÔNG
+# loại 3 vùng này (chưa có quyết định Admin, xem báo cáo). Không có dòng nào khớp
+# "蒙古國" (Mông Cổ quốc) trong bbox — mọi dòng khớp "蒙古" là "內蒙古自治區" (Nội
+# Mông, thuộc Trung Quốc) nên không cần loại riêng. 687 dòng toàn bảng thiếu
+# geo_lat/geo_long (NULL) -> in_china trả None (không suy đoán khi thiếu tọa độ).
+_T427_CHINA_BBOX_SQL = "pd.geo_lat BETWEEN 18.0 AND 54.0 AND pd.geo_long BETWEEN 73.0 AND 135.0"
+
 
 def _ensure_gemini_temp(conn):
     # Đã kiểm 2026-11-02 (1.936 nhóm trùng pid): dòng dila_id 14 ký tự (PL + 12 số)
@@ -13690,13 +13701,14 @@ def _t427_filter_counts(conn):
     if cached is not None and (now - _T427_FILTER_CACHE['ts']) < _T427_FILTER_CACHE_TTL:
         return cached
     _ensure_gemini_temp(conn)
-    agg = conn.execute("""
+    agg = conn.execute(f"""
         SELECT COUNT(*) AS all_n,
                SUM(CASE WHEN m.id IS NULL OR m.vn_name_status IS NULL OR m.vn_name_status != 'reviewed' THEN 1 ELSE 0 END) AS needs_review_n,
                SUM(CASE WHEN m.vn_name_status = 'reviewed' THEN 1 ELSE 0 END) AS pass_n,
                SUM(CASE WHEN g.pid IS NULL THEN 1 ELSE 0 END) AS no_gemini_n,
                SUM(CASE WHEN c.dila_id IS NULL THEN 1 ELSE 0 END) AS no_claude_n,
-               SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM vn_person_places vp WHERE vp.place_id = pd.id) THEN 1 ELSE 0 END) AS no_ttl_n
+               SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM vn_person_places vp WHERE vp.place_id = pd.id) THEN 1 ELSE 0 END) AS no_ttl_n,
+               SUM(CASE WHEN pd.geo_lat IS NOT NULL AND pd.geo_long IS NOT NULL AND {_T427_CHINA_BBOX_SQL} THEN 1 ELSE 0 END) AS china_n
         FROM places_dila pd
         LEFT JOIN namevi_map_places m ON m.dila_id = pd.id
         LEFT JOIN codex_place_name c ON c.dila_id = pd.id
@@ -13710,6 +13722,7 @@ def _t427_filter_counts(conn):
         'no_claude': agg['no_claude_n'],
         'no_gemini': agg['no_gemini_n'],
         'no_ttl': agg['no_ttl_n'],
+        'china': agg['china_n'],
     }
     _T427_FILTER_CACHE['data'] = result
     _T427_FILTER_CACHE['ts'] = now
@@ -13729,6 +13742,11 @@ def api_places_vi_map_list():
     try:
         q = (request.args.get('q') or '').strip()
         filt = (request.args.get('filter') or 'all').strip()
+        # Yêu cầu 2026-12-02: cho phép kiểm trước các ID trong khu vực Trung Hoa.
+        # Tham số RIÊNG (china=1), KHÔNG dùng chung với `filter` -> kết hợp được với
+        # mọi filter khác (vd needs_review + china); không gửi -> hành vi cũ giữ
+        # nguyên 100% (filter/hide_done/q/sort không đổi).
+        china_only = (request.args.get('china') or '').strip() == '1'
         try:
             page = max(1, int(request.args.get('page', 1)))
         except Exception:
@@ -13775,6 +13793,9 @@ def api_places_vi_map_list():
         elif filt == 'no_claude':
             where.append("c.dila_id IS NULL")
 
+        if china_only:
+            where.append(f"(pd.geo_lat IS NOT NULL AND pd.geo_long IS NOT NULL AND {_T427_CHINA_BBOX_SQL})")
+
         # BUG verify 2026-11-06 (namevimap — ID đã Pass chưa được ẩn trên các TAB):
         # Checkbox "Ẩn đã Pass" (place-hide-done, admin/namevimap.html) gửi tham số
         # hide_done=true nhưng route này trước đây không đọc tham số đó, nên các dòng
@@ -13803,7 +13824,9 @@ def api_places_vi_map_list():
                    m.vn_name_status AS vn_name_status, m.confidence AS confidence,
                    m.needs_review AS needs_review,
                    c.name_vi AS claude_name_vi,
-                   g.name_vi_ai AS gemini_name_vi
+                   g.name_vi_ai AS gemini_name_vi,
+                   CASE WHEN pd.geo_lat IS NULL OR pd.geo_long IS NULL THEN NULL
+                        WHEN {_T427_CHINA_BBOX_SQL} THEN 1 ELSE 0 END AS in_china
             {base_from}
             {where_sql}
             ORDER BY pd.id
@@ -13861,6 +13884,9 @@ def api_places_vi_map_list():
                 'needs_review': r['needs_review'],
                 'claude_name_vi': r['claude_name_vi'],  # T465 — JOIN codex_place_name.dila_id (T443 applied 2026-10-23)
                 'gemini_name_vi': r['gemini_name_vi'],  # ai_place_name (Gemini), khớp ID đã chuẩn hoá
+                # Cột "Trung Hoa" (2026-12-02): True = tọa độ trong bbox TQ (xem
+                # _T427_CHINA_BBOX_SQL), False = ngoài bbox, None = thiếu geo_lat/geo_long.
+                'in_china': (None if r['in_china'] is None else bool(r['in_china'])),
                 'ttl_name_vi': ttl_map.get(r['place_id']),
                 'dictionary_definition': lex_map.get(r['name_zh']),
                 'editor': ed['editor'] if ed else None,
