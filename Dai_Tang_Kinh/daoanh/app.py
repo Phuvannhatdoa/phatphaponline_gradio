@@ -25423,6 +25423,34 @@ def api_admin_glossary_locked():
             pass
         finally:
             conn3.close()
+    # (a) name_vi_map: Pass của tên người (approved_by IS NOT NULL) -> catalog_passed.
+    if hans:
+        conn4 = get_db_connection()
+        try:
+            q4 = ','.join('?' * len(hans))
+            for r in conn4.execute(
+                "SELECT name_zh, COALESCE(NULLIF(name_vi_final,''), name_vi) AS vi "
+                "FROM name_vi_map WHERE approved_by IS NOT NULL "
+                "AND name_zh IN (" + q4 + ")", hans).fetchall():
+                if r['vi']:
+                    cp.setdefault(r['name_zh'], []).append(r['vi'])
+        except sqlite3.Error:
+            pass
+        finally:
+            conn4.close()
+    # (b) dynasty_vi_manual: Admin đã chốt tên triều đại -> locked.
+    if hans:
+        conn5 = get_db_connection()
+        try:
+            q5 = ','.join('?' * len(hans))
+            for r in conn5.execute(
+                "SELECT dynasty_zh, dynasty_vi FROM dynasty_vi_manual "
+                "WHERE dynasty_zh IN (" + q5 + ")", hans).fetchall():
+                out.setdefault(r['dynasty_zh'], []).append(r['dynasty_vi'])
+        except sqlite3.Error:
+            pass
+        finally:
+            conn5.close()
     return jsonify({'ok': True, 'locked': out, 'catalog_passed': cp})
 
 
