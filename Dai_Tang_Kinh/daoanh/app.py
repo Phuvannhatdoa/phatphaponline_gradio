@@ -25055,12 +25055,12 @@ def _term_llm_items(conn, han):
     return items
 
 
-def _s2_context_block(src):
+def _s2_context_block(src, include_rules=True):
     """Ngữ cảnh chung cho Nemotron/Groq/Gemini dịch cả đoạn (S2): thuật ngữ ĐÃ XÁC MINH có trong văn bản
     + quy tắc dịch active (cùng bộ với Ernie/Codex) + yêu cầu phiên âm Hán-Việt (không để Latin/Pinyin)."""
     conn = get_db_connection()
     try:
-        rules = _or_rules_text(conn)
+        rules = _or_rules_text(conn) if include_rules else ''
         grows = conn.execute("SELECT term_zh, term_vi FROM translation_glossary WHERE is_locked = 1").fetchall()
     finally:
         conn.close()
@@ -25071,8 +25071,9 @@ def _s2_context_block(src):
         parts.append('THUẬT NGỮ ĐÃ XÁC MINH (dùng đúng cách dịch này):\n' + '\n'.join(lines))
     if rules:
         parts.append('QUY TẮC DỊCH (bắt buộc tuân thủ):\n' + rules)
-    parts.append('Tên người, địa danh, thuật ngữ Hán: phiên âm Hán-Việt, KHÔNG để nguyên chữ Latin/Pinyin '
-                 '(ví dụ 臨濟 → Lâm Tế).')
+    if include_rules:
+        parts.append('Tên người, địa danh, thuật ngữ Hán: phiên âm Hán-Việt, KHÔNG để nguyên chữ Latin/Pinyin '
+                     '(ví dụ 臨濟 → Lâm Tế).')
     return '\n\n'.join(parts) + '\n\n'
 
 
@@ -25215,7 +25216,7 @@ def api_admin_groq_draft():
     if not src:
         return jsonify({'ok': False, 'error': 'Bản nháp không có Hán văn'}), 400
     prompt = ("Bạn là chuyên gia Hán-Việt Phật học. Dịch toàn bộ đoạn Hán văn dưới đây sang tiếng Việt, "
-              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\n" + _s2_context_block(src) + "Hán văn:\n" + src)
+              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\n" + _s2_context_block(src, include_rules=False) + "Hán văn:\n" + src)
     import urllib.request, urllib.error
     payload = json.dumps({'model': model, 'messages': [{'role': 'user', 'content': prompt}]}).encode('utf-8')
     req = urllib.request.Request('https://api.groq.com/openai/v1/chat/completions', data=payload, method='POST',
@@ -25532,7 +25533,7 @@ def api_admin_gemini_draft():
     if not src:
         return jsonify({'ok': False, 'error': 'Bản nháp không có Hán văn'}), 400
     prompt = ("Bạn là chuyên gia Hán-Việt Phật học. Dịch toàn bộ đoạn Hán văn dưới đây sang tiếng Việt, "
-              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\n" + _s2_context_block(src) + "Hán văn:\n" + src)
+              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\n" + _s2_context_block(src, include_rules=False) + "Hán văn:\n" + src)
     import urllib.request, urllib.error
     url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent'
     payload = json.dumps({'contents': [{'parts': [{'text': prompt}]}]}).encode('utf-8')
