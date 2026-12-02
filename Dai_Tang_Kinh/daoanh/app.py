@@ -25055,12 +25055,12 @@ def _term_llm_items(conn, han):
     return items
 
 
-def _s2_context_block(src):
+def _s2_context_block(src, include_rules=True):
     """Ngữ cảnh chung cho Nemotron/Groq/Gemini dịch cả đoạn (S2): thuật ngữ ĐÃ XÁC MINH có trong văn bản
     + quy tắc dịch active (cùng bộ với Ernie/Codex) + yêu cầu phiên âm Hán-Việt (không để Latin/Pinyin)."""
     conn = get_db_connection()
     try:
-        rules = _or_rules_text(conn)
+        rules = _or_rules_text(conn) if include_rules else ''
         grows = conn.execute("SELECT term_zh, term_vi FROM translation_glossary WHERE is_locked = 1").fetchall()
     finally:
         conn.close()
@@ -25071,9 +25071,41 @@ def _s2_context_block(src):
         parts.append('THUẬT NGỮ ĐÃ XÁC MINH (dùng đúng cách dịch này):\n' + '\n'.join(lines))
     if rules:
         parts.append('QUY TẮC DỊCH (bắt buộc tuân thủ):\n' + rules)
-    parts.append('Tên người, địa danh, thuật ngữ Hán: phiên âm Hán-Việt, KHÔNG để nguyên chữ Latin/Pinyin '
-                 '(ví dụ 臨濟 → Lâm Tế).')
+    if include_rules:
+        parts.append('Tên người, địa danh, thuật ngữ Hán: phiên âm Hán-Việt, KHÔNG để nguyên chữ Latin/Pinyin '
+                     '(ví dụ 臨濟 → Lâm Tế).')
     return '\n\n'.join(parts) + '\n\n'
+
+
+# ── S2: backoff có giới hạn khi model trả HTTP 503 (Gemini/Groq) ──
+# Chỉ thử lại 503. 429 (hết quota/rate limit) và 413 (payload quá lớn) KHÔNG retry:
+# hai mã này cần Admin/điều phối xử lý, thử lại chỉ tốn quota và có thể lặp vô ích.
+_S2_503_MAX_RETRY = 2          # số lần thử lại tối đa sau lần đầu (tổng tối đa 3 lần gọi)
+_S2_503_BACKOFF_BASE = 1.0     # giây; backoff = BASE * 2**attempt → 1s, 2s
+
+
+def _s2_urlopen_json(req, timeout, provider):
+    """Gọi urlopen và parse JSON cho route S2 (Gemini/Groq).
+
+    Chỉ thử lại khi HTTP 503, tối đa `_S2_503_MAX_RETRY` lần với backoff luỹ thừa
+    (1s, 2s). Mọi mã khác — đặc biệt 429 và 413 — ném ngay để route trả lỗi như cũ.
+    """
+    import time
+    import urllib.error
+    import urllib.request
+    attempt = 0
+    while True:
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode('utf-8'))
+        except urllib.error.HTTPError as e:
+            if e.code != 503 or attempt >= _S2_503_MAX_RETRY:
+                raise
+            wait = _S2_503_BACKOFF_BASE * (2 ** attempt)
+            app.logger.warning('[S2] %s HTTP 503 — thử lại %d/%d sau %.1fs',
+                               provider, attempt + 1, _S2_503_MAX_RETRY, wait)
+            time.sleep(wait)
+            attempt += 1
 
 
 @app.route('/daoanh/api/admin/term-llm-suggestions/nemotron-draft', methods=['POST'])
@@ -25159,7 +25191,7 @@ def api_admin_term_llm_nemotron_draft():
 @app.route('/daoanh/api/admin/groq-draft', methods=['POST'])
 def api_admin_groq_draft():
     """POST {draft_id} — Groq dịch CẢ đoạn Hán văn của bản nháp (model GROQ_MODEL). Lưu draft_alt (model='groq:<tên>').
-    Đúng 1 lần gọi/bản nháp. Không retry."""
+    Chỉ thử lại khi HTTP 503 (backoff có giới hạn); KHÔNG retry 429/413."""
     _, err = _t531_admin_gate()
     if err:
         return err
@@ -25184,15 +25216,14 @@ def api_admin_groq_draft():
     if not src:
         return jsonify({'ok': False, 'error': 'Bản nháp không có Hán văn'}), 400
     prompt = ("Bạn là chuyên gia Hán-Việt Phật học. Dịch toàn bộ đoạn Hán văn dưới đây sang tiếng Việt, "
-              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\n" + _s2_context_block(src) + "Hán văn:\n" + src)
+              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\n" + _s2_context_block(src, include_rules=False) + "Hán văn:\n" + src)
     import urllib.request, urllib.error
     payload = json.dumps({'model': model, 'messages': [{'role': 'user', 'content': prompt}]}).encode('utf-8')
     req = urllib.request.Request('https://api.groq.com/openai/v1/chat/completions', data=payload, method='POST',
                                  headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key,
                                           'User-Agent': 'daoanh/1.0'})
     try:
-        with urllib.request.urlopen(req, timeout=300) as r:
-            d = json.loads(r.read().decode('utf-8'))
+        d = _s2_urlopen_json(req, 300, 'Groq')
         text = d['choices'][0]['message']['content']
     except urllib.error.HTTPError as e:
         return jsonify({'ok': False, 'error': 'Groq HTTP ' + str(e.code)}), 502
@@ -25476,7 +25507,8 @@ def api_admin_person_official_translation_get(person_id):
 @app.route('/daoanh/api/admin/gemini-draft', methods=['POST'])
 def api_admin_gemini_draft():
     """POST {draft_id} — Gemini (model free, GEMINI_MODEL) dịch CẢ đoạn Hán văn của bản nháp.
-    Lưu vào draft_alt (model='gemini:<tên>'). Đúng 1 lần gọi/bản nháp. Không retry."""
+    Lưu vào draft_alt (model='gemini:<tên>'). Chỉ thử lại khi HTTP 503 (backoff có giới hạn);
+    KHÔNG retry 429/413."""
     email, err = _t531_admin_gate()
     if err:
         return err
@@ -25501,15 +25533,14 @@ def api_admin_gemini_draft():
     if not src:
         return jsonify({'ok': False, 'error': 'Bản nháp không có Hán văn'}), 400
     prompt = ("Bạn là chuyên gia Hán-Việt Phật học. Dịch toàn bộ đoạn Hán văn dưới đây sang tiếng Việt, "
-              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\n" + _s2_context_block(src) + "Hán văn:\n" + src)
+              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\n" + _s2_context_block(src, include_rules=False) + "Hán văn:\n" + src)
     import urllib.request, urllib.error
     url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent'
     payload = json.dumps({'contents': [{'parts': [{'text': prompt}]}]}).encode('utf-8')
     req = urllib.request.Request(url, data=payload, method='POST',
                                  headers={'Content-Type': 'application/json', 'x-goog-api-key': key})
     try:
-        with urllib.request.urlopen(req, timeout=300) as r:
-            d = json.loads(r.read().decode('utf-8'))
+        d = _s2_urlopen_json(req, 300, 'Gemini')
         text = d['candidates'][0]['content']['parts'][0]['text']
     except urllib.error.HTTPError as e:
         return jsonify({'ok': False, 'error': 'Gemini HTTP ' + str(e.code)}), 502
