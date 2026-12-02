@@ -155,7 +155,9 @@ async function loadStats() {
   const dynastySel = document.getElementById('dynastySelect');
   d.by_country.forEach(c => {
     const o = document.createElement('option');
-    o.value = c.country; o.textContent = `${c.country} (${c.n.toLocaleString()})`;
+    o.value = c.country;  // giá trị lọc vẫn là Hán (khớp people.dynasty)
+    o.textContent = `${c.dynasty_vi || c.country} (${c.n.toLocaleString()})`;
+    if (c.dynasty_vi) o.title = c.country;  // di chuột để xem Hán gốc
     dynastySel.appendChild(o);
   });
 

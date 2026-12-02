@@ -10852,7 +10852,9 @@ def api_dila_persons_stats():
                         "dila_card_cached": dila_card_cached,
                         "last_dila_card_at": last_dila_card_at,
                         "by_category": [{"note_category": r['sect'], "n": r['n']} for r in sects],
-                        "by_country": [{"country": r['dynasty'], "n": r['n']} for r in dynasties]})
+                        "by_country": [{"country": r['dynasty'], "n": r['n'],
+                                        "dynasty_vi": (_t453_translate_dynasty(r['dynasty'])[0] or '')}
+                                       for r in dynasties]})
     except Exception as e:
         app.logger.error(f"api_dila_persons_stats error: {e}")
         return jsonify({"ok": False, "error": str(e)}), 500
