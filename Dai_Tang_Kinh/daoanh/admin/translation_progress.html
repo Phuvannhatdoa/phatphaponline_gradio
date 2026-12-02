@@ -2203,9 +2203,9 @@ function dtS2ParseFields(text) {
   // Tách văn bản thành các trường theo nhãn 'Tên: giá trị'. Dòng không có nhãn đầu tiên = Tiểu sử.
   const out = [];
   let cur = null;
-  const esc = DT_S2_LABELS.map(l => l.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')).join('|');
-  const re = new RegExp('^\\s*(' + esc + ')\\s*:\\s*(.*)$');
-  for (const line of String(text || '').split('\n')) {
+  const esc = DT_S2_LABELS.map(l => l.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&').replace(/ +/g, '\\s+')).join('|');
+  const re = new RegExp('^\\s*(' + esc + ')\\s*:\\s*(.*?)\\s*$');
+  for (const line of String(text || '').split(/\r?\n/)) {
     const m = line.match(re);
     if (m) {
       cur = { label: m[1], value: m[2] };
