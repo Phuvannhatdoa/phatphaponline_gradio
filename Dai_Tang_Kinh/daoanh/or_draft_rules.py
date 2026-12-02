@@ -375,6 +375,66 @@ def build_prompt(source_text, verified_hits, rules_text=''):
     return '\n'.join(lines)
 
 
+FIELD_KEYS = ('name', 'dynasty', 'alt_names', 'teachers', 'students', 'listbibl', 'works', 'bio')
+
+
+def build_fields_prompt(fields_han, verified_hits, rules_text=''):
+    """Prompt theo TRƯỜNG: model trả bản Việt cho từng trường Hán (cột phải S1 đối chiếu cột trái).
+
+    fields_han: dict {key: chuỗi Hán/nguồn} chỉ gồm các trường CẦN model (trường đã có bản duyệt
+    được app điền sẵn và không gửi model)."""
+    lines = [
+        'VAI TRÒ: Bạn là phiên dịch viên Phật học Hán–Việt. Dịch TỪNG TRƯỜNG nguồn sang tiếng Việt, '
+        'làm bản nháp cho Admin xác minh.',
+        'PHONG CÁCH: dịch sát nguyên văn, không diễn giải, không thêm ý, không bớt ý; thuật ngữ Phật học dịch '
+        'Hán-Việt chuẩn; không viết chú thích ngoài JSON.',
+        'QUY TẮC:',
+        '1. Mỗi trường trong "fields" tương ứng đúng một khóa trong NGUỒN; giữ nguyên khóa.',
+        '2. Thuật ngữ có ĐÚNG MỘT âm đã xác minh: dùng ĐÚNG âm đó. Nhiều âm: không chọn, ghi đề xuất vào "terms".',
+        '3. Trả về DUY NHẤT một JSON: {"fields": {"<khóa>": "<bản Việt>"}, "draft": "<toàn bộ bản Việt của bio>", '
+        '"terms": [{"han": "...", "vi": "..."}]}',
+    ]
+    if verified_hits:
+        lines.append('=== THUẬT NGỮ ĐÃ XÁC MINH ===')
+        for han in sorted(verified_hits):
+            vi_list = verified_hits[han]
+            if len(vi_list) == 1:
+                lines.append(f'{han} = {list(vi_list)[0]}')
+            else:
+                lines.append(f'{han} = {" / ".join(sorted(vi_list))}  # KHÔNG CHỌN - Admin quyết')
+    if rules_text:
+        lines += ['=== QUY TẮC DỊCH BẮT BUỘC ===', rules_text]
+    lines.append('=== NGUỒN (JSON theo trường) ===')
+    lines.append(json.dumps({k: v for k, v in fields_han.items() if k in FIELD_KEYS and v},
+                            ensure_ascii=False, indent=1))
+    return '\n'.join(lines)
+
+
+def parse_fields_output(text, fields_han):
+    """Lấy {"fields": {...}} từ JSON model. Chỉ giữ khóa thuộc FIELD_KEYS đã gửi và có bản Việt không rỗng.
+    Trả dict {key: vi}."""
+    raw = (text or '').strip()
+    obj = None
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        i, j = raw.find('{'), raw.rfind('}')
+        if i >= 0 and j > i:
+            try:
+                obj = json.loads(raw[i:j + 1])
+            except ValueError:
+                obj = None
+    if not isinstance(obj, dict) or not isinstance(obj.get('fields'), dict):
+        return {}
+    out = {}
+    for k, v in obj['fields'].items():
+        if k in fields_han and k in FIELD_KEYS and isinstance(v, (str, list)):
+            s = ('; '.join(str(x) for x in v if x) if isinstance(v, list) else v).strip()
+            if s:
+                out[k] = s
+    return out
+
+
 def parse_model_output(text, source_text):
     """Phân tích JSON model trả về. Chỉ giữ thuật ngữ có Hán xuất hiện nguyên văn trong nguồn.
 
