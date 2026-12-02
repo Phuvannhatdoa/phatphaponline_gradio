@@ -910,6 +910,8 @@
             <button class="btn btn-sm place-filter-btn" data-filter="no_claude"    onclick="placeSetFilter('no_claude')" style="background:transparent;">⬜ Thiếu Claude <span id="place-cnt-no_claude"></span></button>
             <button class="btn btn-sm place-filter-btn" data-filter="no_gemini"    onclick="placeSetFilter('no_gemini')" style="background:transparent;">⬜ Thiếu Gemini <span id="place-cnt-no_gemini"></span></button>
             <button class="btn btn-sm place-filter-btn" data-filter="no_ttl"       onclick="placeSetFilter('no_ttl')" style="background:transparent;">⬜ Thiếu TTL <span id="place-cnt-no_ttl"></span></button>
+            <button class="btn btn-sm" id="place-china-btn" onclick="placeToggleChina()" style="background:transparent;border:1px solid #dc2626"
+                    title="Ưu tiên kiểm trước: chỉ hiện địa danh có tọa độ trong khu vực Trung Hoa (bbox lat 18–54°, long 73–135°) — kết hợp được với bộ lọc khác phía trên">🇨🇳 Trung Hoa <span id="place-cnt-china"></span></button>
             <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text-muted);cursor:pointer">
                 <input type="checkbox" id="place-hide-done" onchange="placeLoad(1)" style="accent-color:var(--primary)">
                 Ẩn đã Pass
@@ -932,6 +934,7 @@
                         onclick="placeSortByConfidence()">
                         Tin cậy <span id="place-conf-sort-arrow" style="font-size:10px;opacity:.6">↕</span>
                     </th>
+                    <th title="Tọa độ (places_dila.geo_lat/geo_long) nằm trong khu vực Trung Hoa — bbox lat 18–54°, long 73–135°. Bbox này cũng phủ Đài Loan/Hồng Kông/Macau (xem báo cáo); '?' = thiếu tọa độ">Trung Hoa</th>
                     <th>Kết luận</th>
                     <th>Sửa</th>
                 </tr>
@@ -2622,6 +2625,11 @@
     let _placeLoaded = false, _placePage = 1, _placeQ = '', _placeFilter = 'all', _placeSearchTimer = null;
     // T446 bổ sung Admin: sort theo cột Tin cậy (% khớp), cùng pattern _etlFlagSortBy/_etlFlagSortDir.
     let _placeSortBy = '', _placeSortDir = 'desc';
+    // Yêu cầu 2026-12-02: ưu tiên kiểm ID trong khu vực Trung Hoa trước. Toggle RIÊNG
+    // (không dùng chung _placeFilter) để kết hợp được với mọi bộ lọc khác; dùng class
+    // riêng (không phải place-filter-btn) để không bị forEach của placeSetFilter() reset
+    // màu nền khi Admin bấm 1 trong 6 nút filter khác.
+    let _placeChinaOnly = false;
 
     // T446: khối số liệu đối chiếu sống Claude (vn_place_name_vi.xml) vs Gemini
     // (ai_place_name) vs namevi_map_places. Gọi mỗi khi mở tab, KHÔNG chặn render bảng
@@ -2690,6 +2698,14 @@
         placeLoad(1);
     }
 
+    // Yêu cầu 2026-12-02: toggle độc lập với placeSetFilter (xem khai báo _placeChinaOnly).
+    function placeToggleChina() {
+        _placeChinaOnly = !_placeChinaOnly;
+        const btn = document.getElementById('place-china-btn');
+        if (btn) btn.style.background = _placeChinaOnly ? '#dc2626' : 'transparent';
+        placeLoad(1);
+    }
+
     // T427 round 3 follow-up (lỗi 4): "2026-10-20T09:38:45" -> "2026-10-20 09:38" cho gọn,
     // không cần thư viện ngoài.
     function _placeFmtTs(iso) {
@@ -2713,6 +2729,18 @@
         return '<span title="Chưa đủ nguồn khớp chéo (chờ Claude/Gemini giai đoạn 2)" style="display:inline-block;padding:2px 7px;border-radius:3px;font-size:11px;font-weight:700;background:#6b7280;color:#1a1a1a">Cần duyệt</span>';
     }
 
+    // Yêu cầu 2026-12-02: cột "Trung Hoa" — item.in_china là true/false/null (null = thiếu
+    // geo_lat/geo_long, xem app.py _T427_CHINA_BBOX_SQL). Không suy đoán khi thiếu tọa độ.
+    function _placeChinaCell(inChina) {
+        if (inChina === true) {
+            return '<td style="font-size:13px;text-align:center;color:#dc2626;font-weight:700" title="Tọa độ trong khu vực Trung Hoa (bbox lat 18–54°, long 73–135° — cũng phủ Đài Loan/Hồng Kông/Macau, xem báo cáo)">✓</td>';
+        }
+        if (inChina === false) {
+            return '<td style="font-size:13px;text-align:center;color:var(--text-faint)" title="Tọa độ ngoài khu vực Trung Hoa">—</td>';
+        }
+        return '<td style="font-size:13px;text-align:center;color:#f59e0b" title="Thiếu tọa độ (geo_lat/geo_long)">?</td>';
+    }
+
     function _placeSourceBadge(badge) {
         if (!badge) return '<span style="color:var(--text-muted);font-size:11px">—</span>';
         const colors = {
@@ -2727,7 +2755,7 @@
     async function placeLoadFilterCounts(d) {
         if (!d || !d.filters) return;
         const f = d.filters;
-        ['all','pass100','needs_review','no_claude','no_gemini','no_ttl'].forEach(k => {
+        ['all','pass100','needs_review','no_claude','no_gemini','no_ttl','china'].forEach(k => {
             const el = document.getElementById('place-cnt-' + k);
             if (el && typeof f[k] === 'number') el.textContent = '(' + f[k].toLocaleString() + ')';
         });
@@ -2738,7 +2766,7 @@
         const tbody = document.getElementById('place-body');
         const pagEl = document.getElementById('place-pagination');
         const totEl = document.getElementById('place-total-label');
-        if (tbody) tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px">Đang tải…</td></tr>';
+        if (tbody) tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:16px">Đang tải…</td></tr>';
         if (pagEl) pagEl.innerHTML = '';
 
         // T427 round 3 follow-up (lỗi 3): huỷ request cũ còn treo + đánh số request này.
@@ -2750,6 +2778,7 @@
         const params = new URLSearchParams({ page, size: 50, filter: _placeFilter, hide_done: hideDone ? 'true' : 'false' });
         if (_placeQ) params.set('q', _placeQ);
         if (_placeSortBy) { params.set('sort_by', _placeSortBy); params.set('sort_dir', _placeSortDir); }
+        if (_placeChinaOnly) params.set('china', '1');
 
         try {
             const r = await fetch(API + '/daoanh/api/places/vi-map?' + params, {
@@ -2766,7 +2795,7 @@
             if (totEl) totEl.textContent = `${d.total.toLocaleString()} địa danh`;
 
             if (!d.items.length) {
-                tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px">${_placeQ ? 'Không tìm thấy' : 'Không có dòng nào khớp bộ lọc này'}</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:16px">${_placeQ ? 'Không tìm thấy' : 'Không có dòng nào khớp bộ lọc này'}</td></tr>`;
                 return;
             }
 
@@ -2785,6 +2814,7 @@
                     <td style="font-size:12px;color:${item.gemini_name_vi ? 'var(--success)' : 'var(--text-faint)'}">${_esc(item.gemini_name_vi || '—')}</td>
                     <td style="font-size:11px;color:${item.dictionary_definition ? '#7ab8d4' : 'var(--text-faint)'}" title="${_esc(item.dictionary_definition || '')}">${item.dictionary_definition ? '✓' : '—'}</td>
                     <td style="font-size:11px;color:var(--text-muted)">${item.confidence != null ? Math.round(item.confidence * 100) + '%' : '—'}</td>
+                    ${_placeChinaCell(item.in_china)}
                     <td class="place-kl-cell">${_placeConfBadge(item.vn_name_status, item.source, item.editor, item.editor_at)}</td>
                     <td style="white-space:nowrap;display:flex;gap:4px">
                         <button class="etl-flag-pass${item.vn_name_status === 'reviewed' ? ' ok' : ''}" onclick="placePassRow(this)"
@@ -2816,7 +2846,7 @@
             // Request bị abort (có request mới hơn) hoặc đã không còn mới nhất -> im lặng,
             // không ghi đè bảng bằng lỗi của request cũ.
             if (e.name === 'AbortError' || mySeq !== _placeReqSeq) return;
-            if (tbody) tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--danger);padding:16px">Lỗi: ${e.message}</td></tr>`;
+            if (tbody) tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--danger);padding:16px">Lỗi: ${e.message}</td></tr>`;
         }
     }
 
@@ -2850,7 +2880,7 @@
                     }
                     const tbody = document.getElementById('place-body');
                     if (tbody && !tbody.children.length) {
-                        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px">Không có dòng nào khớp bộ lọc này</td></tr>';
+                        tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:16px">Không có dòng nào khớp bộ lọc này</td></tr>';
                     }
                 } else {
                     btn.textContent = '✓ Đã Pass'; btn.classList.add('ok');
