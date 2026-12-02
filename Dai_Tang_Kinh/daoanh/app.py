@@ -10548,6 +10548,11 @@ def _t453_load_dynasty_vi_map():
             "WHERE dynasty_zh IS NOT NULL AND dynasty_zh != '' "
             "AND dynasty_vi IS NOT NULL AND dynasty_vi != ''"
         ).fetchall()
+        # Cặp bổ sung do Admin chốt (bảng dynasty_vi_manual) — chỉ đọc; bỏ qua nếu bảng chưa có.
+        try:
+            rows = list(rows) + conn.execute("SELECT dynasty_zh, dynasty_vi FROM dynasty_vi_manual").fetchall()
+        except sqlite3.Error:
+            pass
         conn.close()
         _T453_DYNASTY_VI_MAP = {r[0]: r[1] for r in rows}
     except Exception as e:
