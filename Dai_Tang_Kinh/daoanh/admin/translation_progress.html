@@ -2196,10 +2196,56 @@ function dtS2Compare(ernieRaw, altText, kws) {
   aT.forEach((t, j) => { if (color[j]) ranges.push({ s: t.s, e: t.e, color: color[j] }); });
   return ranges;
 }
+const DT_S2_LABELS = ['Tên khác', 'Thầy', 'Học trò', 'Trích dẫn CBETA', 'Kinh điển trong Đại Tạng', 'Tác phẩm',
+  'Được nhắc trong', 'Triều đại', 'Nghề nghiệp', 'Nơi xuất xứ', 'Nơi hoạt động', 'Năm sinh', 'Năm mất',
+  'Ghi chú năm mất', 'Trích dẫn năm sinh/mất'];
+function dtS2ParseFields(text) {
+  // Tách văn bản thành các trường theo nhãn 'Tên: giá trị'. Dòng không có nhãn đầu tiên = Tiểu sử.
+  const out = [];
+  let cur = null;
+  const esc = DT_S2_LABELS.map(l => l.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')).join('|');
+  const re = new RegExp('^\\s*(' + esc + ')\\s*:\\s*(.*)$');
+  for (const line of String(text || '').split('\n')) {
+    const m = line.match(re);
+    if (m) {
+      cur = { label: m[1], value: m[2] };
+      out.push(cur);
+    } else if (line.trim()) {
+      if (!cur) { cur = { label: 'Tiểu sử', value: line }; out.push(cur); }
+      else cur.value += '\n' + line;
+    }
+  }
+  return out;
+}
+function dtS2FieldBlock(label, valueNode) {
+  // Một trường: nhãn riêng + giá trị riêng (để đối chiếu từng giá trị).
+  const box = document.createElement('div');
+  box.style.cssText = 'margin:0 0 8px;padding:6px 8px;border:1px solid var(--line);border-radius:4px;';
+  const h = document.createElement('div');
+  h.style.cssText = 'font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px;';
+  h.textContent = label;
+  const v = document.createElement('div');
+  v.style.cssText = 'font-size:13px;white-space:pre-wrap;word-break:break-word;';
+  v.append(valueNode);
+  box.append(h, v);
+  return box;
+}
+function dtS2RenderErnie(container, text, kws) {
+  container.replaceChildren();
+  for (const f of dtS2ParseFields(text)) {
+    container.append(dtS2FieldBlock(f.label, dtS2ErnieFrag(f.value, kws)));
+  }
+}
 function dtS2FillAlt(out, text, kws, ernieRaw) {
+  // Bản LLM: từng trường; màu so với ĐÚNG trường cùng nhãn của Ernie.
   out.replaceChildren();
-  out.append(dtS2Paint(text, dtS2Compare(ernieRaw || '', text, kws)));
-  const low = text.toLowerCase();
+  const ernieMap = new Map(dtS2ParseFields(ernieRaw || '').map(f => [f.label, f.value]));
+  for (const f of dtS2ParseFields(text)) {
+    const ev = ernieMap.get(f.label);
+    const node = (ev !== undefined) ? dtS2Paint(f.value, dtS2Compare(ev, f.value, kws)) : dtS2Paint(f.value, []);
+    out.append(dtS2FieldBlock(f.label, node));
+  }
+  const low = String(text || '').toLowerCase();
   const missing = kws.filter(k => !low.includes(k.toLowerCase()));
   if (!missing.length) return;
   const wrap = document.createElement('div');
@@ -2253,7 +2299,7 @@ async function dtRenderCompare() {
     return { col: c, body: b };
   };
   const E = mkCol('Ernie · bản nháp #' + draftId);
-  E.body.append(dtS2ErnieFrag(String(p.draft_highlighted || p.draft_raw || ''), kws));
+  dtS2RenderErnie(E.body, String(p.draft_highlighted || p.draft_raw || ''), kws);
   const cells = {};
   for (const L of DT_S2_LLMS) {
     const c = mkCol(L.label + ' · dịch cả đoạn');
