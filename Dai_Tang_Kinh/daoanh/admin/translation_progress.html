@@ -1744,7 +1744,9 @@ function dtFieldsRow(label, key, hanVal, viVal, status, draftId) {
   }
   const s = document.createElement('div');
   s.className = 'dt-src';
-  s.textContent = 'nguồn: openrouter_draft #' + draftId + ' · field_han.' + key + ' / fields.' + key;
+  s.textContent = key
+    ? 'Hán: DILA/people · Việt: openrouter_draft #' + draftId + ' · fields.' + key
+    : 'Hán: DILA/people · Việt: chưa có khóa bản nháp v2';
   vi.appendChild(s);
   row.appendChild(vi);
   return row;
@@ -1755,46 +1757,83 @@ function dtFieldsRow(label, key, hanVal, viVal, status, draftId) {
 async function dtRenderS1Fields(personId, person) {
   const wrap = document.getElementById('dt-s1-fields');
   if (!wrap || !personId) return;
-  // Cột Hán lấy từ bảng people (đã tra cứu theo ID); bản nháp v2 chỉ bổ sung Việt và các khóa Hán khác.
-  const hanDb = {};
-  if (person && person.name_zh) hanDb.name = person.name_zh;
-  if (person && person.dynasty) hanDb.dynasty = person.dynasty;
-  if (person && person.bio_zh) hanDb.bio = person.bio_zh;
-  wrap.replaceChildren(dtFieldsEmptyMsg('Đang tải bản nháp theo trường…'));
-  let hit = null;
+  wrap.replaceChildren(dtFieldsEmptyMsg('Đang tải dữ liệu nguồn Hán…'));
+  // Cột Hán: đúng nguồn của admin/person.html — /dila_full (XML DILA) + people (tên, triều đại, tiểu sử).
+  let ex = null;
   let note = '';
+  try {
+    const rf = await fetch(API + '/daoanh/api/person/' + encodeURIComponent(personId) + '/dila_full');
+    const df = await rf.json().catch(() => null);
+    if (!rf.ok || !df || !df.ok) note = 'Không tải được dữ liệu DILA (dila_full): HTTP ' + rf.status;
+    else ex = df;
+  } catch (e) {
+    note = 'Lỗi tải dữ liệu DILA (dila_full): ' + e.message;
+  }
+  // Cột Việt: bản nháp v2 (openrouter_draft), chỉ hiển thị, chưa duyệt.
+  let hit = null;
   try {
     const r = await fetch(API + '/daoanh/api/admin/openrouter-draft/' + encodeURIComponent(personId),
       { headers: { 'X-Session-Token': token() } });
     const d = await r.json().catch(() => null);
     if (!r.ok || !d || !d.ok) {
-      note = 'Không tải được bản nháp: ' + ((d && d.error) || ('HTTP ' + r.status));
+      note += (note ? ' · ' : '') + 'Không tải được bản nháp: ' + ((d && d.error) || ('HTTP ' + r.status));
     } else {
       const items = Array.isArray(d.items) ? d.items : [];
       hit = items.find(it => it && it.payload && it.payload.fields_version === 2) || null;
-      if (!hit) note = 'Chưa có bản nháp theo trường (fields v2) cho ' + personId + ' — cột Việt chưa có.';
+      if (!hit) note += (note ? ' · ' : '') + 'Chưa có bản nháp theo trường (fields v2) — cột Việt chưa có.';
     }
   } catch (e) {
-    note = 'Lỗi tải bản nháp theo trường: ' + e.message;
+    note += (note ? ' · ' : '') + 'Lỗi tải bản nháp: ' + e.message;
   }
   const p = hit ? (hit.payload || {}) : {};
-  const fieldHan = Object.assign({}, p.field_han || {}, hanDb);
   const fields = p.fields || {};
   const fieldStatus = p.field_status || {};
+  const draftId = hit ? hit.id : '—';
+  const e = ex || {};
+  const rel = Array.isArray(e.relations) ? e.relations : [];
+  const relNames = t => rel.filter(r => r && r.type === t).map(r => (r.name || '') + (r.person_id ? ' (' + r.person_id + ')' : '')).join('、');
+  const isMonk = e.is_monk === '是' ? 'Tăng sĩ (是)' : e.is_monk === '否' ? 'Tục gia (否)' : (e.is_monk || '');
+  const dates = [e.birth_date ? 'Sinh: ' + e.birth_date : '', e.death_date ? 'Mất: ' + e.death_date : ''].filter(Boolean).join(' | ');
+  // [nhãn, khóa bản nháp v2 (hoặc null), Hán]. Thứ tự và nội dung khớp person.html renderDilaSideBySide().
+  const rows = [
+    ['Tên chính', 'name', (person && person.name_zh) || ''],
+    ['Triều đại', 'dynasty', (person && person.dynasty) || e.dynasty_xml || ''],
+    ['Tên khác', 'alt_names', (e.alt_names || []).join('、')],
+    ['Latin/Skt', null, e.name_latin || ''],
+    ['Giới tính', null, e.sex || ''],
+    ['Tăng/Tục', null, isMonk],
+    ['Ngày sinh/mất', null, dates],
+    ['Wikidata', null, (e.wikidata_ids || []).join(', ')],
+    ['Nghề nghiệp', null, e.occupation || ''],
+    ['Nơi xuất xứ', null, e.place_of_origin || ''],
+    ['Ghi chú năm mất', null, e.death_note || ''],
+    ['Trích dẫn năm sinh/mất', null, e.birth_death_quote || ''],
+    ['Tiểu sử vắn tắt', 'bio', (person && person.bio_zh) || ''],
+    ['Tiểu sử chi tiết', null, e.bio_extensive || ''],
+    ['Kinh trong Đại Tạng', null, e.works_tripitaka || ''],
+    ['Tác phẩm', 'works', e.works_by || ''],
+    ['Tài liệu thứ cấp', null, e.secondary_lit || ''],
+    ['Được đề cập trong', null, e.mentioned_in || ''],
+    ['Nơi hoạt động', null, e.active_at || ''],
+    ['Thầy', 'teachers', relNames('teacher')],
+    ['Học trò', 'students', relNames('student')],
+    ['Trích dẫn CBETA', 'listbibl', (e.listbibl || []).join('\n')]
+  ];
   const outer = document.createElement('div');
   outer.className = 'split-wrap';
   const head = document.createElement('div');
   head.className = 'split-head';
-  head.textContent = hit
-    ? 'Bản nháp #' + hit.id + ' · ' + (hit.model || '?') + ' · ' + (hit.created_at || '') +
-      ' · Hán: bảng people · Việt: openrouter_draft (fields v2) — CHƯA DUYỆT, chỉ hiển thị'
-    : 'Hán: bảng people · Việt: chưa có bản nháp theo trường';
+  head.textContent = (hit
+    ? 'Bản nháp #' + hit.id + ' · ' + (hit.model || '?') + ' · ' + (hit.created_at || '') + ' · Việt: openrouter_draft (fields v2) — CHƯA DUYỆT'
+    : 'Việt: chưa có bản nháp theo trường') +
+    ' · Hán: DILA (dila_full) + bảng people';
   outer.appendChild(head);
   const grid = document.createElement('div');
   grid.className = 'split-grid';
-  const draftId = hit ? hit.id : '—';
-  DT_FIELD_ORDER.forEach(function (key) {
-    grid.appendChild(dtFieldsRow(DT_FIELD_LABELS[key] || key, key, fieldHan[key], fields[key], fieldStatus[key], draftId));
+  rows.forEach(function (r) {
+    const label = r[0], key = r[1], han = r[2];
+    if (!han && !(key && fields[key])) return; // như person.html: ẩn dòng trống cả hai cột
+    grid.appendChild(dtFieldsRow(label, key, han, key ? fields[key] : null, key ? fieldStatus[key] : null, draftId));
   });
   outer.appendChild(grid);
   if (note) outer.appendChild(dtFieldsEmptyMsg(note));
