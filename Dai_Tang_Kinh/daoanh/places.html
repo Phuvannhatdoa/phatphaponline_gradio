@@ -9024,8 +9024,6 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
                 ev.push('<div style="font-size:11px;color:var(--da-text);line-height:1.75;overflow-wrap:break-word;white-space:pre-wrap;margin-top:6px;padding-left:2px">'+_escHtml(_dn.biographical_note_vi)+'</div>');
                 ev.push('</details>');
             }
-            // Bản dịch chính thức (S8 duyệt) — điền async bởi _loadOfficialLin
-            ev.push('<div id="lin-official-tr"></div>');
             // DILA bio (Hán văn ngắn)
             if (n.bio) {
                 if (ev.length) ev.push('<div style="margin:8px 0 0;border-top:1px solid var(--da-border)"></div>');
@@ -9040,29 +9038,6 @@ ov.querySelector('#da-daitang-reader-report').addEventListener('click', () => {
             if (n.bio) _loadBioViEditor(pid);
             _loadDilaExtra(pid);
             _loadDilaAxis(pid);
-            _loadOfficialLin(pid);
-        }
-        function _loadOfficialLin(pid) {
-            // Chỉ đọc: bản dịch chính thức đang hiệu lực (person_official_translation) qua API công khai của node.
-            if (!pid) return;
-            fetch(baseUrl + '/daoanh/api/persons/' + encodeURIComponent(pid))
-                .then(function(r){ return r.json(); })
-                .then(function(d){
-                    var it = d && d.official_bio_vi;
-                    var box = document.getElementById('lin-official-tr');
-                    if (!box || !it || !it.text_vi) return;
-                    box.replaceChildren();
-                    var h = document.createElement('div');
-                    h.style.cssText = 'margin:8px 0 4px;font-size:10px;font-weight:700;color:var(--da-gold);text-transform:uppercase;letter-spacing:.05em';
-                    h.textContent = 'Bản dịch chính thức';
-                    var b = document.createElement('div');
-                    b.style.cssText = 'font-size:11px;color:var(--da-text);line-height:1.7;overflow-wrap:break-word;white-space:pre-wrap';
-                    b.textContent = it.text_vi;
-                    var nt = document.createElement('div');
-                    nt.style.cssText = 'font-size:9px;color:var(--da-muted);margin-top:3px';
-                    nt.textContent = 'Nguồn: bản nháp #' + it.draft_id + ' · ' + (it.model || '?') + ' · đã duyệt — không phải DILA';
-                    box.append(h, b, nt);
-                }).catch(function(){});
         }
         function _t86EdgeChip(e, dir) {
             const otherId = dir==='teacher' ? e.from : e.to;
