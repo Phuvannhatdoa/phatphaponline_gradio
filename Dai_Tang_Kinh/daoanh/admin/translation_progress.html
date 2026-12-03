@@ -1752,55 +1752,53 @@ function dtFieldsRow(label, key, hanVal, viVal, status, draftId) {
 /* Tải và hiển thị khối song ngữ S1 cho personId. Chọn bản nháp mới nhất (tối đa 5 gần nhất,
    cùng API dtLoadDraft() dùng ở S2) có payload.fields_version === 2; bỏ qua bản cũ không có
    trường (ví dụ bản round trước T531, hoặc nguồn khác 't531_draft'). Không gọi model. */
-async function dtRenderS1Fields(personId) {
+async function dtRenderS1Fields(personId, person) {
   const wrap = document.getElementById('dt-s1-fields');
   if (!wrap || !personId) return;
+  // Cột Hán lấy từ bảng people (đã tra cứu theo ID); bản nháp v2 chỉ bổ sung Việt và các khóa Hán khác.
+  const hanDb = {};
+  if (person && person.name_zh) hanDb.name = person.name_zh;
+  if (person && person.dynasty) hanDb.dynasty = person.dynasty;
+  if (person && person.bio_zh) hanDb.bio = person.bio_zh;
   wrap.replaceChildren(dtFieldsEmptyMsg('Đang tải bản nháp theo trường…'));
+  let hit = null;
+  let note = '';
   try {
     const r = await fetch(API + '/daoanh/api/admin/openrouter-draft/' + encodeURIComponent(personId),
       { headers: { 'X-Session-Token': token() } });
     const d = await r.json().catch(() => null);
     if (!r.ok || !d || !d.ok) {
-      wrap.replaceChildren(dtFieldsEmptyMsg('Không tải được bản nháp: ' + ((d && d.error) || ('HTTP ' + r.status))));
-      return;
-    }
-    const items = Array.isArray(d.items) ? d.items : [];
-    const hit = items.find(it => it && it.payload && it.payload.fields_version === 2);
-    if (!hit) {
-      wrap.replaceChildren(dtFieldsEmptyMsg(
-        'Chưa có bản nháp theo trường (fields v2) cho ' + personId +
-        '. Chưa chạy bước tạo nháp T531, hoặc 5 bản gần nhất đều là nháp cũ không có trường.'));
-      return;
-    }
-    const p = hit.payload || {};
-    const fieldHan = p.field_han || {};
-    const fields = p.fields || {};
-    const fieldStatus = p.field_status || {};
-    const outer = document.createElement('div');
-    outer.className = 'split-wrap';
-    const head = document.createElement('div');
-    head.className = 'split-head';
-    head.textContent = 'Bản nháp #' + hit.id + ' · ' + (hit.model || '?') + ' · ' + (hit.created_at || '') +
-      ' · nguồn: openrouter_draft.payload (fields v2) — CHƯA DUYỆT, chỉ hiển thị';
-    outer.appendChild(head);
-    const grid = document.createElement('div');
-    grid.className = 'split-grid';
-    let any = false;
-    DT_FIELD_ORDER.forEach(function (key) {
-      const han = fieldHan[key];
-      if (!han) return; // field_han chỉ chứa khóa có Hán thật; không tạo dòng bịa
-      any = true;
-      grid.appendChild(dtFieldsRow(DT_FIELD_LABELS[key] || key, key, han, fields[key], fieldStatus[key], hit.id));
-    });
-    if (!any) {
-      outer.appendChild(dtFieldsEmptyMsg('Bản nháp #' + hit.id + ' không có trường Hán nào (field_han rỗng).'));
+      note = 'Không tải được bản nháp: ' + ((d && d.error) || ('HTTP ' + r.status));
     } else {
-      outer.appendChild(grid);
+      const items = Array.isArray(d.items) ? d.items : [];
+      hit = items.find(it => it && it.payload && it.payload.fields_version === 2) || null;
+      if (!hit) note = 'Chưa có bản nháp theo trường (fields v2) cho ' + personId + ' — cột Việt chưa có.';
     }
-    wrap.replaceChildren(outer);
   } catch (e) {
-    wrap.replaceChildren(dtFieldsEmptyMsg('Lỗi tải bản nháp theo trường: ' + e.message));
+    note = 'Lỗi tải bản nháp theo trường: ' + e.message;
   }
+  const p = hit ? (hit.payload || {}) : {};
+  const fieldHan = Object.assign({}, p.field_han || {}, hanDb);
+  const fields = p.fields || {};
+  const fieldStatus = p.field_status || {};
+  const outer = document.createElement('div');
+  outer.className = 'split-wrap';
+  const head = document.createElement('div');
+  head.className = 'split-head';
+  head.textContent = hit
+    ? 'Bản nháp #' + hit.id + ' · ' + (hit.model || '?') + ' · ' + (hit.created_at || '') +
+      ' · Hán: bảng people · Việt: openrouter_draft (fields v2) — CHƯA DUYỆT, chỉ hiển thị'
+    : 'Hán: bảng people · Việt: chưa có bản nháp theo trường';
+  outer.appendChild(head);
+  const grid = document.createElement('div');
+  grid.className = 'split-grid';
+  const draftId = hit ? hit.id : '—';
+  DT_FIELD_ORDER.forEach(function (key) {
+    grid.appendChild(dtFieldsRow(DT_FIELD_LABELS[key] || key, key, fieldHan[key], fields[key], fieldStatus[key], draftId));
+  });
+  outer.appendChild(grid);
+  if (note) outer.appendChild(dtFieldsEmptyMsg(note));
+  wrap.replaceChildren(outer);
 }
 async function dtLookup() {
   const out = document.getElementById('dt-lookup-out');
@@ -1858,7 +1856,7 @@ async function dtLookup() {
     dtCurrentId = p.id;
     try { const u = new URL(location.href); u.searchParams.set('dtid', p.id); history.replaceState(null, '', u.toString()); } catch (e) { /* URL không đổi được: bỏ qua */ }
     dtUpdateRunButton();
-    dtRenderS1Fields(p.id);
+    dtRenderS1Fields(p.id, p);
     dtLoadDraft(p.id);
     dtLoadApprovalBlock(p.id);
     if (document.querySelector("#dt-pane-s4.active")) dtS4Build();
