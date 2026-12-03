@@ -13638,6 +13638,60 @@ def _t427_source_badge(source):
     return _T427_SOURCE_BADGE.get(source, 'phiên âm tự động')
 
 
+# BUG namevimap-tone-style (2026-12-03): cột "name_vi hiện tại" trên Tab 5
+# (admin/namevimap.html) hiện dấu kiểu CŨ cho các âm tiết mở "oa/oe/uy" — ví dụ
+# "Long Hoá Trấn" thay vì "Long Hóa Trấn" (PL000000002246/PL000000005743, đo
+# trực tiếp trên namevi_map_places). Root cause ĐÃ XÁC MINH là ở DATA: cột
+# name_vi trong namevi_map_places (và name_vi_map cho người) được sinh ra bởi
+# bulk_transliterate.py, tra ký tự Hán qua bảng hanviet_fallback — bảng này lưu
+# sẵn 219+/8650 ký tự ở dạng dấu cũ (vd '化' -> 'hoá' thay vì 'hoá' kiểu mới
+# 'hóa'). Cột Claude (codex_place_name, 5/59.353 lệch) và Gemini (ai_place_name,
+# 0/50.341 lệch) hầu như không bị — xác nhận đây không phải lỗi hiển thị/Unicode
+# NFC-NFD (xem docs/BUG_HUYEN_TRANG_SEARCH_NFC_REPORT.md cho lớp lỗi khác) mà là
+# lỗi dữ liệu nằm ở tầng tạo tên tự động.
+#
+# Sửa dữ liệu hàng loạt (1.402/60.468 dòng namevi_map_places, 570/46.850 dòng
+# name_vi_map — đo trực tiếp 2026-12-03) cần approvals/<Txxx>.approved theo quy
+# trình AGENTS.md, CHƯA có — nên lần sửa này CHỈ chuẩn hoá ở resolver (tầng
+# API), không đổi DB. Đây là transform Unicode thuần, xác định (không LLM,
+# không suy đoán nghĩa): chỉ dịch dấu thanh từ ký tự thứ 2 sang ký tự thứ 1 của
+# cụm âm "oa/oe" (hoá->hóa, hoà->hòa, hoả->hỏa, hoã->hõa, hoạ->họa và tương tự
+# oe) và "uy" không đứng sau 'q' (thuý->thúy...), CHỈ khi cụm đó là ký tự cuối
+# từ (âm tiết mở) — không đổi "hoạch/hoàn/hoành..." (có phụ âm cuối, không có
+# tranh chấp dấu cũ/mới). "Quý/Quỳ..." (sau 'q') được bỏ qua vì không có tranh
+# chấp dấu.
+_T427_TONE_STYLE_SUFFIX_PAIRS = (
+    ('oá', 'óa'), ('oà', 'òa'), ('oả', 'ỏa'), ('oã', 'õa'), ('oạ', 'ọa'),
+    ('oé', 'óe'), ('oè', 'òe'), ('oẻ', 'ỏe'), ('oẽ', 'õe'), ('oẹ', 'ọe'),
+    ('uý', 'úy'), ('uỳ', 'ùy'), ('uỷ', 'ủy'), ('uỹ', 'ũy'), ('uỵ', 'ụy'),
+)
+
+
+def _t427_modernize_tone_word(word):
+    if not word:
+        return word
+    lower = word.lower()
+    for old, new in _T427_TONE_STYLE_SUFFIX_PAIRS:
+        if lower.endswith(old):
+            # 'qu' + y: không có tranh chấp dấu cũ/mới (vd "quý") -> bỏ qua.
+            if old[0] == 'u' and len(lower) > len(old) and lower[-(len(old) + 1)] == 'q':
+                return word
+            prefix = word[:-len(old)]
+            repl = new
+            if word[-len(old)].isupper():
+                repl = new[0].upper() + new[1:]
+            return prefix + repl
+    return word
+
+
+def t427_modernize_tone_style(text):
+    """Chuẩn hoá dấu thanh kiểu mới cho các âm tiết mở oa/oe/uy trong name_vi
+    khi SERVE ra UI. Không ghi lại DB — xem comment ở trên để biết vì sao."""
+    if not text:
+        return text
+    return ' '.join(_t427_modernize_tone_word(w) for w in text.split(' '))
+
+
 # ── Cache số liệu 6 bộ lọc (độc lập với q/filter — toàn bộ places_dila) ──
 # Query COUNT trên 59K dòng tốn ~0.2-0.6s; không cần tính lại mỗi request vì
 # dữ liệu chỉ đổi khi Admin Pass/Sửa (hiếm, không cần real-time tuyệt đối).
@@ -13883,7 +13937,9 @@ def api_places_vi_map_list():
             items.append({
                 'place_id': r['place_id'],
                 'name_zh': r['name_zh'],
-                'name_vi': r['name_vi'],
+                # BUG namevimap-tone-style: chuẩn hoá dấu kiểu mới khi SERVE (xem
+                # comment ở _t427_modernize_tone_style) — không đổi DB.
+                'name_vi': t427_modernize_tone_style(r['name_vi']),
                 'source': r['source'],
                 'source_badge': _t427_source_badge(r['source']),
                 'vn_name_status': r['vn_name_status'],
