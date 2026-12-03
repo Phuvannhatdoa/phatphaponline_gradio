@@ -2158,11 +2158,17 @@ async function dtS3NemoDraft(btn) {
    giữ nguyên cho S3 — phiên âm thuật ngữ, không đổi). Gemini/Groq giữ nguyên đường dẫn cũ nhưng
    đổi hành vi sang theo trường. Chỉ lưu draft_alt (bản nháp tham khảo) — KHÔNG ghi
    translation_cache/person_official_translation, KHÔNG đổi trạng thái duyệt. */
+// backup: model DỰ PHÒNG (Admin chốt 2026-12-03). Chỉ hiện nút khi model chính báo lỗi quota/429.
 const DT_S2_LLMS = [
-  { key: 'nemotron', label: 'Nemotron', route: 'nemotron-fields-draft', btnText: 'Nemotron: dịch theo trường' },
-  { key: 'gemini', label: 'Gemini', route: 'gemini-draft', btnText: 'Gemini: dịch theo trường' },
-  { key: 'groq', label: 'Groq', route: 'groq-draft', btnText: 'Groq: dịch theo trường' }
+  { key: 'nemotron', label: 'Nemotron', route: 'nemotron-fields-draft', btnText: 'Nemotron: dịch theo trường',
+    backup: { provider: 'nemotron-nvidia', label: 'NVIDIA' } },
+  { key: 'gemini', label: 'Gemini', route: 'gemini-draft', btnText: 'Gemini: dịch theo trường',
+    backup: { provider: 'gemini-mistral', label: 'Mistral' } },
+  { key: 'groq', label: 'Groq', route: 'groq-draft', btnText: 'Groq: dịch theo trường',
+    backup: { provider: 'groq-cerebras', label: 'Cerebras' } }
 ];
+const DT_BACKUP_ROUTE = 'backup-fields-draft';
+function dtIsQuotaError(msg) { return /429|quota|hết quota/i.test(String(msg || '')); }
 // DT_FIELD_ORDER / DT_FIELD_LABELS: tái dùng đúng hằng số đã khai báo cho S1 (dòng ~1694) —
 // không khai báo lại để S1/S2 luôn đồng nhất thứ tự và nhãn trường.
 function dtS2Mark(text, kws) {
@@ -2324,7 +2330,7 @@ function dtRetryRow(cells) {
   row.append(mkBtn('Ernie: chạy lại', (b) => dtRetryErnie(b)));
   for (const L of DT_S2_LLMS) {
     const cell = cells[L.key];
-    row.append(mkBtn(L.label + ': chạy lại', (b) => dtS2AltDraft(b, cell.body, L.route, L.label)));
+    row.append(mkBtn(L.label + ': chạy lại', (b) => dtS2AltDraft(b, cell.body, L.route, L.label, null, L.backup)));
   }
   return row;
 }
@@ -2468,8 +2474,9 @@ async function dtLoadAlt(draftId, llm, outEl, emptyMsg) {
     else outEl.textContent = 'Lỗi: ' + (d.error || 'lỗi');
   } catch (e) { outEl.textContent = 'Lỗi: ' + e.message; }
 }
-async function dtS2AltDraft(btn, outEl, route, label) {
+async function dtS2AltDraft(btn, outEl, route, label, extra, backup) {
   // Mỗi lần bấm = đúng 1 lần gọi model. Không có hộp xác nhận (theo yêu cầu người dùng).
+  // extra: tham số thêm (vd {provider} cho route dự phòng). backup: {provider,label} của model chính.
   const draftId = dtLastDraft && dtLastDraft.item ? dtLastDraft.item.id : null;
   if (!draftId) return;
   btn.disabled = true;
@@ -2479,7 +2486,7 @@ async function dtS2AltDraft(btn, outEl, route, label) {
     const r = await fetch(API + '/daoanh/api/admin/' + route, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
-      body: JSON.stringify({ draft_id: draftId })
+      body: JSON.stringify(Object.assign({ draft_id: draftId }, extra || {}))
     });
     d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
   } catch (e) { d = { ok: false, error: e.message }; }
@@ -2491,7 +2498,19 @@ async function dtS2AltDraft(btn, outEl, route, label) {
     dtRenderS3();
   } else {
     outEl.textContent = 'Lỗi: ' + (d.error || 'lỗi');
+    if (backup && !extra && dtIsQuotaError(d.error)) dtS2ShowBackup(outEl, label, backup);
   }
+}
+// Hiện nút dự phòng ngay dưới ô model vừa báo hết quota. Chỉ tạo khi có lỗi quota; không tự chạy.
+function dtS2ShowBackup(outEl, label, backup) {
+  if (outEl.parentElement && outEl.parentElement.querySelector('.dt-backup-btn')) return;
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'btn dt-backup-btn';
+  b.style.cssText = 'width:100%;margin-top:8px;border-color:#fb923c;color:#fb923c;';
+  b.textContent = '⚠ Hết quota ' + label + ' · Dùng ' + backup.label + ' (dự phòng)';
+  b.addEventListener('click', () => dtS2AltDraft(b, outEl, DT_BACKUP_ROUTE, backup.label,
+    { provider: backup.provider }, null));
+  outEl.insertAdjacentElement('afterend', b);
 }
 function dtLexClose() {
   const o = document.getElementById('dt-lex-pop');

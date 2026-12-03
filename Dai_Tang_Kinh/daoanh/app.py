@@ -25196,6 +25196,33 @@ def _s2_urlopen_json(req, timeout, provider):
             attempt += 1
 
 
+# Model DỰ PHÒNG khi model chính hết quota (Admin chốt 2026-12-03):
+#   nemotron → NVIDIA API · groq → Cerebras · gemini → Mistral. Khóa lưu draft_alt có tiền tố riêng
+#   ('nemotron-nvidia:', 'groq-cerebras:', 'gemini-mistral:') để không lẫn với bản chính.
+# Model lấy từ .env (không đoán tên model): NVIDIA_NEMOTRON_MODEL, CEREBRAS_MODEL, MISTRAL_MODEL.
+_S2_BACKUP_CFG = {
+    'nemotron-nvidia': {'label': 'NVIDIA', 'key_env': 'NVIDIA_API_KEY', 'model_env': 'NVIDIA_NEMOTRON_MODEL',
+                        'url': 'https://integrate.api.nvidia.com/v1/chat/completions'},
+    'groq-cerebras': {'label': 'Cerebras', 'key_env': 'CEREBRAS_API_KEY', 'model_env': 'CEREBRAS_MODEL',
+                      'url': 'https://api.cerebras.ai/v1/chat/completions'},
+    'gemini-mistral': {'label': 'Mistral', 'key_env': 'MISTRAL_API_KEY', 'model_env': 'MISTRAL_MODEL',
+                       'url': 'https://api.mistral.ai/v1/chat/completions'},
+}
+_S2_BACKUP_OF = {'nemotron': 'nemotron-nvidia', 'groq': 'groq-cerebras', 'gemini': 'gemini-mistral'}
+
+
+def _s2_openai_compat_chat(url, key, model_name, prompt, provider):
+    """Gọi API tương thích OpenAI (chat/completions), trả text. Ném HTTPError/Exception ra ngoài."""
+    import urllib.request
+    body_bytes = json.dumps({'model': model_name,
+                             'messages': [{'role': 'user', 'content': prompt}]}).encode('utf-8')
+    req = urllib.request.Request(url, data=body_bytes, method='POST',
+                                 headers={'Content-Type': 'application/json',
+                                          'Authorization': 'Bearer ' + key, 'User-Agent': 'daoanh/1.0'})
+    d = _s2_urlopen_json(req, 300, provider)
+    return d['choices'][0]['message']['content']
+
+
 # T531 bước 3 (Admin chốt 2026-12-03): S2 cấu trúc lại theo TỪNG TRƯỜNG — Ernie/Nemotron/Gemini/
 # Groq đều dịch đúng field_han của bản nháp v2 (openrouter_draft, fields_version=2), hiển thị theo
 # cùng dàn trang song ngữ Hán | Việt với S1 (dtFieldsRow phía frontend). Hàm dùng chung cho 3 model
@@ -25325,6 +25352,23 @@ def _s2_fields_draft(draft_id, provider):
             return False, 502, 'Groq HTTP ' + str(e.code)
         except Exception as e:
             return False, 502, 'Groq: ' + str(e)[:200]
+    elif provider in _S2_BACKUP_CFG:
+        # Model DỰ PHÒNG (Admin chốt 2026-12-03): chỉ chạy khi Admin bấm nút dự phòng sau khi model
+        # chính báo hết quota. Gọi qua API tương thích OpenAI; model lấy từ .env (bắt buộc).
+        import urllib.error
+        cfg = _S2_BACKUP_CFG[provider]
+        key = os.environ.get(cfg['key_env'], '').strip()
+        if not key:
+            return False, 503, 'Thiếu ' + cfg['key_env'] + ' trong .env'
+        model_name = (os.environ.get(cfg['model_env']) or '').strip()
+        if not model_name:
+            return False, 503, 'Thiếu ' + cfg['model_env'] + ' trong .env'
+        try:
+            text = _s2_openai_compat_chat(cfg['url'], key, model_name, prompt, cfg['label'])
+        except urllib.error.HTTPError as e:
+            return False, 502, cfg['label'] + ' HTTP ' + str(e.code)
+        except Exception as e:
+            return False, 502, cfg['label'] + ': ' + str(e)[:200]
     else:
         return False, 400, 'provider không hợp lệ: ' + str(provider)
 
@@ -25369,6 +25413,28 @@ def api_admin_nemotron_fields_draft():
     except (TypeError, ValueError):
         return jsonify({'ok': False, 'error': 'draft_id không hợp lệ'}), 400
     ok, status, out = _s2_fields_draft(draft_id, 'nemotron')
+    if not ok:
+        return jsonify({'ok': False, 'error': out}), status
+    return jsonify({'ok': True, **out})
+
+
+@app.route('/daoanh/api/admin/backup-fields-draft', methods=['POST'])
+def api_admin_backup_fields_draft():
+    """POST {draft_id, provider: 'nemotron-nvidia'|'groq-cerebras'|'gemini-mistral'} — model DỰ PHÒNG
+    dịch theo trường, chỉ khi Admin bấm sau khi model chính báo hết quota. Lưu draft_alt với tiền tố
+    riêng; KHÔNG ghi translation_cache / person_official_translation."""
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    try:
+        draft_id = int(body.get('draft_id'))
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'error': 'draft_id không hợp lệ'}), 400
+    provider = str(body.get('provider') or '')
+    if provider not in _S2_BACKUP_CFG:
+        return jsonify({'ok': False, 'error': 'provider dự phòng không hợp lệ'}), 400
+    ok, status, out = _s2_fields_draft(draft_id, provider)
     if not ok:
         return jsonify({'ok': False, 'error': out}), status
     return jsonify({'ok': True, **out})
@@ -25503,9 +25569,10 @@ def _s2_batch_candidates(conn, limit):
             continue
         if not any((payload.get('field_han') or {}).values()):
             continue
+        # Đã có bản chính HOẶC bản dự phòng cùng model ⇒ không còn thiếu (không gọi lại).
         missing = [p for p in _S2_BATCH_PROVIDERS
-                   if not conn.execute("SELECT 1 FROM draft_alt WHERE draft_id=? AND model LIKE ? LIMIT 1",
-                                       (r['id'], p + ':%')).fetchone()]
+                   if not conn.execute("SELECT 1 FROM draft_alt WHERE draft_id=? AND (model LIKE ? OR model LIKE ?) LIMIT 1",
+                                       (r['id'], p + ':%', _S2_BACKUP_OF[p] + ':%')).fetchone()]
         if missing:
             out.append({'draft_id': r['id'], 'person_id': r['person_id'], 'missing': missing})
         if len(out) >= limit:
@@ -25560,14 +25627,17 @@ def api_admin_draft_alt_get():
     except (TypeError, ValueError):
         return jsonify({'ok': False, 'error': 'draft_id không hợp lệ'}), 400
     llm = (request.args.get('llm') or 'nemotron').strip().lower()
+    # Cột của mỗi model gồm cả bản dự phòng cùng model (xem _S2_BACKUP_OF); bản mới nhất thắng.
     if llm == 'gemini':
-        cond = "model LIKE 'gemini:%'"
+        cond = "(model LIKE 'gemini:%' OR model LIKE 'gemini-mistral:%')"
     elif llm == 'groq':
-        cond = "model LIKE 'groq:%'"
+        cond = "(model LIKE 'groq:%' OR model LIKE 'groq-cerebras:%')"
     elif llm == 'nemotron':
-        cond = "model LIKE 'nemotron:%'"
+        cond = "(model LIKE 'nemotron:%' OR model LIKE 'nemotron-nvidia:%')"
     else:
-        cond = "model NOT LIKE 'gemini:%' AND model NOT LIKE 'groq:%' AND model NOT LIKE 'nemotron:%'"
+        cond = ("model NOT LIKE 'gemini:%' AND model NOT LIKE 'groq:%' AND model NOT LIKE 'nemotron:%'"
+                " AND model NOT LIKE 'gemini-mistral:%' AND model NOT LIKE 'groq-cerebras:%'"
+                " AND model NOT LIKE 'nemotron-nvidia:%'")
     conn = get_db_connection()
     try:
         conn.execute(_DRAFT_ALT_DDL)
