@@ -25196,10 +25196,191 @@ def _s2_urlopen_json(req, timeout, provider):
             attempt += 1
 
 
+# T531 bước 3 (Admin chốt 2026-12-03): S2 cấu trúc lại theo TỪNG TRƯỜNG — Ernie/Nemotron/Gemini/
+# Groq đều dịch đúng field_han của bản nháp v2 (openrouter_draft, fields_version=2), hiển thị theo
+# cùng dàn trang song ngữ Hán | Việt với S1 (dtFieldsRow phía frontend). Hàm dùng chung cho 3 model
+# LLM (nemotron/gemini/groq) — Ernie đã có sẵn trong payload gốc, không qua hàm này.
+# CHỈ lưu draft_alt (bản nháp tham khảo để Admin đối chiếu) — KHÔNG ghi translation_cache, KHÔNG
+# ghi person_official_translation, KHÔNG đổi trạng thái duyệt nào. Gemini/Groq nằm trong
+# FORBIDDEN_TRANSLATE_PROVIDERS (scripts/t167_gateway.py) cho đường dịch CHÍNH THỨC (Codex) — quy
+# tắc đó vẫn giữ nguyên, không bị hàm này vi phạm vì đây không phải đường ghi translation_cache.
+def _s2_fields_draft(draft_id, provider):
+    """Dịch TỪNG TRƯỜNG field_han của 1 bản nháp v2 bằng `provider` ('nemotron'|'gemini'|'groq').
+
+    Trả (ok, status_code, body):
+      - ok=False: body là chuỗi lỗi (tiếng Việt), status_code là mã HTTP route nên trả.
+      - ok=True:  body là dict {draft_id, model, fields, field_status} (đã lưu draft_alt).
+    KHÔNG retry 429/413. 503 chỉ retry cho Gemini/Groq (qua _s2_urlopen_json, có giới hạn);
+    Nemotron (openrouter_client.chat) không tự retry — giữ đúng hành vi route cũ.
+    """
+    import or_draft_rules as _ord
+    conn = get_db_connection()
+    try:
+        conn.execute(_OPENROUTER_DRAFT_DDL)
+        conn.execute(_DRAFT_ALT_DDL)
+        row = conn.execute("SELECT id, draft FROM openrouter_draft WHERE id=?", (draft_id,)).fetchone()
+        if not row:
+            return False, 404, 'Không có bản nháp'
+        try:
+            payload = json.loads(row['draft'] or '{}')
+        except (TypeError, ValueError):
+            payload = {}
+        if not isinstance(payload, dict) or payload.get('fields_version') != 2:
+            return False, 400, 'Chưa có bản nháp theo trường'
+        field_han = {k: v for k, v in (payload.get('field_han') or {}).items()
+                     if k in _ord.FIELD_KEYS and v}
+        if not field_han:
+            return False, 400, 'Chưa có bản nháp theo trường'
+        field_status0 = payload.get('field_status') or {}
+        fields0 = payload.get('fields') or {}
+        # Trường ĐÃ DUYỆT (field_status=='approved', điền sẵn bởi _or_trial_person, KHÔNG phải do
+        # model này quyết): giữ nguyên giá trị đã duyệt, không gửi lại cho model.
+        approved = {k: v for k, v in fields0.items() if field_status0.get(k) == 'approved' and k in field_han}
+        fields_model = {k: v for k, v in field_han.items() if k not in approved}
+
+        grows = conn.execute("SELECT term_zh, term_vi FROM translation_glossary WHERE is_locked = 1").fetchall()
+        try:
+            cat_rows = conn.execute(
+                "SELECT title_zh, title_vi FROM dila_catalog_works WHERE vi_source='admin_pass' "
+                "AND vi_status='approved' AND COALESCE(title_zh,'')<>'' AND COALESCE(title_vi,'')<>''"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            cat_rows = []
+        verified_pairs = ([(r['term_zh'], r['term_vi']) for r in grows]
+                          + [(r['title_zh'], r['title_vi']) for r in cat_rows])
+        try:
+            pl_rows = conn.execute(
+                "SELECT name_zh, name_vi FROM namevi_map_places WHERE vn_name_status='reviewed' "
+                "AND COALESCE(name_zh,'')<>'' AND COALESCE(name_vi,'')<>''").fetchall()
+        except sqlite3.OperationalError:
+            pl_rows = []
+        verified_pairs += [(r['name_zh'], r['name_vi']) for r in pl_rows]
+        try:
+            dyn_rows = conn.execute("SELECT dynasty_zh, dynasty_vi FROM dynasty_vi_manual").fetchall()
+        except sqlite3.OperationalError:
+            dyn_rows = []
+        verified_pairs += [(r['dynasty_zh'], r['dynasty_vi']) for r in dyn_rows]
+        src_concat = '\n'.join(v for v in field_han.values() if v)
+        hits = _ord.find_glossary_hits(src_concat, verified_pairs)
+        rules_text = _or_rules_text(conn)
+    finally:
+        conn.close()
+
+    if not fields_model:
+        # Mọi trường cần dịch đã có bản duyệt — không còn gì để gửi model.
+        field_status = {k: 'approved' for k in field_han}
+        content = json.dumps({'fields': approved, 'raw': '', 'field_status': field_status},
+                             ensure_ascii=False)
+        conn = get_db_connection()
+        try:
+            conn.execute("INSERT INTO draft_alt (draft_id, model, translation, created_at) VALUES (?,?,?,?)",
+                         (draft_id, provider + ':(skip-all-approved)', content, datetime.now().isoformat()))
+            conn.commit()
+        finally:
+            conn.close()
+        return True, 200, {'draft_id': draft_id, 'model': None, 'fields': approved, 'field_status': field_status}
+
+    prompt = _ord.build_fields_prompt(fields_model, hits, rules_text=rules_text)
+    import openrouter_client as _orc
+    if provider == 'nemotron':
+        try:
+            text, model_name = _orc.chat(prompt, timeout=300)
+        except _orc.OpenRouterError as e:
+            return False, 502, str(e)
+    elif provider == 'gemini':
+        key = os.environ.get('GEMINI_API_KEY', '').strip()
+        if not key:
+            return False, 503, 'Thiếu GEMINI_API_KEY trong .env'
+        model_name = (os.environ.get('GEMINI_MODEL') or 'gemini-3.8-flash').strip()
+        import urllib.request
+        import urllib.error
+        url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model_name + ':generateContent'
+        body_bytes = json.dumps({'contents': [{'parts': [{'text': prompt}]}]}).encode('utf-8')
+        req = urllib.request.Request(url, data=body_bytes, method='POST',
+                                     headers={'Content-Type': 'application/json', 'x-goog-api-key': key})
+        try:
+            d = _s2_urlopen_json(req, 300, 'Gemini')
+            text = d['candidates'][0]['content']['parts'][0]['text']
+        except urllib.error.HTTPError as e:
+            return False, 502, 'Gemini HTTP ' + str(e.code)
+        except Exception as e:
+            return False, 502, 'Gemini: ' + str(e)[:200]
+    elif provider == 'groq':
+        key = os.environ.get('GROQ_API_KEY', '').strip()
+        if not key:
+            return False, 503, 'Thiếu GROQ_API_KEY trong .env'
+        model_name = (os.environ.get('GROQ_MODEL') or 'qwen/qwen3.8-27b').strip()
+        import urllib.request
+        import urllib.error
+        body_bytes = json.dumps({'model': model_name,
+                                 'messages': [{'role': 'user', 'content': prompt}]}).encode('utf-8')
+        req = urllib.request.Request('https://api.groq.com/openai/v1/chat/completions', data=body_bytes,
+                                     method='POST',
+                                     headers={'Content-Type': 'application/json',
+                                              'Authorization': 'Bearer ' + key, 'User-Agent': 'daoanh/1.0'})
+        try:
+            d = _s2_urlopen_json(req, 300, 'Groq')
+            text = d['choices'][0]['message']['content']
+        except urllib.error.HTTPError as e:
+            return False, 502, 'Groq HTTP ' + str(e.code)
+        except Exception as e:
+            return False, 502, 'Groq: ' + str(e)[:200]
+    else:
+        return False, 400, 'provider không hợp lệ: ' + str(provider)
+
+    text = text or ''
+    model_fields = _ord.parse_fields_output(text, fields_model)
+    fields_final = {**approved, **model_fields}
+    field_status = {}
+    for k in field_han:
+        if k in approved:
+            field_status[k] = 'approved'
+        elif k in model_fields:
+            field_status[k] = 'model'
+        else:
+            field_status[k] = 'missing'
+    model_tag = provider + ':' + model_name
+    content = json.dumps({'fields': fields_final, 'raw': text, 'field_status': field_status},
+                         ensure_ascii=False)
+    conn = get_db_connection()
+    try:
+        conn.execute("INSERT INTO draft_alt (draft_id, model, translation, created_at) VALUES (?,?,?,?)",
+                     (draft_id, model_tag, content, datetime.now().isoformat()))
+        conn.commit()
+    finally:
+        conn.close()
+    return True, 200, {'draft_id': draft_id, 'model': model_name, 'fields': fields_final,
+                       'field_status': field_status}
+
+
+@app.route('/daoanh/api/admin/nemotron-fields-draft', methods=['POST'])
+def api_admin_nemotron_fields_draft():
+    """POST {draft_id} — Nemotron dịch TỪNG TRƯỜNG field_han của bản nháp v2 (S2 field-compare,
+    Admin chốt 2026-12-03). Route MỚI, riêng với 'term-llm-suggestions/nemotron-draft' (giữ nguyên
+    cho S3 — phiên âm thuật ngữ cả đoạn, không đổi) để không lẫn 2 mục đích khác nhau trong cùng
+    draft_alt. Lưu draft_alt (model='nemotron:<tên model>') dạng JSON {fields, raw, field_status}.
+    KHÔNG retry 429/413. KHÔNG ghi translation_cache/person_official_translation (bản nháp tham khảo)."""
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    try:
+        draft_id = int(body.get('draft_id'))
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'error': 'draft_id không hợp lệ'}), 400
+    ok, status, out = _s2_fields_draft(draft_id, 'nemotron')
+    if not ok:
+        return jsonify({'ok': False, 'error': out}), status
+    return jsonify({'ok': True, **out})
+
+
 @app.route('/daoanh/api/admin/term-llm-suggestions/nemotron-draft', methods=['POST'])
 def api_admin_term_llm_nemotron_draft():
-    """POST {draft_id} — Nemotron dịch CẢ đoạn Hán văn của bản nháp (lưu bản dịch vào draft_alt, hiện ở S2),
-    đồng thời liệt kê thuật ngữ + phiên âm (lưu term_llm_suggestion, hiện ở S3). Đúng 1 lần gọi model/bản nháp."""
+    """POST {draft_id} — Nemotron dịch CẢ đoạn Hán văn của bản nháp, liệt kê thuật ngữ + phiên âm
+    (lưu term_llm_suggestion, hiện ở S3 — KHÔNG đổi, giữ nguyên cho tab Thuật ngữ). Đúng 1 lần gọi
+    model/bản nháp. Cũng ghi draft_alt (model KHÔNG có tiền tố 'nemotron:') để giữ lịch sử cũ,
+    nhưng S2 (field-compare, Admin chốt 2026-12-03) KHÔNG đọc dòng này nữa — S2 dùng route riêng
+    'nemotron-fields-draft' (model có tiền tố 'nemotron:'), xem GET draft-alt?llm=nemotron."""
     email, err = _t531_admin_gate()
     if err:
         return err
@@ -25278,8 +25459,12 @@ def api_admin_term_llm_nemotron_draft():
 
 @app.route('/daoanh/api/admin/groq-draft', methods=['POST'])
 def api_admin_groq_draft():
-    """POST {draft_id} — Groq dịch CẢ đoạn Hán văn của bản nháp (model GROQ_MODEL). Lưu draft_alt (model='groq:<tên>').
-    Chỉ thử lại khi HTTP 503 (backoff có giới hạn); KHÔNG retry 429/413."""
+    """POST {draft_id} — Groq dịch TỪNG TRƯỜNG field_han của bản nháp v2 (S2 field-compare, Admin
+    chốt 2026-12-03; trước đây dịch CẢ đoạn — đã thay bằng _s2_fields_draft). Lưu draft_alt
+    (model='groq:<tên model>') dạng JSON {fields, raw, field_status}. Chỉ thử lại khi HTTP 503
+    (backoff có giới hạn); KHÔNG retry 429/413. Chỉ lưu bản nháp tham khảo — KHÔNG ghi
+    translation_cache/person_official_translation (Groq nằm trong FORBIDDEN_TRANSLATE_PROVIDERS
+    cho đường dịch chính thức, scripts/t167_gateway.py; không áp dụng ở đây vì không ghi cache)."""
     _, err = _t531_admin_gate()
     if err:
         return err
@@ -25288,57 +25473,57 @@ def api_admin_groq_draft():
         draft_id = int(body.get('draft_id'))
     except (TypeError, ValueError):
         return jsonify({'ok': False, 'error': 'draft_id không hợp lệ'}), 400
-    key = os.environ.get('GROQ_API_KEY', '').strip()
-    if not key:
-        return jsonify({'ok': False, 'error': 'Thiếu GROQ_API_KEY trong .env'}), 503
-    model = (os.environ.get('GROQ_MODEL') or 'qwen/qwen3.8-27b').strip()
-    conn = get_db_connection()
-    try:
-        conn.execute(_DRAFT_ALT_DDL)
-        row = conn.execute("SELECT id, han FROM openrouter_draft WHERE id=?", (draft_id,)).fetchone()
-    finally:
-        conn.close()
-    if not row:
-        return jsonify({'ok': False, 'error': 'Không có bản nháp'}), 404
-    src = (row['han'] or '').strip()
-    if not src:
-        return jsonify({'ok': False, 'error': 'Bản nháp không có Hán văn'}), 400
-    prompt = ("Bạn là chuyên gia Hán-Việt Phật học. Dịch toàn bộ đoạn Hán văn dưới đây sang tiếng Việt, "
-              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\n" + _s2_context_block(src, include_rules=False) + "Hán văn:\n" + src)
-    import urllib.request, urllib.error
-    payload = json.dumps({'model': model, 'messages': [{'role': 'user', 'content': prompt}]}).encode('utf-8')
-    req = urllib.request.Request('https://api.groq.com/openai/v1/chat/completions', data=payload, method='POST',
-                                 headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key,
-                                          'User-Agent': 'daoanh/1.0'})
-    try:
-        d = _s2_urlopen_json(req, 300, 'Groq')
-        text = d['choices'][0]['message']['content']
-    except urllib.error.HTTPError as e:
-        return jsonify({'ok': False, 'error': 'Groq HTTP ' + str(e.code)}), 502
-    except Exception as e:
-        return jsonify({'ok': False, 'error': 'Groq: ' + str(e)[:200]}), 502
-    dich = (text or '').strip()
-    if not dich:
-        return jsonify({'ok': False, 'error': 'Groq không trả bản dịch'}), 502
-    conn = get_db_connection()
-    try:
-        conn.execute("INSERT INTO draft_alt (draft_id, model, translation, created_at) VALUES (?,?,?,?)",
-                     (draft_id, 'groq:' + model, dich, datetime.now().isoformat()))
-        conn.commit()
-    finally:
-        conn.close()
-    return jsonify({'ok': True, 'draft_id': draft_id, 'model': model})
+    ok, status, out = _s2_fields_draft(draft_id, 'groq')
+    if not ok:
+        return jsonify({'ok': False, 'error': out}), status
+    return jsonify({'ok': True, **out})
+
+
+_S2_BATCH_PROVIDERS = ('nemotron', 'gemini', 'groq')
+_S2_BATCH_SCAN_CAP = 2000  # quét tối đa (an toàn hiệu năng); không phải LIMIT kết quả
+
+
+def _s2_batch_candidates(conn, limit):
+    """N bản nháp Ernie v2 (field_han không rỗng) mới nhất mỗi Person, còn thiếu ÍT NHẤT một
+    trong 3 draft_alt (nemotron/gemini/groq). Chỉ đọc. Trả list {'draft_id','person_id','missing'}
+    (missing = provider CHƯA có draft_alt, theo đúng thứ tự nemotron→gemini→groq)."""
+    conn.execute(_OPENROUTER_DRAFT_DDL)
+    conn.execute(_DRAFT_ALT_DDL)
+    rows = conn.execute(
+        "SELECT d.id, d.person_id, d.draft FROM openrouter_draft d "
+        "JOIN (SELECT person_id, MAX(id) AS mid FROM openrouter_draft GROUP BY person_id) m "
+        "ON d.id = m.mid ORDER BY d.id DESC LIMIT ?", (_S2_BATCH_SCAN_CAP,)).fetchall()
+    out = []
+    for r in rows:
+        try:
+            payload = json.loads(r['draft'] or '{}')
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict) or payload.get('fields_version') != 2:
+            continue
+        if not any((payload.get('field_han') or {}).values()):
+            continue
+        missing = [p for p in _S2_BATCH_PROVIDERS
+                   if not conn.execute("SELECT 1 FROM draft_alt WHERE draft_id=? AND model LIKE ? LIMIT 1",
+                                       (r['id'], p + ':%')).fetchone()]
+        if missing:
+            out.append({'draft_id': r['id'], 'person_id': r['person_id'], 'missing': missing})
+        if len(out) >= limit:
+            break
+    return out
 
 
 @app.route('/daoanh/api/admin/alt-candidates', methods=['GET'])
 def api_admin_alt_candidates():
-    """GET ?llm=gemini|groq&limit=5..20 — bản nháp mới nhất của mỗi ID mà llm đó CHƯA dịch (chỉ đọc)."""
+    """GET ?llm=gemini|groq|nemotron&limit=5..20 — bản nháp mới nhất của mỗi ID mà llm đó CHƯA
+    dịch (chỉ đọc). ?llm=all — N bản nháp còn thiếu ÍT NHẤT một trong 3 model (dùng cho "Chạy lô"
+    hợp nhất ở S2, Admin chốt 2026-12-03), mỗi mục kèm 'missing' = provider còn thiếu."""
     _, err = _t531_admin_gate()
     if err:
         return err
     llm = (request.args.get('llm') or '').strip().lower()
-    if llm not in ('gemini', 'groq'):
-        return jsonify({'ok': False, 'error': 'llm phải là gemini hoặc groq'}), 400
+    if llm not in ('gemini', 'groq', 'nemotron', 'all'):
+        return jsonify({'ok': False, 'error': 'llm phải là gemini, groq, nemotron hoặc all'}), 400
     try:
         limit = max(1, min(int(request.args.get('limit', 5)), 20))
     except (TypeError, ValueError):
@@ -25346,6 +25531,8 @@ def api_admin_alt_candidates():
     conn = get_db_connection()
     try:
         conn.execute(_DRAFT_ALT_DDL)
+        if llm == 'all':
+            return jsonify({'ok': True, 'items': _s2_batch_candidates(conn, limit)})
         rows = conn.execute(
             "SELECT d.id, d.person_id FROM openrouter_draft d "
             "JOIN (SELECT person_id, MAX(id) AS mid FROM openrouter_draft GROUP BY person_id) m ON d.id = m.mid "
@@ -25359,7 +25546,12 @@ def api_admin_alt_candidates():
 
 @app.route('/daoanh/api/admin/draft-alt', methods=['GET'])
 def api_admin_draft_alt_get():
-    """GET ?draft_id=N&llm=nemotron|gemini — bản dịch cả đoạn mới nhất của llm đó (chỉ đọc)."""
+    """GET ?draft_id=N&llm=nemotron|gemini|groq — bản dịch theo trường mới nhất của llm đó (chỉ đọc).
+
+    S2 cấu trúc lại 2026-12-03: nemotron nay dùng route riêng ('nemotron-fields-draft', model
+    lưu tiền tố 'nemotron:') để KHÔNG lẫn với bản ghi CŨ của route 'term-llm-suggestions/
+    nemotron-draft' (S3, model không có tiền tố) — nếu không, draft_alt mới nhất của 'nemotron'
+    có thể là bản cũ dạng "dịch cả đoạn" (chuỗi thường, không phải JSON theo trường)."""
     _, err = _t531_admin_gate()
     if err:
         return err
@@ -25372,8 +25564,10 @@ def api_admin_draft_alt_get():
         cond = "model LIKE 'gemini:%'"
     elif llm == 'groq':
         cond = "model LIKE 'groq:%'"
+    elif llm == 'nemotron':
+        cond = "model LIKE 'nemotron:%'"
     else:
-        cond = "model NOT LIKE 'gemini:%' AND model NOT LIKE 'groq:%'"
+        cond = "model NOT LIKE 'gemini:%' AND model NOT LIKE 'groq:%' AND model NOT LIKE 'nemotron:%'"
     conn = get_db_connection()
     try:
         conn.execute(_DRAFT_ALT_DDL)
@@ -25641,10 +25835,14 @@ def api_admin_person_official_translation_get(person_id):
 
 @app.route('/daoanh/api/admin/gemini-draft', methods=['POST'])
 def api_admin_gemini_draft():
-    """POST {draft_id} — Gemini (model free, GEMINI_MODEL) dịch CẢ đoạn Hán văn của bản nháp.
-    Lưu vào draft_alt (model='gemini:<tên>'). Chỉ thử lại khi HTTP 503 (backoff có giới hạn);
-    KHÔNG retry 429/413."""
-    email, err = _t531_admin_gate()
+    """POST {draft_id} — Gemini (model free, GEMINI_MODEL) dịch TỪNG TRƯỜNG field_han của bản nháp
+    v2 (S2 field-compare, Admin chốt 2026-12-03; trước đây dịch CẢ đoạn — đã thay bằng
+    _s2_fields_draft). Lưu draft_alt (model='gemini:<tên model>') dạng JSON {fields, raw,
+    field_status}. Chỉ thử lại khi HTTP 503 (backoff có giới hạn); KHÔNG retry 429/413. Chỉ lưu
+    bản nháp tham khảo — KHÔNG ghi translation_cache/person_official_translation (Gemini nằm trong
+    FORBIDDEN_TRANSLATE_PROVIDERS cho đường dịch chính thức, scripts/t167_gateway.py; không áp
+    dụng ở đây vì không ghi cache)."""
+    _, err = _t531_admin_gate()
     if err:
         return err
     body = request.get_json(silent=True) or {}
@@ -25652,46 +25850,10 @@ def api_admin_gemini_draft():
         draft_id = int(body.get('draft_id'))
     except (TypeError, ValueError):
         return jsonify({'ok': False, 'error': 'draft_id không hợp lệ'}), 400
-    key = os.environ.get('GEMINI_API_KEY', '').strip()
-    if not key:
-        return jsonify({'ok': False, 'error': 'Thiếu GEMINI_API_KEY trong .env'}), 503
-    model = (os.environ.get('GEMINI_MODEL') or 'gemini-3.8-flash').strip()
-    conn = get_db_connection()
-    try:
-        conn.execute(_DRAFT_ALT_DDL)
-        row = conn.execute("SELECT id, han FROM openrouter_draft WHERE id=?", (draft_id,)).fetchone()
-    finally:
-        conn.close()
-    if not row:
-        return jsonify({'ok': False, 'error': 'Không có bản nháp'}), 404
-    src = (row['han'] or '').strip()
-    if not src:
-        return jsonify({'ok': False, 'error': 'Bản nháp không có Hán văn'}), 400
-    prompt = ("Bạn là chuyên gia Hán-Việt Phật học. Dịch toàn bộ đoạn Hán văn dưới đây sang tiếng Việt, "
-              "giữ nguyên tên riêng và thuật ngữ bằng phiên âm Hán-Việt. Chỉ trả về bản dịch.\n\n" + _s2_context_block(src, include_rules=False) + "Hán văn:\n" + src)
-    import urllib.request, urllib.error
-    url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent'
-    payload = json.dumps({'contents': [{'parts': [{'text': prompt}]}]}).encode('utf-8')
-    req = urllib.request.Request(url, data=payload, method='POST',
-                                 headers={'Content-Type': 'application/json', 'x-goog-api-key': key})
-    try:
-        d = _s2_urlopen_json(req, 300, 'Gemini')
-        text = d['candidates'][0]['content']['parts'][0]['text']
-    except urllib.error.HTTPError as e:
-        return jsonify({'ok': False, 'error': 'Gemini HTTP ' + str(e.code)}), 502
-    except Exception as e:
-        return jsonify({'ok': False, 'error': 'Gemini: ' + str(e)[:200]}), 502
-    dich = (text or '').strip()
-    if not dich:
-        return jsonify({'ok': False, 'error': 'Gemini không trả bản dịch'}), 502
-    conn = get_db_connection()
-    try:
-        conn.execute("INSERT INTO draft_alt (draft_id, model, translation, created_at) VALUES (?,?,?,?)",
-                     (draft_id, 'gemini:' + model, dich, datetime.now().isoformat()))
-        conn.commit()
-    finally:
-        conn.close()
-    return jsonify({'ok': True, 'draft_id': draft_id, 'model': model})
+    ok, status, out = _s2_fields_draft(draft_id, 'gemini')
+    if not ok:
+        return jsonify({'ok': False, 'error': out}), status
+    return jsonify({'ok': True, **out})
 
 
 @app.route('/daoanh/api/admin/term-llm-suggestions', methods=['GET'])
