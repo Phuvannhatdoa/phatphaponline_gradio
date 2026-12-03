@@ -2377,45 +2377,79 @@ function dtAltLog(msg) {
   const el = document.getElementById('dt-alt-log');
   if (el) { el.textContent += msg + '\n'; el.scrollTop = el.scrollHeight; }
 }
+/* Admin chốt 2026-12-03: "Chạy lô" tự chạy đến khi mọi ID đủ Nemotron/Gemini/Groq. Lượt nào
+   model còn lỗi (vd Groq 429, Nemotron 403) thì các ID còn thiếu được chạy lại sau
+   DT_ALT_RETRY_MS, tối đa DT_ALT_MAX_ROUNDS lượt. Bấm lại nút khi đang chạy = dừng sau lượt hiện tại.
+   Backend không retry 429/413 (giữ nguyên), việc chờ rồi thử lại nằm ở đây. */
+const DT_ALT_RETRY_MS = 3 * 60 * 1000;
+const DT_ALT_MAX_ROUNDS = 12;
+let dtAltStop = false;
+async function dtAltSleep(ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end && !dtAltStop) await new Promise(res => setTimeout(res, 1000));
+}
 async function dtAltBatch(btn) {
+  if (btn.dataset.running === '1') { dtAltStop = true; dtAltLog('Yêu cầu dừng: sẽ dừng sau bước hiện tại.'); return; }
   const n = Math.max(5, Math.min(20, parseInt((document.getElementById('dt-alt-n') || {}).value, 10) || 5));
-  btn.disabled = true;
-  dtAltLog('--- Chạy lô: ' + n + ' ID (Nemotron+Gemini+Groq theo trường) ---');
+  btn.dataset.running = '1';
+  btn.textContent = 'Dừng lô';
+  dtAltStop = false;
+  dtAltLog('--- Chạy lô: ' + n + ' ID (Nemotron+Gemini+Groq theo trường), tự chạy lại phần lỗi ---');
   try {
     const c = await (await fetch(API + '/daoanh/api/admin/alt-candidates?llm=all&limit=' + n,
       { headers: { 'X-Session-Token': token() } })).json();
     if (!c.ok) { dtAltLog('Lỗi lấy danh sách: ' + (c.error || '')); return; }
     if (!c.items.length) { dtAltLog('Không còn ID nào thiếu bản dịch Nemotron/Gemini/Groq.'); return; }
-    for (const it of c.items) {
-      dtAltLog('--- ' + it.person_id + ' (bản nháp #' + it.draft_id + ') — thiếu: ' + it.missing.join(', ') + ' ---');
-      try {
-        dtCurrentId = it.person_id;
-        dtUpdateRunButton();
-        await dtLoadDraft(it.person_id); // nạp bản Ernie v2 đã lưu lên S2 (không tạo bản Ernie mới)
-      } catch (e) {
-        dtAltLog('Lỗi tải bản nháp ' + it.person_id + ': ' + e.message + ' — bỏ qua ID này.');
-        continue;
+    // todo: person_id -> { draft_id, missing: Set các model còn thiếu }
+    const todo = new Map(c.items.map(it => [it.person_id, { draft_id: it.draft_id, missing: new Set(it.missing) }]));
+    for (let round = 1; round <= DT_ALT_MAX_ROUNDS && todo.size && !dtAltStop; round++) {
+      if (round > 1) {
+        dtAltLog('--- Lượt ' + round + ': còn ' + todo.size + ' ID thiếu; chờ ' + (DT_ALT_RETRY_MS / 60000) + ' phút rồi chạy lại ---');
+        await dtAltSleep(DT_ALT_RETRY_MS);
+        if (dtAltStop) break;
       }
-      for (const prov of it.missing) {
-        const L = DT_S2_ROUTE_BY_KEY[prov];
-        if (!L) continue;
-        try {
-          const r = await fetch(API + '/daoanh/api/admin/' + L.route, {
-            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
-            body: JSON.stringify({ draft_id: it.draft_id })
-          });
-          const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
-          dtAltLog((d.ok ? 'OK ' : 'Lỗi ') + it.person_id + ' · ' + L.label + (d.ok ? '' : ': ' + (d.error || 'lỗi')));
-        } catch (e) {
-          dtAltLog('Lỗi ' + it.person_id + ' · ' + L.label + ': ' + e.message);
+      for (const [pid, st] of [...todo]) {
+        if (dtAltStop) break;
+        for (const prov of [...st.missing]) {
+          if (dtAltStop) break;
+          const L = DT_S2_ROUTE_BY_KEY[prov];
+          if (!L) { st.missing.delete(prov); continue; }
+          try {
+            const r = await fetch(API + '/daoanh/api/admin/' + L.route, {
+              method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
+              body: JSON.stringify({ draft_id: st.draft_id })
+            });
+            const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+            if (d.ok) { st.missing.delete(prov); dtAltLog('OK ' + pid + ' · ' + L.label); }
+            else dtAltLog('Lỗi (lượt ' + round + ') ' + pid + ' · ' + L.label + ': ' + (d.error || 'lỗi'));
+          } catch (e) {
+            dtAltLog('Lỗi (lượt ' + round + ') ' + pid + ' · ' + L.label + ': ' + e.message);
+          }
+          await new Promise(res => setTimeout(res, 1500));
         }
-        await new Promise(res => setTimeout(res, 1500));
+        if (!st.missing.size) {
+          todo.delete(pid);
+          try {
+            dtCurrentId = pid;
+            dtUpdateRunButton();
+            await dtLoadDraft(pid); // nạp bản Ernie v2 đã lưu lên S2 (không tạo bản Ernie mới)
+            await dtRenderCompare(); // hiện đủ 3 model của ID này lên cột tương ứng
+            dtAltLog('Đủ 3 model: ' + pid);
+          } catch (e) {
+            dtAltLog('Đã dịch đủ ' + pid + ' nhưng lỗi hiển thị: ' + e.message);
+          }
+        }
       }
-      await dtRenderCompare(); // hiện kết quả của ID này lên đúng cột trước khi qua ID sau
     }
-    dtAltLog('Kết thúc lô.');
+    if (dtAltStop) dtAltLog('Đã dừng theo yêu cầu. Còn ' + todo.size + ' ID chưa đủ.');
+    else if (todo.size) dtAltLog('Hết ' + DT_ALT_MAX_ROUNDS + ' lượt, còn ' + todo.size + ' ID chưa đủ: ' + [...todo.keys()].join(', '));
+    else dtAltLog('Hoàn tất: mọi ID trong lô đã đủ Nemotron/Gemini/Groq.');
   } catch (e) { dtAltLog('Lỗi: ' + e.message); }
-  finally { btn.disabled = false; }
+  finally {
+    btn.dataset.running = '0';
+    btn.textContent = 'Chạy lô';
+    dtAltStop = false;
+  }
 }
 async function dtLoadAlt(draftId, llm, outEl, emptyMsg) {
   try {
