@@ -141,24 +141,27 @@
 <style id="dt-ui-style">
 #tab-dich-truong .dt-root{font-family:Inter,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;color:#E2E8F0;background:#020617;padding:16px;border:1px solid #1e293b;border-radius:10px;box-sizing:border-box;max-width:100%;overflow:hidden}
 #tab-dich-truong .dt-head{font-size:13px;color:#CBD5E1;margin:0 0 10px;overflow-wrap:anywhere}
-#tab-dich-truong .dt-grid{display:grid;grid-template-columns:1fr;gap:12px}
-@media(min-width:900px){#tab-dich-truong .dt-grid{grid-template-columns:1fr 1fr}}
-#tab-dich-truong .dt-card{background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:12px;min-width:0}
-#tab-dich-truong .dt-title{margin:0 0 6px;font-size:13px;color:#d97706;font-weight:700;letter-spacing:.02em}
-#tab-dich-truong .dt-field{padding:7px 0;border-top:1px dashed #1e293b}
-#tab-dich-truong .dt-field:first-of-type{border-top:0;padding-top:2px}
 #tab-dich-truong .dt-label{font-size:12px;color:#CBD5E1;font-weight:700;margin-bottom:4px}
-#tab-dich-truong .dt-pair{display:grid;grid-template-columns:1fr;gap:6px}
-@media(min-width:640px){#tab-dich-truong .dt-pair{grid-template-columns:1fr 1fr;gap:12px}}
-#tab-dich-truong .dt-col{min-width:0}
-#tab-dich-truong .dt-tag{font-size:11px;color:#94a3b8;margin-bottom:2px}
 #tab-dich-truong .dt-zh{font-family:"Noto Serif TC","Noto Serif CJK TC","Source Han Serif TC","Songti TC",serif;font-size:14px;line-height:1.6;word-break:break-word;overflow-wrap:anywhere}
-#tab-dich-truong .dt-vi{font-family:Inter,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px;line-height:1.55;word-break:break-word;overflow-wrap:anywhere}
-#tab-dich-truong .dt-empty{color:#475569}
 #tab-dich-truong .dt-src{font-size:11px;color:#64748b;margin-top:4px;overflow-wrap:anywhere}
-#tab-dich-truong .dt-list{margin:0;padding-left:18px}
-#tab-dich-truong .dt-list li{margin:2px 0;overflow-wrap:anywhere}
 #tab-dich-truong .dt-hash{background:#0f172a;border:1px solid #d97706;border-radius:10px;padding:12px;margin-top:12px;min-width:0}
+/* T531 S1 redesign: song ngữ theo từng trường (cấu trúc/CSS tái dùng từ person.html
+   renderDilaSideBySide()/.split-row/.split-cell-zh/.split-cell-vi/.fl/.fv). Dữ liệu: payload
+   openrouter_draft fields_version=2 (field_han / fields / field_status) — xem dtRenderS1Fields(). */
+#tab-dich-truong .split-wrap{border:1px solid #1e293b;border-radius:10px;overflow:hidden;background:#020617;margin-top:10px}
+#tab-dich-truong .split-head{padding:8px 16px;font-size:12px;color:#94a3b8;border-bottom:1px solid #1e293b;overflow-wrap:anywhere}
+#tab-dich-truong .split-grid{display:grid;grid-template-columns:1fr}
+@media(min-width:720px){#tab-dich-truong .split-grid{grid-template-columns:1fr 1fr}}
+#tab-dich-truong .split-row{display:contents}
+#tab-dich-truong .split-row-border>*{border-bottom:1px solid rgba(51,65,85,.3)}
+#tab-dich-truong .split-cell{padding:12px 16px;min-width:0}
+#tab-dich-truong .split-cell-zh{border-right:1px solid rgba(51,65,85,.5);background:rgba(15,19,24,.4)}
+@media(max-width:719px){#tab-dich-truong .split-cell-zh{border-right:0;border-bottom:1px dashed rgba(51,65,85,.5)}}
+#tab-dich-truong .split-cell-vi{background:rgba(10,12,16,.3)}
+#tab-dich-truong .fl{font-size:10px;font-weight:700;letter-spacing:.08em;color:#64748b;text-transform:uppercase;margin-bottom:4px;font-family:inherit}
+#tab-dich-truong .fv{font-size:14px;color:#E2E8F0;line-height:1.7;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
+#tab-dich-truong .fv.empty{color:#475569;font-style:italic}
+#tab-dich-truong .split-empty-msg{padding:14px 16px;color:var(--muted);font-size:13px}
 #tab-dich-truong .dt-code{display:block;word-break:break-all;font-size:12px;color:#fde68a;margin:6px 0}
 #tab-dich-truong .dt-btn{background:#020617;border:1px solid #d97706;color:#E2E8F0;border-radius:7px;padding:6px 12px;min-height:36px;cursor:pointer;font:inherit}
 #tab-dich-truong .dt-btn:hover{background:#1b2740}
@@ -433,6 +436,11 @@
     <input id="dt-lookup-input" type="text" placeholder="Ví dụ: 1 hoặc A003627" autocomplete="off" style="font:inherit;padding:6px;width:260px;max-width:100%;">
     <button type="button" id="dt-lookup-btn" class="t50-btn-run" onclick="dtLookup()">Tra cứu</button>
     <div id="dt-lookup-out" style="white-space:pre-wrap;font-size:13px;margin-top:8px;"></div>
+    <!-- T531: khối song ngữ theo từng trường (Hán | Việt), dữ liệu từ openrouter_draft.payload
+         fields_version=2 (field_han / fields / field_status). Dàn trang tái dùng cấu trúc/CSS
+         của admin/person.html renderDilaSideBySide(): .split-row/.split-cell-zh/.split-cell-vi/
+         .fl/.fv. Xem dtRenderS1Fields(). Trường thiếu Việt hiển thị "chưa có", không bịa. -->
+    <div id="dt-s1-fields" style="margin-top:10px;"></div>
     <pre id="dt-lookup-bio" style="white-space:pre-wrap;font-size:13px;max-height:320px;overflow:auto;margin-top:6px;"></pre>
     <p style="margin:8px 0 0;font-size:12px;color:var(--muted);">Mô hình thử: baidu/ernie-5.5-flash-preview:free (ghim phía server). Quota: chưa kiểm (không gọi). Trạng thái chạy: không có. Trang này KHÔNG gọi model.</p>
     <div id="dt-s1" style="margin-top:10px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;">
@@ -1677,61 +1685,122 @@ function dtV(v) {
 function dtIsEmpty(v) {
   return v === null || v === undefined || (Array.isArray(v) ? v.length === 0 : String(v).trim() === '');
 }
-function dtValEl(v, cls) {
-  const wrap = document.createElement('div');
-  wrap.className = cls;
-  if (dtIsEmpty(v)) {
-    const e = document.createElement('span');
-    e.className = 'dt-empty';
-    e.textContent = '—';
-    wrap.appendChild(e);
-    return wrap;
-  }
-  if (Array.isArray(v)) {
-    const ul = document.createElement('ul');
-    ul.className = 'dt-list';
-    v.forEach(x => { const li = document.createElement('li'); li.textContent = String(x); ul.appendChild(li); });
-    wrap.appendChild(ul);
-    return wrap;
-  }
-  wrap.textContent = String(v);
-  return wrap;
+/* ── T531 S1 redesign: song ngữ theo từng trường (Hán | Việt) ──
+   Cấu trúc/CSS tái dùng từ admin/person.html renderDilaSideBySide():
+   split-row/split-cell-zh/split-cell-vi/fl/fv (xem #dt-ui-style).
+   Dữ liệu: openrouter_draft.payload fields_version=2 — field_han (Hán, khóa chung),
+   fields (Việt, cùng khóa), field_status (empty|approved|model|missing per khóa).
+   Trường thiếu Việt (missing) hiển thị "chưa có" — KHÔNG bịa, không suy từ nguồn khác. */
+const DT_FIELD_LABELS = {
+  name: 'Tên chính', dynasty: 'Triều đại', alt_names: 'Tên khác',
+  teachers: 'Thầy', students: 'Học trò', listbibl: 'Trích dẫn CBETA',
+  works: 'Trước tác / đề cập', bio: 'Tiểu sử'
+};
+const DT_FIELD_ORDER = ['name', 'dynasty', 'alt_names', 'teachers', 'students', 'listbibl', 'works', 'bio'];
+const DT_FIELD_STATUS_META = {
+  approved: { text: 'Đã duyệt (không qua model)', css: 'border-color:var(--ok);color:var(--ok)' },
+  model: { text: 'Bản dịch nháp — model, chưa duyệt', css: 'border-color:var(--warn);color:var(--warn)' },
+  missing: { text: 'Model chưa trả — chưa có', css: 'border-color:var(--bad);color:var(--bad)' },
+  empty: { text: 'Không có nguồn Hán', css: 'border-color:var(--muted);color:var(--muted)' }
+};
+function dtFieldsEmptyMsg(msg) {
+  const d = document.createElement('div');
+  d.className = 'split-empty-msg';
+  d.textContent = msg;
+  return d;
 }
-function dtField(label, hanVal, viVal, src, hanOnly) {
-  const f = document.createElement('div');
-  f.className = 'dt-field';
-  const lb = document.createElement('div');
-  lb.className = 'dt-label';
-  lb.textContent = label;
-  f.appendChild(lb);
-  const pair = document.createElement('div');
-  pair.className = 'dt-pair';
-  const colZh = document.createElement('div'); colZh.className = 'dt-col';
-  const tz = document.createElement('div'); tz.className = 'dt-tag'; tz.textContent = 'Hán';
-  colZh.appendChild(tz);
-  colZh.appendChild(dtValEl(hanVal, 'dt-zh'));
-  const colVi = document.createElement('div'); colVi.className = 'dt-col';
-  const tv = document.createElement('div'); tv.className = 'dt-tag'; tv.textContent = 'Việt';
-  colVi.appendChild(tv);
-  colVi.appendChild(dtValEl(viVal, 'dt-vi'));
-  pair.appendChild(colZh);
-  pair.appendChild(colVi);
-  f.appendChild(pair);
+function dtFieldsRow(label, key, hanVal, viVal, status, draftId) {
+  const row = document.createElement('div');
+  row.className = 'split-row split-row-border';
+
+  const zh = document.createElement('div');
+  zh.className = 'split-cell split-cell-zh';
+  const zhL = document.createElement('div'); zhL.className = 'fl'; zhL.textContent = label;
+  zh.appendChild(zhL);
+  const zhV = document.createElement('div');
+  zhV.className = 'fv dt-zh' + (hanVal ? '' : ' empty');
+  zhV.textContent = hanVal || '(trống)';
+  zh.appendChild(zhV);
+  row.appendChild(zh);
+
+  const vi = document.createElement('div');
+  vi.className = 'split-cell split-cell-vi';
+  const viL = document.createElement('div'); viL.className = 'fl'; viL.style.color = '#d9770680';
+  viL.textContent = label + ' \u{1F1FB}\u{1F1F3}';
+  vi.appendChild(viL);
+  const hasVi = viVal !== null && viVal !== undefined && String(viVal).trim() !== '';
+  const viV = document.createElement('div');
+  viV.className = 'fv' + (hasVi ? '' : ' empty');
+  viV.textContent = hasVi ? String(viVal) : 'chưa có';
+  vi.appendChild(viV);
+  const meta = DT_FIELD_STATUS_META[status];
+  if (meta) {
+    const b = document.createElement('span');
+    b.className = 'badge';
+    b.style.cssText = meta.css + ';margin-top:5px;display:inline-block';
+    b.textContent = meta.text;
+    vi.appendChild(document.createElement('br'));
+    vi.appendChild(b);
+  }
   const s = document.createElement('div');
   s.className = 'dt-src';
-  s.textContent = 'nguồn: ' + src;
-  f.appendChild(s);
-  return f;
+  s.textContent = 'nguồn: openrouter_draft #' + draftId + ' · field_han.' + key + ' / fields.' + key;
+  vi.appendChild(s);
+  row.appendChild(vi);
+  return row;
 }
-function dtCard(title, nodes) {
-  const c = document.createElement('section');
-  c.className = 'dt-card';
-  const h = document.createElement('h3');
-  h.className = 'dt-title';
-  h.textContent = title;
-  c.appendChild(h);
-  nodes.forEach(n => c.appendChild(n));
-  return c;
+/* Tải và hiển thị khối song ngữ S1 cho personId. Chọn bản nháp mới nhất (tối đa 5 gần nhất,
+   cùng API dtLoadDraft() dùng ở S2) có payload.fields_version === 2; bỏ qua bản cũ không có
+   trường (ví dụ bản round trước T531, hoặc nguồn khác 't531_draft'). Không gọi model. */
+async function dtRenderS1Fields(personId) {
+  const wrap = document.getElementById('dt-s1-fields');
+  if (!wrap || !personId) return;
+  wrap.replaceChildren(dtFieldsEmptyMsg('Đang tải bản nháp theo trường…'));
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/openrouter-draft/' + encodeURIComponent(personId),
+      { headers: { 'X-Session-Token': token() } });
+    const d = await r.json().catch(() => null);
+    if (!r.ok || !d || !d.ok) {
+      wrap.replaceChildren(dtFieldsEmptyMsg('Không tải được bản nháp: ' + ((d && d.error) || ('HTTP ' + r.status))));
+      return;
+    }
+    const items = Array.isArray(d.items) ? d.items : [];
+    const hit = items.find(it => it && it.payload && it.payload.fields_version === 2);
+    if (!hit) {
+      wrap.replaceChildren(dtFieldsEmptyMsg(
+        'Chưa có bản nháp theo trường (fields v2) cho ' + personId +
+        '. Chưa chạy bước tạo nháp T531, hoặc 5 bản gần nhất đều là nháp cũ không có trường.'));
+      return;
+    }
+    const p = hit.payload || {};
+    const fieldHan = p.field_han || {};
+    const fields = p.fields || {};
+    const fieldStatus = p.field_status || {};
+    const outer = document.createElement('div');
+    outer.className = 'split-wrap';
+    const head = document.createElement('div');
+    head.className = 'split-head';
+    head.textContent = 'Bản nháp #' + hit.id + ' · ' + (hit.model || '?') + ' · ' + (hit.created_at || '') +
+      ' · nguồn: openrouter_draft.payload (fields v2) — CHƯA DUYỆT, chỉ hiển thị';
+    outer.appendChild(head);
+    const grid = document.createElement('div');
+    grid.className = 'split-grid';
+    let any = false;
+    DT_FIELD_ORDER.forEach(function (key) {
+      const han = fieldHan[key];
+      if (!han) return; // field_han chỉ chứa khóa có Hán thật; không tạo dòng bịa
+      any = true;
+      grid.appendChild(dtFieldsRow(DT_FIELD_LABELS[key] || key, key, han, fields[key], fieldStatus[key], hit.id));
+    });
+    if (!any) {
+      outer.appendChild(dtFieldsEmptyMsg('Bản nháp #' + hit.id + ' không có trường Hán nào (field_han rỗng).'));
+    } else {
+      outer.appendChild(grid);
+    }
+    wrap.replaceChildren(outer);
+  } catch (e) {
+    wrap.replaceChildren(dtFieldsEmptyMsg('Lỗi tải bản nháp theo trường: ' + e.message));
+  }
 }
 async function dtLookup() {
   const out = document.getElementById('dt-lookup-out');
@@ -1746,64 +1815,19 @@ async function dtLookup() {
     if (rp.status === 404) throw new Error('không có người với ID ' + hit.id);
     const p = await rp.json();
     if (!p || !p.id) throw new Error('phản hồi không hợp lệ cho ' + hit.id);
-    const f = await (await fetch(API + '/daoanh/api/person/' + encodeURIComponent(hit.id) + '/dila_full', H)).json();
-    const tv = await (await fetch(API + '/daoanh/api/person/' + encodeURIComponent(hit.id) + '/dila_translate', H)).json();
-    const v = (tv && tv.vi) || {};
+    // Hán dùng để tính hash nguồn: persons.bio_zh (hoặc biography cũ) — cùng văn bản với
+    // dòng "Tiểu sử" trong khối song ngữ bên dưới (nguồn: field_han.bio, nếu bản nháp có).
     const han = p.bio_zh || p.biography || '';
-    const ext = (f && f.bio_extensive) || '';
-    const rel = Array.isArray(f.relations) ? f.relations : [];
-    const teachers = rel.filter(r => r.type === 'teacher');
-    const students = rel.filter(r => r.type === 'student');
-    const cb = Array.isArray(f.listbibl) ? f.listbibl : [];
-    const cbVi = Array.isArray(v.listbibl_vi) ? v.listbibl_vi : [];
     const hash = await dtSha256Hex(han);
-    const SP = 'persons', DF = 'dila_full', TV = 'dila_translate (cache)';
 
     const root = document.createElement('div');
     root.className = 'dt-root';
     const head = document.createElement('div');
     head.className = 'dt-head';
-    head.textContent = 'ID: ' + p.id + (hit.index ? '   (index ' + hit.index + ' / ' + hit.total + ', theo ORDER BY id)' : '');
+    head.textContent = 'ID: ' + p.id + (hit.index ? '   (index ' + hit.index + ' / ' + hit.total + ', theo ORDER BY id)' : '') +
+      (p.dynasty ? '   ·   Triều đại (persons.dynasty): ' + p.dynasty : '') +
+      (p.birth_year || p.death_year ? '   ·   ' + (p.birth_year || '?') + '–' + (p.death_year || '?') : '');
     root.appendChild(head);
-
-    const grid = document.createElement('div');
-    grid.className = 'dt-grid';
-    grid.appendChild(dtCard('Danh tính', [
-      dtField('ID', p.id, null, SP + '.id', false),
-      dtField('Giới tính', f.sex, null, DF + '.sex', false),
-      dtField('Tăng/tục', f.is_monk, null, DF + '.is_monk', false),
-      dtField('Tên Latin', f.name_latin, null, DF + '.name_latin', false),
-      dtField('Wikidata', f.wikidata_id, null, DF + '.wikidata_id', false),
-    ]));
-    grid.appendChild(dtCard('Tên', [
-      dtField('Tên chính', p.name_zh, p.name_vi, SP + '.name_zh / name_vi', false),
-      dtField('Tên khác (DILA)', f.alt_names, v.alt_names_vi, DF + '.alt_names / ' + TV + '.vi.alt_names_vi', false),
-    ]));
-    grid.appendChild(dtCard('Thông tin cơ bản', [
-      dtField('Triều đại', p.dynasty || f.dynasty_xml, v.dynasty_vi, SP + '.dynasty / ' + DF + '.dynasty_xml / ' + TV + '.vi.dynasty_vi', false),
-      dtField('Nghề nghiệp', f.occupation, v.occupation_vi, DF + '.occupation / ' + TV + '.vi.occupation_vi', false),
-      dtField('Nơi xuất xứ', f.place_of_origin, v.place_of_origin_vi, DF + '.place_of_origin / ' + TV + '.vi.place_of_origin_vi', false),
-      dtField('Nơi hoạt động', f.active_at, v.active_at_vi, DF + '.active_at / ' + TV + '.vi.active_at_vi', false),
-      dtField('Năm sinh', p.birth_year || f.birth_date, null, SP + '.birth_year / ' + DF + '.birth_date', false),
-      dtField('Năm mất', p.death_year || f.death_date, null, SP + '.death_year / ' + DF + '.death_date', false),
-    ]));
-    grid.appendChild(dtCard('Ghi chú năm mất', [
-      dtField('Ghi chú năm mất', f.death_note, v.death_note_vi, DF + '.death_note / ' + TV + '.vi.death_note_vi', false),
-      dtField('Trích dẫn năm sinh/mất', f.birth_death_quote, v.birth_death_quote_vi, DF + '.birth_death_quote / ' + TV + '.vi.birth_death_quote_vi', false),
-    ]));
-    grid.appendChild(dtCard('Quan hệ thầy trò', [
-      dtField('Thầy (' + teachers.length + ')', teachers.map(r => r.person_id + ' ' + (r.name || '—')), teachers.map(r => r.person_id + ' ' + (r.name_vi || r.hanviet_charwise || '—')), DF + '.relations, type=teacher', false),
-      dtField('Học trò (' + students.length + ')', students.map(r => r.person_id + ' ' + (r.name || '—')), students.map(r => r.person_id + ' ' + (r.name_vi || r.hanviet_charwise || '—')), DF + '.relations, type=student', false),
-    ]));
-    grid.appendChild(dtCard('Thư mục và trích dẫn', [
-      dtField('Trích dẫn CBETA (' + cb.length + ' Hán / ' + cbVi.length + ' Việt)', cb, cbVi, DF + '.listbibl / ' + TV + '.vi.listbibl_vi', false),
-    ]));
-    grid.appendChild(dtCard('Tiểu sử', [
-      dtField('Tiểu sử vắn tắt', han, v.bio_concise_vi || (p.official_bio_vi && p.official_bio_vi.text_vi) || null,
-        SP + '.bio_zh (Hán) / ' + TV + '.vi.bio_concise_vi; nếu thiếu thì dùng bản dịch chính thức t531 (persons.official_bio_vi)', false),
-      dtField('Tiểu sử chi tiết', ext, v.bio_extensive_vi, DF + '.bio_extensive / ' + TV + '.vi.bio_extensive_vi', false),
-    ]));
-    root.appendChild(grid);
 
     const hb = document.createElement('div');
     hb.className = 'dt-hash';
@@ -1826,7 +1850,7 @@ async function dtLookup() {
     hb.appendChild(btn);
     const note = document.createElement('div');
     note.className = 'dt-note';
-    note.textContent = 'Nguồn dịch: tiểu sử vắn tắt Hán ở trên. Trang này không gọi model và không dịch.';
+    note.textContent = 'Nguồn hash: tiểu sử vắn tắt Hán (persons.bio_zh) — cùng văn bản ở dòng "Tiểu sử" trong khối song ngữ bên dưới. Trang này không gọi model và không dịch.';
     hb.appendChild(note);
     root.appendChild(hb);
 
@@ -1834,6 +1858,7 @@ async function dtLookup() {
     dtCurrentId = p.id;
     try { const u = new URL(location.href); u.searchParams.set('dtid', p.id); history.replaceState(null, '', u.toString()); } catch (e) { /* URL không đổi được: bỏ qua */ }
     dtUpdateRunButton();
+    dtRenderS1Fields(p.id);
     dtLoadDraft(p.id);
     dtLoadApprovalBlock(p.id);
     if (document.querySelector("#dt-pane-s4.active")) dtS4Build();
