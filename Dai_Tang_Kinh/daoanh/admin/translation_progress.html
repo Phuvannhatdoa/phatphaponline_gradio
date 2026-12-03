@@ -456,7 +456,7 @@
   <div class="dt-pane" id="dt-pane-s2">
     <div id="dt-s2" style="margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;">
       <div><strong>Nút chạy nháp (thử) cho ID đang nạp</strong></div>
-      <button type="button" id="dt-run-btn" class="t50-btn-run" disabled aria-disabled="true" aria-describedby="dt-run-reason">🧪 Chạy nháp (thử) — đang khóa</button>
+      <button type="button" id="dt-run-btn" class="t50-btn-run" disabled aria-disabled="true" aria-describedby="dt-run-reason">🧪 Chạy nháp (thử)</button>
       <div id="dt-run-reason" style="margin-top:6px;color:var(--muted);">Chưa có ID đang nạp.</div>
       <div id="dt-draft-view" style="margin-top:8px;"></div>
       <div id="dt-compare" style="margin-top:12px;"></div>
@@ -1709,7 +1709,7 @@ function dtFieldsEmptyMsg(msg) {
   d.textContent = msg;
   return d;
 }
-function dtFieldsRow(label, key, hanVal, viVal, status, draftId) {
+function dtFieldsRow(label, key, hanVal, viVal, status, draftId, srcText) {
   const row = document.createElement('div');
   row.className = 'split-row split-row-border';
 
@@ -1744,9 +1744,9 @@ function dtFieldsRow(label, key, hanVal, viVal, status, draftId) {
   }
   const s = document.createElement('div');
   s.className = 'dt-src';
-  s.textContent = key
+  s.textContent = srcText || (key
     ? 'Hán: DILA/people · Việt: openrouter_draft #' + draftId + ' · fields.' + key
-    : 'Hán: DILA/people · Việt: chưa có khóa bản nháp v2';
+    : 'Hán: DILA/people · Việt: chưa có khóa bản nháp v2');
   vi.appendChild(s);
   row.appendChild(vi);
   return row;
@@ -1921,17 +1921,33 @@ function dtS1Init() {
   }
 }
 function dtUpdateRunButton() {
+  // Admin chốt 2026-12-03: nhãn nút phải phản ánh TRẠNG THÁI THẬT (sẵn sàng/đang chạy/đã có kết
+  // quả), không còn chữ cứng "đang khóa" trong HTML. KHÔNG đổi ý nghĩa/giá trị DT_RUN_APPROVED —
+  // chỉ thêm trạng thái "đang chạy" (b.dataset.running) để khóa nút trong lúc chạy chuỗi 4 model.
   const b = document.getElementById('dt-run-btn');
   const r = document.getElementById('dt-run-reason');
   if (!b || !r) return;
   const on = DT_RUN_APPROVED && !!dtCurrentId;
-  b.disabled = !on; b.setAttribute('aria-disabled', String(!on));
+  const running = b.dataset.running === '1';
+  b.disabled = !on || running;
+  b.setAttribute('aria-disabled', String(b.disabled));
+  const hasResult = !!(dtLastDraft && dtCurrentId && dtLastDraft.id === dtCurrentId &&
+    dtLastDraft.item && dtLastDraft.item.payload && dtLastDraft.item.payload.status === 'ok');
+  let label;
+  if (running) label = '🧪 Chạy nháp (thử) — đang chạy…';
+  else if (!dtCurrentId) label = '🧪 Chạy nháp (thử) — chưa có ID';
+  else if (!on) label = '🧪 Chạy nháp (thử) — đang khóa';
+  else if (hasResult) label = '🧪 Chạy nháp (thử) — đã có kết quả (bấm để chạy lại)';
+  else label = '🧪 Chạy nháp (thử) — sẵn sàng';
+  b.textContent = label;
   if (!dtCurrentId) {
     r.textContent = 'Chưa có ID đang nạp. Hãy tra cứu một ID trước.';
+  } else if (running) {
+    r.textContent = 'Đang chạy cho ' + dtCurrentId + ': Ernie → Nemotron → Gemini → Groq (tuần tự). Model nào lỗi sẽ bị bỏ qua, chạy tiếp model sau.';
   } else if (on) {
-    r.textContent = 'Sẵn sàng cho ' + dtCurrentId + ': bấm một lần, sẽ hỏi xác nhận.';
+    r.textContent = 'Sẵn sàng cho ' + dtCurrentId + ': bấm một lần để chạy lần lượt cả 4 model (Ernie → Nemotron → Gemini → Groq), mỗi model đúng 1 lần gọi, không retry 429/413.';
   } else {
-    r.textContent = 'Đang khóa cho ' + dtCurrentId + ': chờ người dùng điều phối duyệt lần gọi thật. Khi được duyệt, nút chỉ gọi thử đúng một lần cho ' + dtCurrentId + ', không gửi trường model, không retry.';
+    r.textContent = 'Đang khóa cho ' + dtCurrentId + ': chờ người dùng điều phối duyệt lần gọi thật.';
   }
 }
 /* Hiển thị bản nháp OpenRouter đã lưu (chỉ đọc, dùng textContent — không chèn HTML từ model).
@@ -2135,25 +2151,20 @@ async function dtS3NemoDraft(btn) {
     : 'Lỗi: ' + (d.error || 'lỗi');
   if (d.ok) dtRenderS3();
 }
+/* Admin chốt 2026-12-03: S2 cấu trúc lại theo TỪNG TRƯỜNG — Ernie/Nemotron/Gemini/Groq đều dịch
+   đúng field_han (openrouter_draft, fields_version=2) và hiển thị theo cùng dàn trang song ngữ
+   Hán | Việt với S1 (tái dùng dtFieldsRow). Route backend: xem _s2_fields_draft() trong app.py.
+   Nemotron dùng route MỚI 'nemotron-fields-draft' (route cũ 'term-llm-suggestions/nemotron-draft'
+   giữ nguyên cho S3 — phiên âm thuật ngữ, không đổi). Gemini/Groq giữ nguyên đường dẫn cũ nhưng
+   đổi hành vi sang theo trường. Chỉ lưu draft_alt (bản nháp tham khảo) — KHÔNG ghi
+   translation_cache/person_official_translation, KHÔNG đổi trạng thái duyệt. */
 const DT_S2_LLMS = [
-  { key: 'nemotron', label: 'Nemotron', route: 'term-llm-suggestions/nemotron-draft', btnText: 'Nemotron: dịch cả bản nháp này' },
-  { key: 'gemini', label: 'Gemini', route: 'gemini-draft', btnText: 'Gemini: dịch cả bản nháp này' },
-  { key: 'groq', label: 'Groq', route: 'groq-draft', btnText: 'Groq: dịch cả bản nháp này' }
+  { key: 'nemotron', label: 'Nemotron', route: 'nemotron-fields-draft', btnText: 'Nemotron: dịch theo trường' },
+  { key: 'gemini', label: 'Gemini', route: 'gemini-draft', btnText: 'Gemini: dịch theo trường' },
+  { key: 'groq', label: 'Groq', route: 'groq-draft', btnText: 'Groq: dịch theo trường' }
 ];
-function dtS2Keywords(p) {
-  // Từ khóa = các thuật ngữ đang hiện ở S3 (chưa xác minh + mơ hồ + đã xác minh), lấy phần Việt.
-  const seen = new Set();
-  const out = [];
-  for (const r of dtS3Rows(p)) {
-    for (const part of String(r.vi || '').split(' | ')) {
-      const k = part.trim();
-      if (k.length < 2 || seen.has(k.toLowerCase())) continue;
-      seen.add(k.toLowerCase());
-      out.push(k);
-    }
-  }
-  return out;
-}
+// DT_FIELD_ORDER / DT_FIELD_LABELS: tái dùng đúng hằng số đã khai báo cho S1 (dòng ~1694) —
+// không khai báo lại để S1/S2 luôn đồng nhất thứ tự và nhãn trường.
 function dtS2Mark(text, kws) {
   // Tô VÀNG mọi lần xuất hiện của từ khóa (không phân biệt hoa thường). An toàn: dùng DOM, không innerHTML.
   const frag = document.createDocumentFragment();
@@ -2173,258 +2184,203 @@ function dtS2Mark(text, kws) {
   });
   return frag;
 }
-const DT_S2_AMBER = '#fbbf24';
-const DT_S2_RED = '#f87171';
-function dtS2Words(text) {
-  // Từ = cụm không khoảng trắng, bỏ dấu câu đầu/cuối, chữ thường để so sánh.
-  const out = [];
-  const re = /\S+/g;
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    out.push({ w: m[0].toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''), s: m.index, e: m.index + m[0].length });
-  }
-  return out;
-}
-function dtS2KwSpans(text, kws) {
-  // Vị trí ký tự của mọi lần xuất hiện từ khóa (không phân biệt hoa thường), theo thứ tự xuất hiện.
-  const list = kws.slice().sort((x, y) => y.length - x.length);
-  if (!text || !list.length) return [];
-  const re = new RegExp('(' + list.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
-  const spans = [];
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    if (!m[0].length) { re.lastIndex++; continue; }
-    spans.push({ s: m.index, e: m.index + m[0].length });
-  }
-  return spans;
-}
-function dtS2Paint(text, ranges) {
-  // Vẽ văn bản; ranges đã sắp theo vị trí, không chồng nhau. CHỈ đổi màu chữ, không nền.
-  const frag = document.createDocumentFragment();
-  let pos = 0;
-  for (const r of ranges) {
-    if (r.s < pos) continue;
-    if (r.s > pos) frag.append(text.slice(pos, r.s));
-    const sp = document.createElement('span');
-    sp.textContent = text.slice(r.s, r.e);
-    sp.style.color = r.color;
-    sp.style.fontWeight = '600';
-    frag.append(sp);
-    pos = r.e;
-  }
-  if (pos < text.length) frag.append(text.slice(pos));
-  return frag;
-}
-function dtS2ErnieFrag(text, kws) {
-  return dtS2Paint(text, dtS2KwSpans(text, kws).map(sp => ({ s: sp.s, e: sp.e, color: DT_S2_AMBER })));
-}
-function dtS2Lcs(a, b) {
-  // Căn chỉnh theo từ: cặp [i, j] trùng nhau theo thứ tự (LCS).
-  const n = a.length, m = b.length;
-  const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+function dtS2ParseAltJson(text) {
+  // draft_alt.translation của Nemotron/Gemini/Groq (sau 2026-12-03) là JSON {fields, raw,
+  // field_status}. Bản ghi CŨ (trước khi cấu trúc lại, "dịch cả đoạn") là chuỗi thường — JSON.parse
+  // lỗi, coi như chưa có trường nào (không bịa, hiển thị "chưa có" qua dtFieldsRow).
+  try {
+    const obj = JSON.parse(text);
+    if (obj && typeof obj === 'object' && obj.fields && typeof obj.fields === 'object') {
+      return { fields: obj.fields, field_status: obj.field_status || {}, raw: typeof obj.raw === 'string' ? obj.raw : '' };
     }
-  }
-  const pairs = [];
-  let i = 0, j = 0;
-  while (i < n && j < m) {
-    if (a[i] === b[j]) { pairs.push([i, j]); i++; j++; }
-    else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
-    else j++;
-  }
-  return pairs;
+  } catch (e) { /* bản cũ không phải JSON theo trường — bỏ qua */ }
+  return { fields: {}, field_status: {}, raw: '' };
 }
-function dtS2Compare(ernieRaw, altText, kws) {
-  // Trả về các vùng màu cho bản LLM.
-  //  - Từ khóa Ernie có trong bản LLM (cùng vị trí căn chỉnh) -> VÀNG.
-  //  - Đoạn bản LLM đối ứng với một từ khóa Ernie bị dịch khác -> ĐỎ.
-  const eT = dtS2Words(ernieRaw);
-  const aT = dtS2Words(altText);
-  const eSpans = dtS2KwSpans(ernieRaw, kws);
-  const eKw = eT.map(t => eSpans.some(sp => t.s < sp.e && t.e > sp.s));
-  const pairs = dtS2Lcs(eT.map(t => t.w), aT.map(t => t.w));
-  const color = new Array(aT.length).fill(null);
-  const seq = [[-1, -1]].concat(pairs, [[eT.length, aT.length]]);
-  for (let k = 0; k + 1 < seq.length; k++) {
-    const pi = seq[k][0], pj = seq[k][1], ni = seq[k + 1][0], nj = seq[k + 1][1];
-    let hasKw = false;
-    for (let i = pi + 1; i < ni; i++) { if (eKw[i]) { hasKw = true; break; } }
-    if (hasKw) for (let j = pj + 1; j < nj; j++) color[j] = DT_S2_RED;
-  }
-  for (const [i, j] of pairs) { if (eKw[i]) color[j] = DT_S2_AMBER; }
-  const ranges = [];
-  aT.forEach((t, j) => { if (color[j]) ranges.push({ s: t.s, e: t.e, color: color[j] }); });
-  return ranges;
-}
-const DT_S2_LABELS = ['Tên khác', 'Quê quán', 'Thầy', 'Học trò', 'Trích dẫn CBETA', 'Kinh điển trong Đại Tạng', 'Tác phẩm',
-  'Được nhắc trong', 'Triều đại', 'Nghề nghiệp', 'Nơi xuất xứ', 'Nơi hoạt động', 'Năm sinh', 'Năm mất',
-  'Ghi chú năm mất', 'Trích dẫn năm sinh/mất'];
-function dtS2ParseFields(text) {
-  // Tách văn bản thành các trường theo nhãn 'Tên: giá trị'. Dòng không có nhãn đầu tiên = Tiểu sử.
-  const out = [];
-  let cur = null;
-  const esc = DT_S2_LABELS.map(l => l.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&').replace(/ +/g, '\\s+')).join('|');
-  const re = new RegExp('^\\s*(' + esc + ')\\s*:\\s*(.*?)\\s*$');
-  for (const line of String(text || '').split(/\r?\n/)) {
-    const m = line.match(re);
-    if (m) {
-      cur = { label: m[1], value: m[2] };
-      out.push(cur);
-    } else if (line.trim()) {
-      if (!cur) { cur = { label: 'Tiểu sử', value: line }; out.push(cur); }
-      else cur.value += '\n' + line;
-    }
-  }
-  return out;
-}
-function dtS2FieldBlock(label, valueNode) {
-  // Một trường: nhãn riêng + giá trị riêng (để đối chiếu từng giá trị).
-  const box = document.createElement('div');
-  box.style.cssText = 'margin:0 0 8px;padding:6px 8px;border:1px solid var(--line);border-radius:4px;';
+function dtS2FieldsCell(title) {
+  const col = document.createElement('div');
+  col.style.cssText = 'min-width:0;border:1px solid var(--line);border-radius:6px;padding:8px;';
   const h = document.createElement('div');
-  h.style.cssText = 'font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px;';
-  h.textContent = label;
-  const v = document.createElement('div');
-  v.style.cssText = 'font-size:13px;white-space:pre-wrap;word-break:break-word;';
-  v.append(valueNode);
-  box.append(h, v);
-  return box;
+  h.style.cssText = 'font-size:12px;font-weight:700;margin-bottom:6px;';
+  h.textContent = title;
+  const body = document.createElement('div');
+  body.style.cssText = 'font-size:13px;';
+  col.append(h, body);
+  return { col: col, body: body };
 }
-function dtS2RenderErnie(container, text, kws) {
+function dtS2RenderFieldGrid(container, fieldHan, fields, fieldStatus, draftId, srcLabel) {
+  // Dùng ĐÚNG dtFieldsRow của S1 (Hán | Việt từng trường) — đồng nhất dàn trang S1/S2.
+  // Trường model chưa dịch: viVal null/undefined/rỗng -> dtFieldsRow tự hiện "chưa có".
   container.replaceChildren();
-  for (const f of dtS2ParseFields(text)) {
-    container.append(dtS2FieldBlock(f.label, dtS2ErnieFrag(f.value, kws)));
+  const grid = document.createElement('div');
+  grid.className = 'split-grid';
+  for (const key of DT_FIELD_ORDER) {
+    const han = (fieldHan && fieldHan[key]) || '';
+    if (!han) continue;
+    const vi = fields ? fields[key] : null;
+    const st = fieldStatus ? fieldStatus[key] : null;
+    grid.appendChild(dtFieldsRow(DT_FIELD_LABELS[key], key, han, vi, st, draftId, srcLabel));
   }
+  container.append(grid);
 }
-function dtS2FillAlt(out, text, kws, ernieRaw) {
-  // Bản LLM: từng trường; màu so với ĐÚNG trường cùng nhãn của Ernie.
-  out.replaceChildren();
-  const ernieMap = new Map(dtS2ParseFields(ernieRaw || '').map(f => [f.label, f.value]));
-  for (const f of dtS2ParseFields(text)) {
-    const ev = ernieMap.get(f.label);
-    const node = (ev !== undefined) ? dtS2Paint(f.value, dtS2Compare(ev, f.value, kws)) : dtS2Paint(f.value, []);
-    out.append(dtS2FieldBlock(f.label, node));
-  }
-  const low = String(text || '').toLowerCase();
-  const missing = kws.filter(k => !low.includes(k.toLowerCase()));
-  if (!missing.length) return;
-  const wrap = document.createElement('div');
-  wrap.style.cssText = 'margin-top:8px;font-size:12px;';
-  const h = document.createElement('div');
-  h.textContent = 'Từ khóa Ernie không thấy trong bản này (tra lại ở S3):';
-  const chips = document.createElement('div');
-  chips.style.cssText = 'color:' + DT_S2_RED + ';';
-  chips.textContent = missing.join(' · ');
-  wrap.append(h, chips);
-  out.append(wrap);
-}
-async function dtFillAlt(draftId, cell, kws) {
+async function dtFillAlt(draftId, cell, fieldHan) {
   const out = cell.body;
   try {
     const r = await fetch(API + '/daoanh/api/admin/draft-alt?draft_id=' + encodeURIComponent(draftId) +
       '&llm=' + encodeURIComponent(cell.L.key), { headers: { 'X-Session-Token': token() } });
     const d = await r.json().catch(() => ({ ok: false }));
     if (d.ok && d.found) {
-      dtS2FillAlt(out, String(d.translation || ''), kws, cell.ernie);
-      cell.btn.disabled = true;
-      cell.btn.textContent = cell.L.label + ': đã có bản dịch';
+      const parsed = dtS2ParseAltJson(String(d.translation || ''));
+      dtS2RenderFieldGrid(out, fieldHan, parsed.fields, parsed.field_status, draftId,
+        'Hán: DILA/people · Việt: draft_alt #' + draftId + ' · ' + cell.L.key + ' (' + (d.model || '?') + ')');
     } else if (d.ok) {
-      out.textContent = 'Chưa có bản dịch ' + cell.L.label + '. Bấm nút bên dưới.';
+      dtS2RenderFieldGrid(out, fieldHan, {}, {}, draftId,
+        'Hán: DILA/people · Việt: chưa có bản dịch ' + cell.L.label + ' — bấm nút chạy lại bên dưới.');
     } else {
       out.textContent = 'Lỗi: ' + (d.error || 'lỗi');
     }
   } catch (e) { out.textContent = 'Lỗi: ' + e.message; }
 }
 async function dtRenderCompare() {
-  // S2: Ernie | Nemotron | Gemini | Groq. Mở S2 chỉ ĐỌC kết quả đã lưu; LLM chỉ chạy khi bấm.
-  // Có bản dịch thì nút bị khóa. Từ khóa Ernie: vàng = có trong bản LLM; đỏ = bản LLM không có (tra S3).
+  // S2 (cấu trúc lại 2026-12-03): Ernie | Nemotron | Gemini | Groq, mỗi cột hiển thị TỪNG TRƯỜNG
+  // Hán (field_han bản nháp v2) | Việt của đúng model đó — cùng dàn trang S1 (dtFieldsRow). Mở S2
+  // chỉ ĐỌC kết quả đã lưu (draft_alt); LLM chỉ chạy khi bấm nút (ở hàng chạy lại hoặc "Chạy nháp").
   const box = document.getElementById('dt-compare');
   if (!box) return;
   box.replaceChildren();
   if (!(dtLastDraft && dtCurrentId && dtLastDraft.id === dtCurrentId)) return;
   const p = dtLastDraft.item.payload || {};
   const draftId = dtLastDraft.item.id;
-  const kws = dtS2Keywords(p);
+  const fieldHan = p.field_han || {};
+  if (p.status !== 'ok' || !Object.keys(fieldHan).length) {
+    box.append(dtFieldsEmptyMsg('Chưa có bản nháp theo trường (fields v2) hợp lệ cho bản nháp #' + draftId +
+      ' — không thể so sánh theo trường. Bấm "Chạy nháp (thử)" ở trên để tạo bản nháp Ernie trước.'));
+    return;
+  }
   const grid = document.createElement('div');
   grid.style.cssText = 'display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;';
-  const mkCol = (title) => {
-    const c = document.createElement('div');
-    c.style.cssText = 'min-width:0;border:1px solid var(--line);border-radius:6px;padding:8px;';
-    const h = document.createElement('div');
-    h.style.cssText = 'font-size:12px;font-weight:700;margin-bottom:6px;';
-    h.textContent = title;
-    const b = document.createElement('div');
-    b.style.cssText = 'font-size:13px;white-space:pre-wrap;';
-    c.append(h, b);
-    return { col: c, body: b };
-  };
-  const E = mkCol('Ernie · bản nháp #' + draftId);
-  dtS2RenderErnie(E.body, String(p.draft_highlighted || p.draft_raw || ''), kws);
+  const E = dtS2FieldsCell('Ernie · bản nháp #' + draftId);
+  dtS2RenderFieldGrid(E.body, fieldHan, p.fields, p.field_status, draftId, undefined);
+  grid.append(E.col);
   const cells = {};
   for (const L of DT_S2_LLMS) {
-    const c = mkCol(L.label + ' · dịch cả đoạn');
+    const c = dtS2FieldsCell(L.label + ' · theo trường');
     c.body.textContent = 'Đang tải…';
-    const b = document.createElement('button');
-    b.className = 'btn'; b.style.marginTop = '8px'; b.textContent = L.btnText;
-    b.addEventListener('click', () => dtS2AltDraft(b, c.body, L.route, L.label));
-    c.col.append(b);
-    cells[L.key] = { col: c.col, body: c.body, btn: b, L: L, ernie: String(p.draft_raw || '') };
+    grid.append(c.col);
+    cells[L.key] = { col: c.col, body: c.body, L: L };
   }
-  grid.append(E.col, cells.nemotron.col, cells.gemini.col, cells.groq.col);
   box.append(grid);
+  box.append(dtRetryRow(cells));
   box.append(dtAltBatchBar());
-  await Promise.all(DT_S2_LLMS.map(L => dtFillAlt(draftId, cells[L.key], kws)));
+  await Promise.all(DT_S2_LLMS.map(L => dtFillAlt(draftId, cells[L.key], fieldHan)));
 }
+/* Hàng 4 nút "chạy lại" ngay trên ô "Chạy lô", canh đúng 4 cột Ernie|Nemotron|Gemini|Groq (Admin
+   chốt 2026-12-03) — dùng khi một model lỗi trong lần "Chạy nháp (thử)" và cần chạy lại riêng
+   đúng model đó, không phải chạy lại cả 4. */
+function dtRetryRow(cells) {
+  const row = document.createElement('div');
+  row.style.cssText = 'display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:10px;';
+  const mkBtn = (label, onClick) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn'; b.style.width = '100%';
+    b.textContent = label;
+    b.addEventListener('click', () => onClick(b));
+    return b;
+  };
+  row.append(mkBtn('Ernie: chạy lại', (b) => dtRetryErnie(b)));
+  for (const L of DT_S2_LLMS) {
+    const cell = cells[L.key];
+    row.append(mkBtn(L.label + ': chạy lại', (b) => dtS2AltDraft(b, cell.body, L.route, L.label)));
+  }
+  return row;
+}
+async function dtRetryErnie(btn) {
+  // Chạy lại riêng Ernie (openrouter-trial) — không đụng Nemotron/Gemini/Groq. Đúng 1 lần gọi model.
+  if (!dtCurrentId) return;
+  const id = dtCurrentId;
+  btn.disabled = true;
+  btn.textContent = 'Ernie: đang chạy…';
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/openrouter-trial/' + encodeURIComponent(id), {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() }
+    });
+    const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+    btn.textContent = d.ok ? ('Ernie: đã chạy lại (status=' + (d.status || '?') + ')') : ('Lỗi: ' + (d.error || 'lỗi'));
+    await dtLoadDraft(id); // nạp lại dtLastDraft + dtRenderS3() (bao gồm dtRenderCompare())
+  } catch (e) {
+    btn.textContent = 'Lỗi: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+/* Admin chốt 2026-12-03 (bổ sung lần 2): "Chạy lô" hợp nhất — thay 2 nút riêng "Lô Gemini"/
+   "Lô Groq" bằng 1 nút. Mỗi lần bấm: lấy N ID (5–20) còn thiếu ít nhất 1 trong 3 model
+   (GET alt-candidates?llm=all), với MỖI ID: nạp bản Ernie v2 đã lưu lên S2 (dtLoadDraft, không
+   tạo bản Ernie mới), rồi dịch TUẦN TỰ đúng các model còn thiếu của ID đó (Nemotron → Gemini →
+   Groq); model nào lỗi ghi log rồi dịch tiếp model sau (không dừng cả ID); model đã có draft_alt
+   (không nằm trong 'missing') thì bỏ qua, không gọi lại. Dịch xong ID nào, cột tương ứng hiện
+   ngay (dtRenderCompare). ID nào lỗi khi tải (vd mất mạng) thì ghi log, bỏ qua, chạy tiếp ID sau
+   — không dừng cả lô. KHÔNG retry 429/413 (giữ nguyên ở backend _s2_fields_draft). */
+const DT_S2_ROUTE_BY_KEY = Object.fromEntries(DT_S2_LLMS.map(L => [L.key, L]));
 function dtAltBatchBar() {
   const bar = document.createElement('div');
   bar.style.cssText = 'margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;';
-  bar.innerHTML = '';
   const lbl = document.createElement('span');
   lbl.style.cssText = 'font-size:13px;';
-  lbl.textContent = 'Chạy lô (5–20 ID):';
+  lbl.textContent = 'Chạy lô (5–20 ID · Nemotron+Gemini+Groq theo trường):';
   const inp = document.createElement('input');
   inp.type = 'number'; inp.min = '5'; inp.max = '20'; inp.value = '5';
   inp.style.cssText = 'width:70px;'; inp.id = 'dt-alt-n';
-  const bg = document.createElement('button'); bg.className = 'btn'; bg.textContent = 'Lô Gemini';
-  bg.addEventListener('click', () => dtAltBatch('gemini', 'gemini-draft', bg));
-  const bh = document.createElement('button'); bh.className = 'btn'; bh.textContent = 'Lô Groq';
-  bh.addEventListener('click', () => dtAltBatch('groq', 'groq-draft', bh));
+  const ba = document.createElement('button'); ba.className = 'btn'; ba.textContent = 'Chạy lô';
+  ba.addEventListener('click', () => dtAltBatch(ba));
   const log = document.createElement('pre');
   log.id = 'dt-alt-log';
   log.style.cssText = 'width:100%;white-space:pre-wrap;font-size:12px;max-height:160px;overflow:auto;margin:0;';
-  bar.append(lbl, inp, bg, bh, log);
+  bar.append(lbl, inp, ba, log);
   return bar;
 }
 function dtAltLog(msg) {
   const el = document.getElementById('dt-alt-log');
   if (el) { el.textContent += msg + '\n'; el.scrollTop = el.scrollHeight; }
 }
-async function dtAltBatch(llm, route, btn) {
-  // Lô tuần tự: lấy N ID chưa có bản dịch llm, gọi từng ID (1 lần/ID), dừng ngay khi lỗi.
+async function dtAltBatch(btn) {
   const n = Math.max(5, Math.min(20, parseInt((document.getElementById('dt-alt-n') || {}).value, 10) || 5));
   btn.disabled = true;
-  dtAltLog('--- Lô ' + llm + ': ' + n + ' ID ---');
+  dtAltLog('--- Chạy lô: ' + n + ' ID (Nemotron+Gemini+Groq theo trường) ---');
   try {
-    const c = await (await fetch(API + '/daoanh/api/admin/alt-candidates?llm=' + llm + '&limit=' + n,
+    const c = await (await fetch(API + '/daoanh/api/admin/alt-candidates?llm=all&limit=' + n,
       { headers: { 'X-Session-Token': token() } })).json();
     if (!c.ok) { dtAltLog('Lỗi lấy danh sách: ' + (c.error || '')); return; }
-    if (!c.items.length) { dtAltLog('Không còn ID nào chưa có bản dịch ' + llm + '.'); return; }
+    if (!c.items.length) { dtAltLog('Không còn ID nào thiếu bản dịch Nemotron/Gemini/Groq.'); return; }
     for (const it of c.items) {
-      dtAltLog('Đang dịch ' + it.person_id + ' (bản nháp #' + it.draft_id + ')…');
-      const r = await fetch(API + '/daoanh/api/admin/' + route, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
-        body: JSON.stringify({ draft_id: it.draft_id })
-      });
-      const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
-      if (!d.ok) { dtAltLog('DỪNG: ' + (d.error || 'lỗi') + ' tại ' + it.person_id + '.'); break; }
-      dtAltLog('OK ' + it.person_id);
-      await new Promise(res => setTimeout(res, 2000));
+      dtAltLog('--- ' + it.person_id + ' (bản nháp #' + it.draft_id + ') — thiếu: ' + it.missing.join(', ') + ' ---');
+      try {
+        dtCurrentId = it.person_id;
+        dtUpdateRunButton();
+        await dtLoadDraft(it.person_id); // nạp bản Ernie v2 đã lưu lên S2 (không tạo bản Ernie mới)
+      } catch (e) {
+        dtAltLog('Lỗi tải bản nháp ' + it.person_id + ': ' + e.message + ' — bỏ qua ID này.');
+        continue;
+      }
+      for (const prov of it.missing) {
+        const L = DT_S2_ROUTE_BY_KEY[prov];
+        if (!L) continue;
+        try {
+          const r = await fetch(API + '/daoanh/api/admin/' + L.route, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
+            body: JSON.stringify({ draft_id: it.draft_id })
+          });
+          const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+          dtAltLog((d.ok ? 'OK ' : 'Lỗi ') + it.person_id + ' · ' + L.label + (d.ok ? '' : ': ' + (d.error || 'lỗi')));
+        } catch (e) {
+          dtAltLog('Lỗi ' + it.person_id + ' · ' + L.label + ': ' + e.message);
+        }
+        await new Promise(res => setTimeout(res, 1500));
+      }
+      await dtRenderCompare(); // hiện kết quả của ID này lên đúng cột trước khi qua ID sau
     }
     dtAltLog('Kết thúc lô.');
   } catch (e) { dtAltLog('Lỗi: ' + e.message); }
-  finally { btn.disabled = false; await dtRenderCompare(); }
+  finally { btn.disabled = false; }
 }
 async function dtLoadAlt(draftId, llm, outEl, emptyMsg) {
   try {
@@ -2775,27 +2731,57 @@ async function dtStatsLoad() {
   } catch (e) { box.textContent = 'Lỗi: ' + e.message; }
 }
 async function dtRunDraft() {
-  // Không chạy khi chưa được duyệt. Chỉ một ID, không vòng lặp.
+  // Admin chốt 2026-12-03: 1 lần bấm = dịch đúng 1 lần cho CẢ 4 LLM, tuần tự Ernie → Nemotron →
+  // Gemini → Groq. Model nào lỗi thì ghi vào dt-run-reason và chạy tiếp model sau (không dừng cả
+  // chuỗi) — chỉ 429/quota của Ernie dừng ngay (giữ nguyên hành vi cũ, Ernie là bước TẠO bản nháp
+  // v2, không tạo được thì không có draft_id cho 3 model sau). KHÔNG đổi DT_RUN_APPROVED; chỉ một
+  // ID, không vòng lặp qua nhiều ID (đó là việc của "Chạy lô").
   if (!DT_RUN_APPROVED || !dtCurrentId) return;
+  const id = dtCurrentId;
   const b = document.getElementById('dt-run-btn');
-  b.disabled = true;
+  const reason = document.getElementById('dt-run-reason');
+  b.dataset.running = '1';
+  dtUpdateRunButton();
+  const log = [];
   try {
-    const r = await fetch(API + '/daoanh/api/admin/openrouter-trial/' + encodeURIComponent(dtCurrentId), {
+    const r = await fetch(API + '/daoanh/api/admin/openrouter-trial/' + encodeURIComponent(id), {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() }
     });
     const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
     const errTxt = String(d.error || '') + ' ' + String(d.codes || '');
     if (r.status === 429 || /quota|rate.?limit|429/i.test(errTxt)) {
-      // Dừng ngay, không thử lại. Báo điều phối.
-      document.getElementById('dt-run-reason').textContent = 'Dừng: gặp 429 hoặc hết quota. Không thử lại tự động. Báo điều phối.';
+      reason.textContent = 'Dừng: Ernie gặp 429 hoặc hết quota. Không thử lại tự động. Báo điều phối.';
       return;
     }
-    // Hiển thị đúng trạng thái server trả về (status/reason), không gộp thành "ok".
-    const outTxt = d.ok ? ('status=' + (d.status || '?') + (d.reason ? ' · lý do: ' + d.reason : '') + (d.verdict ? ' · verdict=' + d.verdict : '')) : ('Lỗi: ' + (d.error || 'lỗi'));
-    document.getElementById('dt-run-reason').textContent = 'Kết quả: ' + outTxt;
-    dtLoadDraft(dtCurrentId);
+    log.push('Ernie: ' + (d.ok
+      ? ('status=' + (d.status || '?') + (d.reason ? ' · lý do: ' + d.reason : '') + (d.verdict ? ' · verdict=' + d.verdict : ''))
+      : ('Lỗi: ' + (d.error || 'lỗi'))));
+    await dtLoadDraft(id); // nạp lại dtLastDraft — draft_id mới nếu Ernie vừa tạo được
+    const draftId = (dtLastDraft && dtLastDraft.id === id && dtLastDraft.item) ? dtLastDraft.item.id : null;
+    if (draftId) {
+      for (const L of DT_S2_LLMS) {
+        try {
+          const rr = await fetch(API + '/daoanh/api/admin/' + L.route, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() },
+            body: JSON.stringify({ draft_id: draftId })
+          });
+          const dd = await rr.json().catch(() => ({ ok: false, error: 'HTTP ' + rr.status }));
+          log.push(L.label + ': ' + (dd.ok ? 'OK' : ('Lỗi: ' + (dd.error || 'lỗi'))));
+        } catch (e) {
+          log.push(L.label + ': Lỗi: ' + e.message);
+        }
+      }
+    } else {
+      log.push('Nemotron/Gemini/Groq: bỏ qua — Ernie chưa tạo được bản nháp theo trường (fields v2) để dịch tiếp.');
+    }
+    reason.textContent = 'Kết quả (' + id + '): ' + log.join(' · ');
+    await dtRenderCompare();
+    dtRenderS3();
   } catch (e) {
-    document.getElementById('dt-run-reason').textContent = 'Lỗi: ' + e.message;
+    reason.textContent = 'Lỗi: ' + e.message;
+  } finally {
+    delete b.dataset.running;
+    dtUpdateRunButton();
   }
 }
 /* ── Khối duyệt (B7/B9). Chỉ ghi khi Admin bấm; mọi ghi qua endpoint đã xác thực (server lấy decided_by).
