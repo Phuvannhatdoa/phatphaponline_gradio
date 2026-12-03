@@ -25,8 +25,8 @@ SRC = '馬祖道一示眾，行思在焉。'
 def make_db(glossary_rows, rules_rows):
     conn = sqlite3.connect(':memory:')
     conn.row_factory = sqlite3.Row
-    conn.execute('CREATE TABLE people (id TEXT PRIMARY KEY, name_zh TEXT, bio TEXT)')
-    conn.execute("INSERT INTO people VALUES ('A003623', '道一', '')")
+    conn.execute('CREATE TABLE people (id TEXT PRIMARY KEY, name_zh TEXT, bio TEXT, dynasty TEXT)')
+    conn.execute("INSERT INTO people VALUES ('A003623', '道一', '', '')")
     conn.execute('CREATE TABLE translation_glossary (id INTEGER PRIMARY KEY, term_zh TEXT, '
                  'term_vi TEXT, is_locked INTEGER DEFAULT 1)')
     conn.executemany('INSERT INTO translation_glossary (term_zh, term_vi, is_locked) VALUES (?,?,?)',
@@ -34,6 +34,8 @@ def make_db(glossary_rows, rules_rows):
     conn.execute('CREATE TABLE translation_rules (rule_code TEXT, rule_type TEXT, description TEXT, '
                  'rule_text TEXT, status TEXT, priority INTEGER)')
     conn.executemany('INSERT INTO translation_rules VALUES (?,?,?,?,?,?)', rules_rows)
+    conn.execute('CREATE TABLE name_vi_map (name_zh TEXT, name_vi TEXT, name_vi_final TEXT, '
+                 'approved_by TEXT)')
     conn.execute('CREATE TABLE translation_cache (id INTEGER PRIMARY KEY, x TEXT)')
     conn.execute('CREATE TABLE translation_runs (id INTEGER PRIMARY KEY, x TEXT)')
     return conn
