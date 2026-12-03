@@ -2242,7 +2242,9 @@ function dtS2RenderFieldGrid(container, fieldHan, fields, fieldStatus, draftId, 
   container.replaceChildren();
   const wrap = document.createElement('div');
   if (showHan !== false) wrap.className = 'split-grid';
-  for (const key of DT_FIELD_ORDER) {
+  // S2 (Admin chốt 2026-12-03): Tiểu sử đặt ngay dưới Thầy. Chỉ đổi thứ tự S2; S1 giữ DT_FIELD_ORDER.
+  const S2_FIELD_ORDER = ['name', 'dynasty', 'alt_names', 'teachers', 'bio', 'students', 'listbibl', 'works'];
+  for (const key of S2_FIELD_ORDER) {
     const han = (fieldHan && fieldHan[key]) || '';
     if (!han) continue;
     const vi = fields ? fields[key] : null;
