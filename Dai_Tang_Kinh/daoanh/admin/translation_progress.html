@@ -2441,9 +2441,16 @@ async function dtAltBatch(btn) {
         }
       }
     }
-    if (dtAltStop) dtAltLog('Đã dừng theo yêu cầu. Còn ' + todo.size + ' ID chưa đủ.');
-    else if (todo.size) dtAltLog('Hết ' + DT_ALT_MAX_ROUNDS + ' lượt, còn ' + todo.size + ' ID chưa đủ: ' + [...todo.keys()].join(', '));
-    else dtAltLog('Hoàn tất: mọi ID trong lô đã đủ Nemotron/Gemini/Groq.');
+    if (dtAltStop) {
+      dtAltLog('Đã dừng theo yêu cầu. Còn ' + todo.size + ' ID chưa đủ.');
+      psNotifyDone('Chạy lô: đã dừng (chưa xong)', 'Còn ' + todo.size + ' ID chưa đủ bản nháp. Chưa báo Done.');
+    } else if (todo.size) {
+      dtAltLog('Hết ' + DT_ALT_MAX_ROUNDS + ' lượt, còn ' + todo.size + ' ID chưa đủ: ' + [...todo.keys()].join(', '));
+      psNotifyDone('Chạy lô: chưa xong', 'Hết ' + DT_ALT_MAX_ROUNDS + ' lượt, còn ' + todo.size + ' ID chưa đủ. Chưa báo Done.');
+    } else {
+      dtAltLog('Hoàn tất: mọi ID trong lô đã đủ Nemotron/Gemini/Groq.');
+      psNotifyDone('Chạy lô: Done', 'Lô ' + n + ' ID đã đủ bản nháp Nemotron/Gemini/Groq. Vào S2 đối chiếu.');
+    }
   } catch (e) { dtAltLog('Lỗi: ' + e.message); }
   finally {
     btn.dataset.running = '0';
