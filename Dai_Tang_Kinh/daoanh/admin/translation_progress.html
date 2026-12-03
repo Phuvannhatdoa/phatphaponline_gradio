@@ -2207,20 +2207,53 @@ function dtS2FieldsCell(title) {
   col.append(h, body);
   return { col: col, body: body };
 }
-function dtS2RenderFieldGrid(container, fieldHan, fields, fieldStatus, draftId, srcLabel) {
-  // Dùng ĐÚNG dtFieldsRow của S1 (Hán | Việt từng trường) — đồng nhất dàn trang S1/S2.
-  // Trường model chưa dịch: viVal null/undefined/rỗng -> dtFieldsRow tự hiện "chưa có".
+function dtS2ViOnlyRow(label, key, viVal, status, draftId, srcText) {
+  // Admin chốt 2026-12-03: Nemotron/Gemini/Groq CHỈ hiện Việt (không lặp cột Hán) để tiết kiệm chỗ.
+  // Cùng thứ tự trường với Ernie (nhờ lọc theo fieldHan) nên đọc đối chiếu được từng dòng.
+  const row = document.createElement('div');
+  row.className = 'split-cell split-cell-vi';
+  row.style.cssText = 'padding:6px 0;border-bottom:1px solid var(--line);';
+  const l = document.createElement('div'); l.className = 'fl'; l.textContent = label;
+  row.appendChild(l);
+  const hasVi = viVal !== null && viVal !== undefined && String(viVal).trim() !== '';
+  const v = document.createElement('div');
+  v.className = 'fv' + (hasVi ? '' : ' empty');
+  v.textContent = hasVi ? String(viVal) : 'chưa có';
+  row.appendChild(v);
+  const meta = DT_FIELD_STATUS_META[status];
+  if (meta) {
+    const b = document.createElement('span');
+    b.className = 'badge';
+    b.style.cssText = meta.css + ';margin-top:4px;display:inline-block';
+    b.textContent = meta.text;
+    row.appendChild(document.createElement('br'));
+    row.appendChild(b);
+  }
+  const s = document.createElement('div');
+  s.className = 'dt-src';
+  s.textContent = srcText || ('Việt: draft_alt #' + draftId + ' · fields.' + key);
+  row.appendChild(s);
+  return row;
+}
+function dtS2RenderFieldGrid(container, fieldHan, fields, fieldStatus, draftId, srcLabel, showHan) {
+  // Ernie (showHan=true): dùng ĐÚNG dtFieldsRow của S1 (Hán | Việt từng trường).
+  // Nemotron/Gemini/Groq (showHan=false): chỉ cột Việt, cùng danh sách trường theo fieldHan.
+  // Trường model chưa dịch: viVal null/undefined/rỗng -> hiện "chưa có".
   container.replaceChildren();
-  const grid = document.createElement('div');
-  grid.className = 'split-grid';
+  const wrap = document.createElement('div');
+  if (showHan !== false) wrap.className = 'split-grid';
   for (const key of DT_FIELD_ORDER) {
     const han = (fieldHan && fieldHan[key]) || '';
     if (!han) continue;
     const vi = fields ? fields[key] : null;
     const st = fieldStatus ? fieldStatus[key] : null;
-    grid.appendChild(dtFieldsRow(DT_FIELD_LABELS[key], key, han, vi, st, draftId, srcLabel));
+    if (showHan !== false) {
+      wrap.appendChild(dtFieldsRow(DT_FIELD_LABELS[key], key, han, vi, st, draftId, srcLabel));
+    } else {
+      wrap.appendChild(dtS2ViOnlyRow(DT_FIELD_LABELS[key], key, vi, st, draftId, srcLabel));
+    }
   }
-  container.append(grid);
+  container.append(wrap);
 }
 async function dtFillAlt(draftId, cell, fieldHan) {
   const out = cell.body;
@@ -2231,10 +2264,10 @@ async function dtFillAlt(draftId, cell, fieldHan) {
     if (d.ok && d.found) {
       const parsed = dtS2ParseAltJson(String(d.translation || ''));
       dtS2RenderFieldGrid(out, fieldHan, parsed.fields, parsed.field_status, draftId,
-        'Hán: DILA/people · Việt: draft_alt #' + draftId + ' · ' + cell.L.key + ' (' + (d.model || '?') + ')');
+        'Việt: draft_alt #' + draftId + ' · ' + cell.L.key + ' (' + (d.model || '?') + ')', false);
     } else if (d.ok) {
       dtS2RenderFieldGrid(out, fieldHan, {}, {}, draftId,
-        'Hán: DILA/people · Việt: chưa có bản dịch ' + cell.L.label + ' — bấm nút chạy lại bên dưới.');
+        'Việt: chưa có bản dịch ' + cell.L.label + ' — bấm nút chạy lại bên dưới.', false);
     } else {
       out.textContent = 'Lỗi: ' + (d.error || 'lỗi');
     }
