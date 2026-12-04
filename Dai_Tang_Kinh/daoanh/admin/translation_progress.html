@@ -1995,10 +1995,19 @@ async function dtLoadDraft(id) {
     view.append(body);
     const flags = document.createElement('div');
     flags.style.cssText = 'font-size:12px;margin-top:6px;color:var(--muted);white-space:pre-wrap;';
-    const fl = (p.flags || []).map(f => f.han + ' → ' + f.vi);
+    // Chữ Hán chưa xác minh được tô VÀNG (cùng kiểu dtS2Mark) để Admin thấy ngay từ nào cần duyệt.
+    const fl = p.flags || [];
+    flags.append('Thuật ngữ chưa xác minh (' + fl.length + '): ');
+    if (!fl.length) flags.append('—');
+    fl.forEach((f, i) => {
+      if (i) flags.append(' · ');
+      const m = document.createElement('mark');
+      m.textContent = f.han;
+      m.style.cssText = 'background:#fde68a;color:#111;border-radius:2px;padding:0 2px;';
+      flags.append(m, ' → ' + f.vi);
+    });
     const amb = Object.entries(p.ambiguous || {}).map(([k, v]) => k + ' → ' + (Array.isArray(v) ? v.join(' | ') : String(v)));
-    flags.textContent = 'Thuật ngữ chưa xác minh (' + fl.length + '): ' + (fl.join(' · ') || '—') +
-      (amb.length ? '\nMơ hồ (' + amb.length + '): ' + amb.join(' · ') : '');
+    if (amb.length) flags.append('\nMơ hồ (' + amb.length + '): ' + amb.join(' · '));
     view.append(flags);
   } catch (e) {
     view.textContent = 'Lỗi tải bản nháp: ' + e.message;
@@ -2223,13 +2232,14 @@ function dtS2SlotCell() {
 }
 // Ghi nội dung 1 ô trường. hanVal === undefined -> không hiện dòng Hán (model chỉ hiện Việt).
 // viVal rỗng -> "chưa có".
-function dtS2FillSlot(slot, label, hanVal, viVal, status, srcText) {
+function dtS2FillSlot(slot, label, hanVal, viVal, status, srcText, marks) {
   slot.replaceChildren();
   const l = document.createElement('div'); l.className = 'fl'; l.textContent = label; slot.append(l);
   if (hanVal !== undefined) {
+    // marks: các chuỗi Hán chưa xác minh trong bản nháp -> tô vàng ngay trong ô Hán.
     const z = document.createElement('div');
     z.className = 'fv dt-zh' + (hanVal ? '' : ' empty');
-    z.textContent = hanVal || '(trống)';
+    z.replaceChildren(dtS2Mark(hanVal || '(trống)', marks || []));
     slot.append(z);
   }
   const hasVi = viVal !== null && viVal !== undefined && String(viVal).trim() !== '';
@@ -2308,10 +2318,12 @@ async function dtRenderCompare() {
     cells[L.key] = { col: c.col, body: c.body, L: L, slots: {} };
   }
   // Mỗi trường = đúng 4 ô (Ernie + 3 model) nằm liên tiếp => cùng trường luôn thẳng hàng.
+  const flaggedHan = (p.flags || []).map(f => f.han).filter(Boolean);
   for (const key of keys) {
     const es = dtS2SlotCell();
     dtS2FillSlot(es, DT_FIELD_LABELS[key], fieldHan[key], p.fields ? p.fields[key] : null,
-      p.field_status ? p.field_status[key] : null, 'Hán: DILA/people · Việt: openrouter_draft #' + draftId + ' · fields.' + key);
+      p.field_status ? p.field_status[key] : null, 'Hán: DILA/people · Việt: openrouter_draft #' + draftId + ' · fields.' + key,
+      flaggedHan);
     grid.append(es);
     for (const L of DT_S2_LLMS) {
       const s = dtS2SlotCell();
