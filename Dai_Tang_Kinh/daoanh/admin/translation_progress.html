@@ -2230,18 +2230,19 @@ function dtS2SlotCell() {
   d.style.cssText = 'min-width:0;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:13px;';
   return d;
 }
-// Ghi nội dung 1 ô trường. hanVal === undefined -> không hiện dòng Hán (model chỉ hiện Việt).
-// viVal rỗng -> "chưa có".
-function dtS2FillSlot(slot, label, hanVal, viVal, status, srcText, marks) {
+// Ô HÁN của một trường (chỉ Ernie có). marks: chuỗi Hán chưa xác minh -> tô vàng.
+function dtS2FillHan(slot, label, hanVal, marks) {
   slot.replaceChildren();
   const l = document.createElement('div'); l.className = 'fl'; l.textContent = label; slot.append(l);
-  if (hanVal !== undefined) {
-    // marks: các chuỗi Hán chưa xác minh trong bản nháp -> tô vàng ngay trong ô Hán.
-    const z = document.createElement('div');
-    z.className = 'fv dt-zh' + (hanVal ? '' : ' empty');
-    z.replaceChildren(dtS2Mark(hanVal || '(trống)', marks || []));
-    slot.append(z);
-  }
+  const z = document.createElement('div');
+  z.className = 'fv dt-zh' + (hanVal ? '' : ' empty');
+  z.replaceChildren(dtS2Mark(hanVal || '(trống)', marks || []));
+  slot.append(z);
+}
+// Ô VIỆT của một trường. viVal rỗng -> "chưa có".
+function dtS2FillSlot(slot, label, viVal, status, srcText) {
+  slot.replaceChildren();
+  const l = document.createElement('div'); l.className = 'fl'; l.textContent = label; slot.append(l);
   const hasVi = viVal !== null && viVal !== undefined && String(viVal).trim() !== '';
   const v = document.createElement('div');
   v.className = 'fv' + (hasVi ? '' : ' empty');
@@ -2268,7 +2269,7 @@ async function dtFillAlt(draftId, cell, fieldHan) {
   const keys = DT_S2_FIELD_ORDER.filter(k => fieldHan[k]);
   const setAll = (fields, fstatus, src) => {
     for (const key of keys) {
-      dtS2FillSlot(cell.slots[key], DT_FIELD_LABELS[key], undefined, fields[key], fstatus[key], src + ' · fields.' + key);
+      dtS2FillSlot(cell.slots[key], DT_FIELD_LABELS[key], fields[key], fstatus[key], src + ' · fields.' + key);
     }
   };
   try {
@@ -2317,17 +2318,21 @@ async function dtRenderCompare() {
     grid.append(c.col);
     cells[L.key] = { col: c.col, body: c.body, L: L, slots: {} };
   }
-  // Mỗi trường = đúng 4 ô (Ernie + 3 model) nằm liên tiếp => cùng trường luôn thẳng hàng.
+  // Mỗi trường = 2 hàng ngang: hàng HÁN (chỉ Ernie có chữ Hán, 3 model để trống) rồi hàng VIỆT
+  // (4 cột). Nhờ vậy phần Việt của mọi cột luôn nằm cùng một hàng để đối chiếu.
   const flaggedHan = (p.flags || []).map(f => f.han).filter(Boolean);
   for (const key of keys) {
-    const es = dtS2SlotCell();
-    dtS2FillSlot(es, DT_FIELD_LABELS[key], fieldHan[key], p.fields ? p.fields[key] : null,
-      p.field_status ? p.field_status[key] : null, 'Hán: DILA/people · Việt: openrouter_draft #' + draftId + ' · fields.' + key,
-      flaggedHan);
-    grid.append(es);
+    const hanCell = dtS2SlotCell();
+    dtS2FillHan(hanCell, DT_FIELD_LABELS[key], fieldHan[key], flaggedHan);
+    grid.append(hanCell);
+    for (let i = 0; i < DT_S2_LLMS.length; i++) grid.append(dtS2SlotCell());
+    const viCell = dtS2SlotCell();
+    dtS2FillSlot(viCell, DT_FIELD_LABELS[key], p.fields ? p.fields[key] : null,
+      p.field_status ? p.field_status[key] : null, 'Việt: openrouter_draft #' + draftId + ' · fields.' + key);
+    grid.append(viCell);
     for (const L of DT_S2_LLMS) {
       const s = dtS2SlotCell();
-      dtS2FillSlot(s, DT_FIELD_LABELS[key], undefined, '…', null, null);
+      dtS2FillSlot(s, DT_FIELD_LABELS[key], '…', null, null);
       grid.append(s);
       cells[L.key].slots[key] = s;
     }
