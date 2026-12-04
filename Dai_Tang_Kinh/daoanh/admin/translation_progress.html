@@ -2165,7 +2165,7 @@ const DT_S2_LLMS = [
   { key: 'gemini', label: 'Gemini', route: 'gemini-draft', btnText: 'Gemini: dịch theo trường',
     backup: { provider: 'gemini-mistral', label: 'Mistral' } },
   { key: 'groq', label: 'Groq', route: 'groq-draft', btnText: 'Groq: dịch theo trường',
-    backup: { provider: 'groq-opencode', label: 'OpenCode Zen' } }
+    backup: { provider: 'groq-cohere', label: 'Cohere' } }
 ];
 const DT_BACKUP_ROUTE = 'backup-fields-draft';
 function dtIsQuotaError(msg) { return /429|quota|hết quota/i.test(String(msg || '')); }
