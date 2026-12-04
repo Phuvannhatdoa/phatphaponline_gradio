@@ -25257,11 +25257,11 @@ def _s2_urlopen_json(req, timeout, provider):
 #   ('nemotron-nvidia:', 'groq-cohere:', 'gemini-mistral:') để không lẫn với bản chính.
 # Model lấy từ .env (không đoán tên model): NVIDIA_NEMOTRON_MODEL, COHERE_MODEL, MISTRAL_MODEL.
 _S2_BACKUP_CFG = {
-    # Nemotron 3.5 là model suy luận: nếu bật suy luận, toàn bộ max_tokens bị dùng cho reasoning và
-    # content rỗng (đã đo 2026-12-04). Tắt suy luận bằng chat_template_kwargs.
+    # Chọn model KHÔNG suy luận (đo 2026-12-04): nemotron-3.5-lightning-30b-a3b là model suy luận,
+    # toàn bộ max_tokens bị dùng cho reasoning nên content rỗng. Dùng nvidia/nemotron-3.5-bolt-e4b
+    # (reasoning_tokens=0, trả bản dịch tiếng Việt trực tiếp).
     'nemotron-nvidia': {'label': 'NVIDIA', 'key_env': 'NVIDIA_API_KEY', 'model_env': 'NVIDIA_NEMOTRON_MODEL',
-                        'url': 'https://integrate.api.nvidia.com/v1/chat/completions',
-                        'extra': {'chat_template_kwargs': {'enable_thinking': False}}},
+                        'url': 'https://integrate.api.nvidia.com/v1/chat/completions'},
     'groq-cohere': {'label': 'Cohere', 'key_env': 'COHERE_API_KEY', 'model_env': 'COHERE_MODEL',
                       'url': 'https://api.cohere.ai/compatibility/v1/chat/completions'},
     'gemini-mistral': {'label': 'Mistral', 'key_env': 'MISTRAL_API_KEY', 'model_env': 'MISTRAL_MODEL',
