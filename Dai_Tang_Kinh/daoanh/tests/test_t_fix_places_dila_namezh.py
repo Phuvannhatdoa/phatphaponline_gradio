@@ -47,6 +47,18 @@ class FixTest(unittest.TestCase):
         self.assertIn('PL4', reasons)  # không có XML
         c.close()
 
+    def test_non_han_primary_is_skipped(self):
+        c = sqlite3.connect(self.db)
+        xml_lat = ('<place xmlns="http://www.tei-c.org/ns/1.0" xml:id="PL5">'
+                   '<placeName xml:lang="sa-Latn">Bāxtriš</placeName>'
+                   '<placeName type="alternative" xml:lang="zho-Hant">藍氏</placeName></place>')
+        c.execute("INSERT INTO places_dila VALUES ('PL5','B','藍氏',?)", (xml_lat,))
+        c.commit()
+        changes, skipped = fx.plan(c)
+        self.assertNotIn('PL5', [x['id'] for x in changes])
+        self.assertIn('PL5', [s['id'] for s in skipped])
+        c.close()
+
     def test_dry_run_writes_nothing(self):
         fx.main(['--db', self.db, '--outdir', self.tmp])
         c = sqlite3.connect(self.db)

@@ -15,9 +15,13 @@ import argparse
 import datetime
 import json
 import os
+import re
 import sqlite3
 import sys
 import xml.etree.ElementTree as ET
+
+# Chữ Hán (CJK Unified Ideographs). Tên chính không có chữ Hán (Latinh, kana) thì không sửa.
+HAN_RE = re.compile(r'[一-鿿㐀-䶿]')
 
 
 def primary_name(raw_xml):
@@ -45,6 +49,9 @@ def plan(conn):
             continue
         if '&' in new:
             skipped.append({'id': pid, 'reason': 'tên chính còn thực thể HTML: ' + new})
+            continue
+        if not HAN_RE.search(new):
+            skipped.append({'id': pid, 'reason': 'tên chính không phải chữ Hán: ' + new})
             continue
         if (name_zh or '') == new:
             continue
