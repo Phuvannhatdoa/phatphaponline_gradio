@@ -25253,18 +25253,18 @@ def _s2_urlopen_json(req, timeout, provider):
 
 
 # Model DỰ PHÒNG khi model chính hết quota (Admin chốt 2026-12-03):
-#   nemotron → NVIDIA API · groq → Cerebras · gemini → Mistral. Khóa lưu draft_alt có tiền tố riêng
-#   ('nemotron-nvidia:', 'groq-cerebras:', 'gemini-mistral:') để không lẫn với bản chính.
-# Model lấy từ .env (không đoán tên model): NVIDIA_NEMOTRON_MODEL, CEREBRAS_MODEL, MISTRAL_MODEL.
+#   nemotron → NVIDIA API · groq → Cohere · gemini → Mistral. Khóa lưu draft_alt có tiền tố riêng
+#   ('nemotron-nvidia:', 'groq-cohere:', 'gemini-mistral:') để không lẫn với bản chính.
+# Model lấy từ .env (không đoán tên model): NVIDIA_NEMOTRON_MODEL, COHERE_MODEL, MISTRAL_MODEL.
 _S2_BACKUP_CFG = {
     'nemotron-nvidia': {'label': 'NVIDIA', 'key_env': 'NVIDIA_API_KEY', 'model_env': 'NVIDIA_NEMOTRON_MODEL',
                         'url': 'https://integrate.api.nvidia.com/v1/chat/completions'},
-    'groq-cerebras': {'label': 'Cerebras', 'key_env': 'CEREBRAS_API_KEY', 'model_env': 'CEREBRAS_MODEL',
-                      'url': 'https://api.cerebras.ai/v1/chat/completions'},
+    'groq-cohere': {'label': 'Cohere', 'key_env': 'COHERE_API_KEY', 'model_env': 'COHERE_MODEL',
+                      'url': 'https://api.cohere.ai/compatibility/v1/chat/completions'},
     'gemini-mistral': {'label': 'Mistral', 'key_env': 'MISTRAL_API_KEY', 'model_env': 'MISTRAL_MODEL',
                        'url': 'https://api.mistral.ai/v1/chat/completions'},
 }
-_S2_BACKUP_OF = {'nemotron': 'nemotron-nvidia', 'groq': 'groq-cerebras', 'gemini': 'gemini-mistral'}
+_S2_BACKUP_OF = {'nemotron': 'nemotron-nvidia', 'groq': 'groq-cohere', 'gemini': 'gemini-mistral'}
 
 
 def _s2_openai_compat_chat(url, key, model_name, prompt, provider):
@@ -25476,7 +25476,7 @@ def api_admin_nemotron_fields_draft():
 
 @app.route('/daoanh/api/admin/backup-fields-draft', methods=['POST'])
 def api_admin_backup_fields_draft():
-    """POST {draft_id, provider: 'nemotron-nvidia'|'groq-cerebras'|'gemini-mistral'} — model DỰ PHÒNG
+    """POST {draft_id, provider: 'nemotron-nvidia'|'groq-cohere'|'gemini-mistral'} — model DỰ PHÒNG
     dịch theo trường, chỉ khi Admin bấm sau khi model chính báo hết quota. Lưu draft_alt với tiền tố
     riêng; KHÔNG ghi translation_cache / person_official_translation."""
     _, err = _t531_admin_gate()
@@ -25687,12 +25687,12 @@ def api_admin_draft_alt_get():
     if llm == 'gemini':
         cond = "(model LIKE 'gemini:%' OR model LIKE 'gemini-mistral:%')"
     elif llm == 'groq':
-        cond = "(model LIKE 'groq:%' OR model LIKE 'groq-cerebras:%')"
+        cond = "(model LIKE 'groq:%' OR model LIKE 'groq-cohere:%')"
     elif llm == 'nemotron':
         cond = "(model LIKE 'nemotron:%' OR model LIKE 'nemotron-nvidia:%')"
     else:
         cond = ("model NOT LIKE 'gemini:%' AND model NOT LIKE 'groq:%' AND model NOT LIKE 'nemotron:%'"
-                " AND model NOT LIKE 'gemini-mistral:%' AND model NOT LIKE 'groq-cerebras:%'"
+                " AND model NOT LIKE 'gemini-mistral:%' AND model NOT LIKE 'groq-cohere:%'"
                 " AND model NOT LIKE 'nemotron-nvidia:%'")
     conn = get_db_connection()
     try:
