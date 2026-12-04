@@ -25257,8 +25257,11 @@ def _s2_urlopen_json(req, timeout, provider):
 #   ('nemotron-nvidia:', 'groq-cohere:', 'gemini-mistral:') để không lẫn với bản chính.
 # Model lấy từ .env (không đoán tên model): NVIDIA_NEMOTRON_MODEL, COHERE_MODEL, MISTRAL_MODEL.
 _S2_BACKUP_CFG = {
+    # Nemotron 3.5 là model suy luận: nếu bật suy luận, toàn bộ max_tokens bị dùng cho reasoning và
+    # content rỗng (đã đo 2026-12-04). Tắt suy luận bằng chat_template_kwargs.
     'nemotron-nvidia': {'label': 'NVIDIA', 'key_env': 'NVIDIA_API_KEY', 'model_env': 'NVIDIA_NEMOTRON_MODEL',
-                        'url': 'https://integrate.api.nvidia.com/v1/chat/completions'},
+                        'url': 'https://integrate.api.nvidia.com/v1/chat/completions',
+                        'extra': {'chat_template_kwargs': {'enable_thinking': False}}},
     'groq-cohere': {'label': 'Cohere', 'key_env': 'COHERE_API_KEY', 'model_env': 'COHERE_MODEL',
                       'url': 'https://api.cohere.ai/compatibility/v1/chat/completions'},
     'gemini-mistral': {'label': 'Mistral', 'key_env': 'MISTRAL_API_KEY', 'model_env': 'MISTRAL_MODEL',
@@ -25267,16 +25270,22 @@ _S2_BACKUP_CFG = {
 _S2_BACKUP_OF = {'nemotron': 'nemotron-nvidia', 'groq': 'groq-cohere', 'gemini': 'gemini-mistral'}
 
 
-def _s2_openai_compat_chat(url, key, model_name, prompt, provider):
-    """Gọi API tương thích OpenAI (chat/completions), trả text. Ném HTTPError/Exception ra ngoài."""
+def _s2_openai_compat_chat(url, key, model_name, prompt, provider, extra=None):
+    """Gọi API tương thích OpenAI (chat/completions), trả text. Ném HTTPError/Exception ra ngoài.
+    Content rỗng (vd model suy luận hết max_tokens) ⇒ ném lỗi rõ ràng, KHÔNG lưu bản nháp trống."""
     import urllib.request
-    body_bytes = json.dumps({'model': model_name,
-                             'messages': [{'role': 'user', 'content': prompt}]}).encode('utf-8')
+    payload = {'model': model_name, 'messages': [{'role': 'user', 'content': prompt}]}
+    payload.update(extra or {})
+    body_bytes = json.dumps(payload).encode('utf-8')
     req = urllib.request.Request(url, data=body_bytes, method='POST',
                                  headers={'Content-Type': 'application/json',
                                           'Authorization': 'Bearer ' + key, 'User-Agent': 'daoanh/1.0'})
     d = _s2_urlopen_json(req, 300, provider)
-    return d['choices'][0]['message']['content']
+    choice = d['choices'][0]
+    text = (choice.get('message') or {}).get('content')
+    if not text:
+        raise ValueError('nội dung rỗng (finish_reason=%s)' % choice.get('finish_reason'))
+    return text
 
 
 # T531 bước 3 (Admin chốt 2026-12-03): S2 cấu trúc lại theo TỪNG TRƯỜNG — Ernie/Nemotron/Gemini/
@@ -25420,7 +25429,7 @@ def _s2_fields_draft(draft_id, provider):
         if not model_name:
             return False, 503, 'Thiếu ' + cfg['model_env'] + ' trong .env'
         try:
-            text = _s2_openai_compat_chat(cfg['url'], key, model_name, prompt, cfg['label'])
+            text = _s2_openai_compat_chat(cfg['url'], key, model_name, prompt, cfg['label'], cfg.get('extra'))
         except urllib.error.HTTPError as e:
             return False, 502, cfg['label'] + ' HTTP ' + str(e.code)
         except Exception as e:
@@ -25634,6 +25643,32 @@ def _s2_batch_candidates(conn, limit):
         if len(out) >= limit:
             break
     return out
+
+
+@app.route('/daoanh/api/admin/ernie-candidates', methods=['GET'])
+def api_admin_ernie_candidates():
+    """GET ?limit=5..20 — các Person CHƯA có bản Ernie v2 (fields_version=2), để "Chạy lô" gọi
+    openrouter-trial sinh Ernie trước khi dịch 3 model còn lại (Admin chốt 2026-12-04). Chỉ đọc.
+    Không đảm bảo có nguồn: route openrouter-trial tự bỏ qua ID không có nguồn (status=skip)."""
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    try:
+        limit = max(1, min(int(request.args.get('limit', 5)), 20))
+    except (TypeError, ValueError):
+        limit = 5
+    conn = get_db_connection()
+    try:
+        conn.execute(_OPENROUTER_DRAFT_DDL)
+        rows = conn.execute(
+            "SELECT p.id FROM people p WHERE COALESCE(p.name_zh,'') <> '' AND NOT EXISTS ("
+            "SELECT 1 FROM openrouter_draft d WHERE d.person_id = p.id "
+            "AND d.draft LIKE '%\"fields_version\": 2%') ORDER BY p.id LIMIT ?", (limit,)).fetchall()
+        return jsonify({'ok': True, 'items': [r['id'] for r in rows]})
+    except sqlite3.Error as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+    finally:
+        conn.close()
 
 
 @app.route('/daoanh/api/admin/alt-candidates', methods=['GET'])

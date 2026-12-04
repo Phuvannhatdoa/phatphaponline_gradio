@@ -2402,6 +2402,30 @@ async function dtAltBatch(btn) {
   dtAltStop = false;
   dtAltLog('--- Chạy lô: ' + n + ' ID (Nemotron+Gemini+Groq theo trường), tự chạy lại phần lỗi ---');
   try {
+    // Bước Ernie (Admin chốt 2026-12-04): ID chưa có bản Ernie v2 ⇒ sinh bản Ernie qua openrouter-trial
+    // trước, rồi mới dịch 3 model còn thiếu. Ernie đi qua OpenRouter nên hết quota OpenRouter thì dừng bước này.
+    try {
+      const ec = await (await fetch(API + '/daoanh/api/admin/ernie-candidates?limit=' + n,
+        { headers: { 'X-Session-Token': token() } })).json();
+      if (!ec.ok) dtAltLog('Lỗi lấy danh sách Ernie: ' + (ec.error || ''));
+      else if (!ec.items.length) dtAltLog('Mọi ID trong lô đã có bản Ernie.');
+      else {
+        dtAltLog('--- Bước Ernie: sinh bản Ernie cho ' + ec.items.length + ' ID chưa có ---');
+        for (const pid of ec.items) {
+          if (dtAltStop) break;
+          try {
+            const r = await fetch(API + '/daoanh/api/admin/openrouter-trial/' + encodeURIComponent(pid), {
+              method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() }
+            });
+            const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+            const why = (String(d.reason || '') + ' ' + String(d.error || '')).trim();
+            dtAltLog('Ernie ' + pid + ': ' + (d.status || (d.ok ? '?' : 'lỗi')) + (why ? ' · ' + why : ''));
+            if (/429|quota/i.test(why)) { dtAltLog('Hết quota OpenRouter — dừng bước Ernie.'); break; }
+          } catch (e) { dtAltLog('Ernie ' + pid + ': ' + e.message); }
+          await new Promise(res => setTimeout(res, 1500));
+        }
+      }
+    } catch (e) { dtAltLog('Lỗi bước Ernie: ' + e.message); }
     const c = await (await fetch(API + '/daoanh/api/admin/alt-candidates?llm=all&limit=' + n,
       { headers: { 'X-Session-Token': token() } })).json();
     if (!c.ok) { dtAltLog('Lỗi lấy danh sách: ' + (c.error || '')); return; }
