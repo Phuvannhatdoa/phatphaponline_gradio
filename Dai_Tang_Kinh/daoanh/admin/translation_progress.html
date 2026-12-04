@@ -2306,32 +2306,46 @@ async function dtRenderCompare() {
   }
   const keys = DT_S2_FIELD_ORDER.filter(k => fieldHan[k]);
   const grid = document.createElement('div');
-  grid.style.cssText = 'display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 12px;align-items:stretch;';
+  // gap 0 theo hàng: Hán và Việt của cùng một trường dính liền thành một khối.
+  grid.style.cssText = 'display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0 12px;align-items:stretch;';
   // Hàng tiêu đề: 4 cột model (status/lỗi của từng model nằm ở đây).
   const E = dtS2FieldsCell('Ernie · bản nháp #' + draftId);
   E.body.textContent = 'Hán: DILA · Việt: openrouter_draft #' + draftId;
+  E.col.style.marginBottom = '8px';
   grid.append(E.col);
   const cells = {};
   for (const L of DT_S2_LLMS) {
     const c = dtS2FieldsCell(L.label + ' · theo trường');
     c.body.textContent = 'Đang tải…';
+    c.col.style.marginBottom = '8px';
     grid.append(c.col);
     cells[L.key] = { col: c.col, body: c.body, L: L, slots: {} };
   }
-  // Mỗi trường = 2 hàng ngang: hàng HÁN (chỉ Ernie có chữ Hán, 3 model để trống) rồi hàng VIỆT
-  // (4 cột). Nhờ vậy phần Việt của mọi cột luôn nằm cùng một hàng để đối chiếu.
+  // Mỗi trường là MỘT khối: hàng trên = Hán (chỉ Ernie có khung; 3 model để trống, không khung),
+  // hàng dưới = Việt của 4 cột thẳng hàng. Ô Hán Ernie nối liền ô Việt Ernie.
   const flaggedHan = (p.flags || []).map(f => f.han).filter(Boolean);
   for (const key of keys) {
     const hanCell = dtS2SlotCell();
+    hanCell.style.borderBottom = 'none';
+    hanCell.style.borderRadius = '6px 6px 0 0';
+    hanCell.style.paddingBottom = '2px';
     dtS2FillHan(hanCell, DT_FIELD_LABELS[key], fieldHan[key], flaggedHan);
     grid.append(hanCell);
-    for (let i = 0; i < DT_S2_LLMS.length; i++) grid.append(dtS2SlotCell());
+    for (let i = 0; i < DT_S2_LLMS.length; i++) {
+      const blank = document.createElement('div');
+      blank.style.cssText = 'min-width:0;';
+      grid.append(blank);
+    }
     const viCell = dtS2SlotCell();
+    viCell.style.borderTop = 'none';
+    viCell.style.borderRadius = '0 0 6px 6px';
+    viCell.style.marginBottom = '8px';
     dtS2FillSlot(viCell, DT_FIELD_LABELS[key], p.fields ? p.fields[key] : null,
       p.field_status ? p.field_status[key] : null, 'Việt: openrouter_draft #' + draftId + ' · fields.' + key);
     grid.append(viCell);
     for (const L of DT_S2_LLMS) {
       const s = dtS2SlotCell();
+      s.style.marginBottom = '8px';
       dtS2FillSlot(s, DT_FIELD_LABELS[key], '…', null, null);
       grid.append(s);
       cells[L.key].slots[key] = s;
