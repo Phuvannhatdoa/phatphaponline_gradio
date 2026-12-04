@@ -24767,6 +24767,48 @@ def _t531_extra_source_lines(extra):
     return ('\n' + '\n'.join(lines)) if lines else ''
 
 
+def _t531_verified_pairs(conn):
+    """T531: cặp (Hán, Việt) ĐÃ XÁC MINH để đối chiếu bản nháp.
+
+    Triều đại là danh mục nhỏ, đã xác định rõ trong lịch sử. Với Hán là tên triều đại
+    (có trong dynasty_vi_manual hoặc dila_catalog_works.dynasty_zh) CHỈ dùng nguồn triều đại,
+    để cặp địa danh / glossary / tên tác phẩm cùng chữ Hán không làm triều đại thành mơ hồ
+    (vd. 唐 → Đường Quốc từ namevi_map_places)."""
+    try:
+        grows = conn.execute("SELECT term_zh, term_vi FROM translation_glossary WHERE is_locked = 1").fetchall()
+    except sqlite3.OperationalError:
+        grows = []
+    try:
+        cat_rows = conn.execute("SELECT title_zh, title_vi FROM dila_catalog_works "
+                                "WHERE vi_source='admin_pass' AND vi_status='approved' "
+                                "AND COALESCE(title_zh,'')<>'' AND COALESCE(title_vi,'')<>''").fetchall()
+    except sqlite3.OperationalError:
+        cat_rows = []
+    try:
+        pl_rows = conn.execute("SELECT name_zh, name_vi FROM namevi_map_places WHERE vn_name_status='reviewed' "
+                               "AND COALESCE(name_zh,'')<>'' AND COALESCE(name_vi,'')<>''").fetchall()
+    except sqlite3.OperationalError:
+        pl_rows = []
+    dyn_pairs = []
+    try:
+        dyn_pairs += [(r['dynasty_zh'], r['dynasty_vi'])
+                      for r in conn.execute("SELECT dynasty_zh, dynasty_vi FROM dynasty_vi_manual").fetchall()]
+    except sqlite3.OperationalError:
+        pass
+    try:
+        dyn_pairs += [(r['dynasty_zh'], r['dynasty_vi'])
+                      for r in conn.execute("SELECT DISTINCT dynasty_zh, dynasty_vi FROM dila_catalog_works "
+                                            "WHERE COALESCE(dynasty_zh,'')<>'' AND COALESCE(dynasty_vi,'')<>''").fetchall()]
+    except sqlite3.OperationalError:
+        pass
+    dyn_pairs = [(z.strip(), v.strip()) for z, v in dyn_pairs if z and v and z.strip() and v.strip()]
+    dyn_han = {z for z, _ in dyn_pairs}
+    other = ([(r['term_zh'], r['term_vi']) for r in grows]
+             + [(r['title_zh'], r['title_vi']) for r in cat_rows]
+             + [(r['name_zh'], r['name_vi']) for r in pl_rows])
+    return [(z, v) for z, v in other if z not in dyn_han] + dyn_pairs
+
+
 def _or_trial_person(conn, person_id):
     """T531: dịch nháp 1 Person (tuần tự, 1 ID mỗi lần). Trả dict có status/person_id/name_zh."""
     import openrouter_client as _orc
@@ -24794,27 +24836,7 @@ def _or_trial_person(conn, person_id):
 
     # Chỉ glossary ĐÃ XÁC MINH (is_locked=1) mới được coi là căn cứ.
     grows = conn.execute("SELECT term_zh, term_vi FROM translation_glossary WHERE is_locked = 1").fetchall()
-    # Tên đã Pass ở tab Catalog (T519) cũng là đã xác minh.
-    try:
-        cat_rows = conn.execute("SELECT title_zh, title_vi FROM dila_catalog_works "
-                                "WHERE vi_source='admin_pass' AND vi_status='approved' "
-                                "AND COALESCE(title_zh,'')<>'' AND COALESCE(title_vi,'')<>''").fetchall()
-    except sqlite3.OperationalError:
-        cat_rows = []
-    verified_pairs = [(r['term_zh'], r['term_vi']) for r in grows] + [(r['title_zh'], r['title_vi']) for r in cat_rows]
-    # Tên địa danh Admin đã Pass ở tab Place (vn_name_status='reviewed') cũng là đã xác minh.
-    try:
-        pl_rows = conn.execute("SELECT name_zh, name_vi FROM namevi_map_places WHERE vn_name_status='reviewed' "
-                               "AND COALESCE(name_zh,'')<>'' AND COALESCE(name_vi,'')<>''").fetchall()
-    except sqlite3.OperationalError:
-        pl_rows = []
-    verified_pairs += [(r['name_zh'], r['name_vi']) for r in pl_rows]
-    # Admin đã chốt triều đại (dynasty_vi_manual) cũng là đã xác minh.
-    try:
-        dyn_rows = conn.execute("SELECT dynasty_zh, dynasty_vi FROM dynasty_vi_manual").fetchall()
-    except sqlite3.OperationalError:
-        dyn_rows = []
-    verified_pairs += [(r['dynasty_zh'], r['dynasty_vi']) for r in dyn_rows]
+    verified_pairs = _t531_verified_pairs(conn)
     hits = _ord.find_glossary_hits(_res_src, verified_pairs)
 
     # Trường đã có bản duyệt: điền sẵn, KHÔNG gửi model (cột phải S1 lấy đúng bản đã duyệt).
@@ -25330,28 +25352,7 @@ def _s2_fields_draft(draft_id, provider):
         approved = {k: v for k, v in fields0.items() if field_status0.get(k) == 'approved' and k in field_han}
         fields_model = {k: v for k, v in field_han.items() if k not in approved}
 
-        grows = conn.execute("SELECT term_zh, term_vi FROM translation_glossary WHERE is_locked = 1").fetchall()
-        try:
-            cat_rows = conn.execute(
-                "SELECT title_zh, title_vi FROM dila_catalog_works WHERE vi_source='admin_pass' "
-                "AND vi_status='approved' AND COALESCE(title_zh,'')<>'' AND COALESCE(title_vi,'')<>''"
-            ).fetchall()
-        except sqlite3.OperationalError:
-            cat_rows = []
-        verified_pairs = ([(r['term_zh'], r['term_vi']) for r in grows]
-                          + [(r['title_zh'], r['title_vi']) for r in cat_rows])
-        try:
-            pl_rows = conn.execute(
-                "SELECT name_zh, name_vi FROM namevi_map_places WHERE vn_name_status='reviewed' "
-                "AND COALESCE(name_zh,'')<>'' AND COALESCE(name_vi,'')<>''").fetchall()
-        except sqlite3.OperationalError:
-            pl_rows = []
-        verified_pairs += [(r['name_zh'], r['name_vi']) for r in pl_rows]
-        try:
-            dyn_rows = conn.execute("SELECT dynasty_zh, dynasty_vi FROM dynasty_vi_manual").fetchall()
-        except sqlite3.OperationalError:
-            dyn_rows = []
-        verified_pairs += [(r['dynasty_zh'], r['dynasty_vi']) for r in dyn_rows]
+        verified_pairs = _t531_verified_pairs(conn)
         src_concat = '\n'.join(v for v in field_han.values() if v)
         hits = _ord.find_glossary_hits(src_concat, verified_pairs)
         rules_text = _or_rules_text(conn)
