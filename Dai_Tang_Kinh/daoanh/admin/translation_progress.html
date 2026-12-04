@@ -457,7 +457,9 @@
     <div id="dt-s2" style="margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;">
       <div><strong>Nút chạy nháp (thử) cho ID đang nạp</strong></div>
       <button type="button" id="dt-run-btn" class="t50-btn-run" disabled aria-disabled="true" aria-describedby="dt-run-reason">🧪 Chạy nháp (thử)</button>
+      <button type="button" id="dt-glossary-run-btn" class="t50-btn-run" style="margin-left:6px;" aria-describedby="dt-glossary-run-msg">📚 Chạy Glossary</button>
       <div id="dt-run-reason" style="margin-top:6px;color:var(--muted);">Chưa có ID đang nạp.</div>
+      <div id="dt-glossary-run-msg" style="margin-top:6px;color:var(--muted);font-size:12px;"></div>
       <div id="dt-draft-view" style="margin-top:8px;"></div>
       <div id="dt-compare" style="margin-top:12px;"></div>
     </div>
@@ -1993,24 +1995,103 @@ async function dtLoadDraft(id) {
     }
     body.append(document.createTextNode(text.slice(last)));
     view.append(body);
-    const flags = document.createElement('div');
-    flags.style.cssText = 'font-size:12px;margin-top:6px;color:var(--muted);white-space:pre-wrap;';
-    // Chữ Hán chưa xác minh được tô VÀNG (cùng kiểu dtS2Mark) để Admin thấy ngay từ nào cần duyệt.
-    const fl = p.flags || [];
-    flags.append('Thuật ngữ chưa xác minh (' + fl.length + '): ');
-    if (!fl.length) flags.append('—');
-    fl.forEach((f, i) => {
-      if (i) flags.append(' · ');
-      const m = document.createElement('mark');
-      m.textContent = f.han;
-      m.style.cssText = 'background:#fde68a;color:#111;border-radius:2px;padding:0 2px;';
-      flags.append(m, ' → ' + f.vi);
-    });
-    const amb = Object.entries(p.ambiguous || {}).map(([k, v]) => k + ' → ' + (Array.isArray(v) ? v.join(' | ') : String(v)));
-    if (amb.length) flags.append('\nMơ hồ (' + amb.length + '): ' + amb.join(' · '));
-    view.append(flags);
+    view.append(dtS2BuildFlagsNode(p.flags || [], p.ambiguous || {}));
+    document.getElementById('dt-glossary-run-msg').textContent = '';
   } catch (e) {
     view.textContent = 'Lỗi tải bản nháp: ' + e.message;
+  }
+}
+/* Khối "Thuật ngữ chưa xác minh (N)" / "Mơ hồ (N)" của S2, tách riêng để nút "Chạy Glossary"
+   (dtRunGlossaryRecheck) có thể render lại SAU KHI lọc, không cần tải lại bản nháp.
+   flagsArr: [{han, vi}, ...]. ambObj: {han: [vi,...] | vi}. KHÔNG gọi API, chỉ dựng DOM. */
+function dtS2BuildFlagsNode(flagsArr, ambObj) {
+  const flags = document.createElement('div');
+  flags.id = 'dt-s2-flags';
+  flags.style.cssText = 'font-size:12px;margin-top:6px;color:var(--muted);white-space:pre-wrap;';
+  // Chữ Hán chưa xác minh được tô VÀNG (cùng kiểu dtS2Mark) để Admin thấy ngay từ nào cần duyệt.
+  const fl = flagsArr || [];
+  flags.append('Thuật ngữ chưa xác minh (' + fl.length + '): ');
+  if (!fl.length) flags.append('—');
+  fl.forEach((f, i) => {
+    if (i) flags.append(' · ');
+    const m = document.createElement('mark');
+    m.textContent = f.han;
+    m.style.cssText = 'background:#fde68a;color:#111;border-radius:2px;padding:0 2px;';
+    flags.append(m, ' → ' + f.vi);
+  });
+  const amb = Object.entries(ambObj || {}).map(([k, v]) => k + ' → ' + (Array.isArray(v) ? v.join(' | ') : String(v)));
+  if (amb.length) flags.append('\nMơ hồ (' + amb.length + '): ' + amb.join(' · '));
+  return flags;
+}
+/* Logic lọc THUẦN (không DOM, không fetch) cho nút "Chạy Glossary": Hán nào đã có ít nhất 1 dòng
+   KHÓA (is_locked=1) trong translation_glossary thì bỏ khỏi danh sách tương ứng.
+   flagsArr: [{han, vi}, ...]. ambObj: {han: [vi,...]}. lockedMap: {han: [vi,...]} từ
+   GET /daoanh/api/admin/glossary-locked (rỗng hoặc thiếu khóa = chưa có trong Glossary).
+   Tách riêng hàm này (không async, không gọi API) để test được bằng Node độc lập
+   (tests/test_dt_glossary_recheck_filter.py) — xem comment ở dtRunGlossaryRecheck. */
+function dtGlossaryFilterTerms(flagsArr, ambObj, lockedMap) {
+  const locked = lockedMap || {};
+  const isLocked = (han) => Array.isArray(locked[han]) && locked[han].length > 0;
+  const fl = flagsArr || [];
+  const amb = ambObj || {};
+  return {
+    removedFlags: fl.filter(f => isLocked(f.han)),
+    keptFlags: fl.filter(f => !isLocked(f.han)),
+    removedAmbKeys: Object.keys(amb).filter(isLocked),
+    keptAmb: Object.fromEntries(Object.entries(amb).filter(([k]) => !isLocked(k))),
+  };
+}
+/* Nút "Chạy Glossary" (Admin 2026-12-04): KHÔNG gọi lại Ernie/Codex/OpenRouter/model nào — chỉ lấy
+   bản nháp ĐANG HIỂN THỊ (dtLastDraft, cùng dữ liệu S2 đang nạp) và đối chiếu lại các Hán trong
+   "flags" + "ambiguous" với bảng translation_glossary ĐÃ KHÓA (is_locked=1) hiện tại, qua route
+   GET /daoanh/api/admin/glossary-locked có sẵn (chỉ đọc, không ghi DB). Hán nào đã có dòng khóa
+   trong translation_glossary thì bỏ khỏi CẢ HAI danh sách hiển thị (không đổi payload đã lưu trong
+   DB, không đổi dtLastDraft — chỉ đổi phần hiển thị #dt-s2-flags). Phạm vi CHỈ translation_glossary
+   (không tính namevi_map_places/dila_catalog_works/dynasty_vi_manual — đó là nguồn khác, không phải
+   "Glossary" theo đúng nghĩa Admin yêu cầu), nên 1 Hán có thể vẫn ở lại "Mơ hồ" nếu nó được xác minh
+   qua nguồn khác (ví dụ 幽州 qua namevi_map_places) — hiển thị rõ lý do, không âm thầm giữ hay bỏ. */
+async function dtRunGlossaryRecheck() {
+  const msg = document.getElementById('dt-glossary-run-msg');
+  if (!dtLastDraft || dtLastDraft.id !== dtCurrentId) {
+    msg.textContent = 'Chưa có bản nháp đang hiển thị cho ID này. Hãy bấm "Chạy nháp (thử)" hoặc tra cứu ID trước.';
+    return;
+  }
+  const p = dtLastDraft.item.payload || {};
+  if (p.status !== 'ok') {
+    msg.textContent = 'Bản nháp đang hiển thị chưa ở trạng thái ok — không có danh sách để đối chiếu.';
+    return;
+  }
+  const flagsArr = p.flags || [];
+  const ambObj = p.ambiguous || {};
+  const hans = [...new Set([...flagsArr.map(f => f.han), ...Object.keys(ambObj)].filter(Boolean))];
+  if (!hans.length) {
+    msg.textContent = 'Không có thuật ngữ chưa xác minh hoặc mơ hồ trong bản nháp này để đối chiếu.';
+    return;
+  }
+  msg.textContent = 'Đang đối chiếu ' + hans.length + ' thuật ngữ với Glossary…';
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/glossary-locked?han=' + encodeURIComponent(hans.join(',')),
+      { headers: { 'X-Session-Token': token() } });
+    const d = await r.json().catch(() => ({ ok: false }));
+    if (!r.ok || !d.ok) { msg.textContent = 'Lỗi đối chiếu Glossary: ' + ((d && d.error) || ('HTTP ' + r.status)); return; }
+    const locked = d.locked || {};
+    const { removedFlags, keptFlags, removedAmbKeys, keptAmb } = dtGlossaryFilterTerms(flagsArr, ambObj, locked);
+    const view = document.getElementById('dt-draft-view');
+    const old = document.getElementById('dt-s2-flags');
+    const fresh = dtS2BuildFlagsNode(keptFlags, keptAmb);
+    if (old) old.replaceWith(fresh); else view.append(fresh);
+    const removedDesc = [...removedFlags.map(f => f.han + ' (glossary: ' + (locked[f.han] || []).join(' | ') + ')'),
+      ...removedAmbKeys.map(k => k + ' (glossary: ' + (locked[k] || []).join(' | ') + ')')];
+    if (!removedDesc.length) {
+      msg.textContent = 'Đã đối chiếu ' + hans.length + ' thuật ngữ — không có từ nào khớp Glossary (is_locked=1), danh sách giữ nguyên.';
+    } else {
+      msg.textContent = 'Đã bỏ ' + removedDesc.length + '/' + hans.length +
+        ' thuật ngữ (đã có trong translation_glossary, is_locked=1): ' + removedDesc.join(' · ') +
+        '. Từ còn lại trong danh sách (nếu có) chưa có dòng khóa trong translation_glossary ' +
+        '(có thể đã xác minh qua nguồn khác như namevi_map_places — không tính là Glossary ở đây).';
+    }
+  } catch (e) {
+    msg.textContent = 'Lỗi mạng khi đối chiếu Glossary: ' + e.message;
   }
 }
 /* ── S3 Thuật ngữ & cờ (chỉ đọc). Dùng CHUNG dữ liệu bản nháp S2 đang nạp (dtLastDraft).
@@ -3117,6 +3198,7 @@ document.getElementById('dt-ap-reject').addEventListener('click', () => dtDecide
 dtS1Init();
 dtUpdateRunButton();
 document.getElementById('dt-run-btn').addEventListener('click', dtRunDraft);
+document.getElementById('dt-glossary-run-btn').addEventListener('click', dtRunGlossaryRecheck);
 /* F5: nếu URL có ?dtid=<ID> thì tra cứu lại ID đó (chỉ GET) để nạp lại bản nháp và S3. */
 (function dtRestoreFromUrl() {
   let id = '';
