@@ -2001,26 +2001,48 @@ async function dtLoadDraft(id) {
     view.textContent = 'Lỗi tải bản nháp: ' + e.message;
   }
 }
+/* Tô màu 1 thuật ngữ Hán trong <mark> (Admin yêu cầu 2026-12-04: mơ hồ/chưa xác minh phải nổi
+   bật, không phải text thuần). CHỈ dùng textContent — không innerHTML — vì "text" luôn là dữ
+   liệu Hán/Việt đi thẳng từ bản nháp/server, không được diễn giải thành HTML.
+   kind: 'unverified' (đỏ, "Thuật ngữ chưa xác minh") | 'ambiguous' (vàng, "Mơ hồ")
+       | 'removed' (xanh, đã có dòng khóa trong translation_glossary — bỏ khỏi danh sách). */
+function dtTermMark(text, kind) {
+  const palette = {
+    unverified: { bg: '#fecaca', fg: '#7f1d1d' },
+    ambiguous: { bg: '#fde68a', fg: '#111' },
+    removed: { bg: '#bbf7d0', fg: '#14532d' },
+  };
+  const c = palette[kind] || palette.unverified;
+  const m = document.createElement('mark');
+  m.textContent = text;
+  m.style.cssText = 'background:' + c.bg + ';color:' + c.fg + ';border-radius:2px;padding:0 2px;font-weight:600;';
+  return m;
+}
 /* Khối "Thuật ngữ chưa xác minh (N)" / "Mơ hồ (N)" của S2, tách riêng để nút "Chạy Glossary"
    (dtRunGlossaryRecheck) có thể render lại SAU KHI lọc, không cần tải lại bản nháp.
-   flagsArr: [{han, vi}, ...]. ambObj: {han: [vi,...] | vi}. KHÔNG gọi API, chỉ dựng DOM. */
+   flagsArr: [{han, vi}, ...]. ambObj: {han: [vi,...] | vi}. KHÔNG gọi API, chỉ dựng DOM.
+   Màu (Admin chốt 2026-12-04): "chưa xác minh" tô ĐỎ, "Mơ hồ" tô VÀNG — cả hai dùng <mark> qua
+   dtTermMark(), textContent only, để Admin nhìn thấy ngay từ nào còn cần duyệt. */
 function dtS2BuildFlagsNode(flagsArr, ambObj) {
   const flags = document.createElement('div');
   flags.id = 'dt-s2-flags';
   flags.style.cssText = 'font-size:12px;margin-top:6px;color:var(--muted);white-space:pre-wrap;';
-  // Chữ Hán chưa xác minh được tô VÀNG (cùng kiểu dtS2Mark) để Admin thấy ngay từ nào cần duyệt.
   const fl = flagsArr || [];
   flags.append('Thuật ngữ chưa xác minh (' + fl.length + '): ');
   if (!fl.length) flags.append('—');
   fl.forEach((f, i) => {
     if (i) flags.append(' · ');
-    const m = document.createElement('mark');
-    m.textContent = f.han;
-    m.style.cssText = 'background:#fde68a;color:#111;border-radius:2px;padding:0 2px;';
-    flags.append(m, ' → ' + f.vi);
+    flags.append(dtTermMark(String(f.han || ''), 'unverified'), ' → ' + f.vi);
   });
-  const amb = Object.entries(ambObj || {}).map(([k, v]) => k + ' → ' + (Array.isArray(v) ? v.join(' | ') : String(v)));
-  if (amb.length) flags.append('\nMơ hồ (' + amb.length + '): ' + amb.join(' · '));
+  const ambEntries = Object.entries(ambObj || {});
+  if (ambEntries.length) {
+    flags.append('\nMơ hồ (' + ambEntries.length + '): ');
+    ambEntries.forEach(([k, v], i) => {
+      if (i) flags.append(' · ');
+      const vi = Array.isArray(v) ? v.join(' | ') : String(v);
+      flags.append(dtTermMark(String(k), 'ambiguous'), ' → ' + vi);
+    });
+  }
   return flags;
 }
 /* Logic lọc THUẦN (không DOM, không fetch) cho nút "Chạy Glossary": Hán nào đã có ít nhất 1 dòng
@@ -2052,46 +2074,61 @@ function dtGlossaryFilterTerms(flagsArr, ambObj, lockedMap) {
    qua nguồn khác (ví dụ 幽州 qua namevi_map_places) — hiển thị rõ lý do, không âm thầm giữ hay bỏ. */
 async function dtRunGlossaryRecheck() {
   const msg = document.getElementById('dt-glossary-run-msg');
+  // Dựng thông báo bằng DOM (textContent/createElement/createTextNode) — KHÔNG innerHTML, vì
+  // "removedDesc"/"han" đi thẳng từ dữ liệu bản nháp + translation_glossary (dữ liệu, không phải
+  // HTML tin cậy). msg.textContent = '' xoá node cũ an toàn (không parse lại chuỗi).
+  const setMsgText = (text) => { msg.textContent = text; };
+  const setMsgNodes = (nodes) => {
+    msg.textContent = '';
+    nodes.forEach((n) => msg.append(n));
+  };
   if (!dtLastDraft || dtLastDraft.id !== dtCurrentId) {
-    msg.textContent = 'Chưa có bản nháp đang hiển thị cho ID này. Hãy bấm "Chạy nháp (thử)" hoặc tra cứu ID trước.';
+    setMsgText('Chưa có bản nháp đang hiển thị cho ID này. Hãy bấm "Chạy nháp (thử)" hoặc tra cứu ID trước.');
     return;
   }
   const p = dtLastDraft.item.payload || {};
   if (p.status !== 'ok') {
-    msg.textContent = 'Bản nháp đang hiển thị chưa ở trạng thái ok — không có danh sách để đối chiếu.';
+    setMsgText('Bản nháp đang hiển thị chưa ở trạng thái ok — không có danh sách để đối chiếu.');
     return;
   }
   const flagsArr = p.flags || [];
   const ambObj = p.ambiguous || {};
   const hans = [...new Set([...flagsArr.map(f => f.han), ...Object.keys(ambObj)].filter(Boolean))];
   if (!hans.length) {
-    msg.textContent = 'Không có thuật ngữ chưa xác minh hoặc mơ hồ trong bản nháp này để đối chiếu.';
+    setMsgText('Không có thuật ngữ chưa xác minh hoặc mơ hồ trong bản nháp này để đối chiếu.');
     return;
   }
-  msg.textContent = 'Đang đối chiếu ' + hans.length + ' thuật ngữ với Glossary…';
+  setMsgText('Đang đối chiếu ' + hans.length + ' thuật ngữ với Glossary…');
   try {
     const r = await fetch(API + '/daoanh/api/admin/glossary-locked?han=' + encodeURIComponent(hans.join(',')),
       { headers: { 'X-Session-Token': token() } });
     const d = await r.json().catch(() => ({ ok: false }));
-    if (!r.ok || !d.ok) { msg.textContent = 'Lỗi đối chiếu Glossary: ' + ((d && d.error) || ('HTTP ' + r.status)); return; }
+    if (!r.ok || !d.ok) { setMsgText('Lỗi đối chiếu Glossary: ' + ((d && d.error) || ('HTTP ' + r.status))); return; }
     const locked = d.locked || {};
     const { removedFlags, keptFlags, removedAmbKeys, keptAmb } = dtGlossaryFilterTerms(flagsArr, ambObj, locked);
     const view = document.getElementById('dt-draft-view');
     const old = document.getElementById('dt-s2-flags');
     const fresh = dtS2BuildFlagsNode(keptFlags, keptAmb);
     if (old) old.replaceWith(fresh); else view.append(fresh);
-    const removedDesc = [...removedFlags.map(f => f.han + ' (glossary: ' + (locked[f.han] || []).join(' | ') + ')'),
-      ...removedAmbKeys.map(k => k + ' (glossary: ' + (locked[k] || []).join(' | ') + ')')];
-    if (!removedDesc.length) {
-      msg.textContent = 'Đã đối chiếu ' + hans.length + ' thuật ngữ — không có từ nào khớp Glossary (is_locked=1), danh sách giữ nguyên.';
+    // removedItems: Hán đã có dòng khóa trong translation_glossary -> tô XANH trong thông báo để
+    // phân biệt với "chưa xác minh" (đỏ) / "mơ hồ" (vàng) còn lại trong khối #dt-s2-flags phía trên.
+    const removedItems = [...removedFlags.map((f) => f.han), ...removedAmbKeys];
+    if (!removedItems.length) {
+      setMsgText('Đã đối chiếu ' + hans.length + ' thuật ngữ — không có từ nào khớp Glossary (is_locked=1), danh sách giữ nguyên.');
     } else {
-      msg.textContent = 'Đã bỏ ' + removedDesc.length + '/' + hans.length +
-        ' thuật ngữ (đã có trong translation_glossary, is_locked=1): ' + removedDesc.join(' · ') +
-        '. Từ còn lại trong danh sách (nếu có) chưa có dòng khóa trong translation_glossary ' +
-        '(có thể đã xác minh qua nguồn khác như namevi_map_places — không tính là Glossary ở đây).';
+      const nodes = [document.createTextNode('Đã bỏ ' + removedItems.length + '/' + hans.length +
+        ' thuật ngữ (đã có trong translation_glossary, is_locked=1): ')];
+      removedItems.forEach((han, i) => {
+        if (i) nodes.push(document.createTextNode(' · '));
+        nodes.push(dtTermMark(String(han), 'removed'));
+        nodes.push(document.createTextNode(' (glossary: ' + (locked[han] || []).join(' | ') + ')'));
+      });
+      nodes.push(document.createTextNode('. Từ còn lại trong danh sách (nếu có) chưa có dòng khóa trong translation_glossary ' +
+        '(có thể đã xác minh qua nguồn khác như namevi_map_places — không tính là Glossary ở đây).'));
+      setMsgNodes(nodes);
     }
   } catch (e) {
-    msg.textContent = 'Lỗi mạng khi đối chiếu Glossary: ' + e.message;
+    setMsgText('Lỗi mạng khi đối chiếu Glossary: ' + e.message);
   }
 }
 /* ── S3 Thuật ngữ & cờ (chỉ đọc). Dùng CHUNG dữ liệu bản nháp S2 đang nạp (dtLastDraft).
