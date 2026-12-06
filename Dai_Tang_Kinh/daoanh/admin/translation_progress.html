@@ -2801,6 +2801,10 @@ async function dtS3ApplyLocked() {
       const anyCandPassed = cpass.some(v => cands.includes(v));
       if (anyCandPassed || (isPlaceholder && cpass.length)) { tr.remove(); continue; }
       if (locked.includes(tr.dataset.vi)) { tr.lastElementChild.textContent = 'Đã khóa ✓'; tr.dataset.locked = '1'; }
+      else if (tr.dataset.st === 'đã xác minh' && (d.dynasty || {})[tr.dataset.han]) {
+        // Triều đại đã có trong bảng "Tất Cả Triều Đại" (dila_catalog_works): đã xác minh, không phải "chưa xác minh".
+        tr.lastElementChild.textContent = 'Đã xác minh (triều đại)';
+      }
       tr.querySelectorAll('button[data-cand]').forEach(b => {
         if (locked.includes(b.dataset.cand)) { b.disabled = true; b.textContent = 'Đã khóa: ' + b.dataset.cand; }
       });
@@ -2890,7 +2894,7 @@ function dtRenderS3() {
       tr.append(td);
     });
     tr.append(nemoTd, claudeTd, codexTd);
-    tr.dataset.han = String(r.han || ''); tr.dataset.vi = String(r.vi || '');
+    tr.dataset.han = String(r.han || ''); tr.dataset.vi = String(r.vi || ''); tr.dataset.st = r.st;
     const key = String(r.han || '');
     if (!pending.has(key)) pending.set(key, []);
     pending.get(key).push({ codex: codexTd, claude: claudeTd, nemotron: nemoTd });

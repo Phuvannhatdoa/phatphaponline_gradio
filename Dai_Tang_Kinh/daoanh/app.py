@@ -25885,7 +25885,23 @@ def api_admin_glossary_locked():
         return err
     hans = [h.strip() for h in (request.args.get('han') or '').split(',') if h.strip()][:300]
     out, cp = _glossary_locked_maps(hans)
-    return jsonify({'ok': True, 'locked': out, 'catalog_passed': cp})
+    # Triều đại đã xác minh qua bảng "Tất Cả Triều Đại" (dila_catalog_works.dynasty_zh -> dynasty_vi).
+    # Trả riêng để S3 hiện "Đã xác minh (triều đại)" — không tính là "Đã khóa" trong glossary.
+    dyn = {}
+    if hans:
+        conn_d = get_db_connection()
+        try:
+            qd = ','.join('?' * len(hans))
+            for r in conn_d.execute(
+                "SELECT DISTINCT dynasty_zh, dynasty_vi FROM dila_catalog_works "
+                "WHERE COALESCE(dynasty_zh,'')<>'' AND COALESCE(dynasty_vi,'')<>'' "
+                "AND dynasty_zh IN (" + qd + ")", hans).fetchall():
+                dyn.setdefault(r['dynasty_zh'], r['dynasty_vi'])
+        except sqlite3.Error as e:
+            print('[glossary-locked] dila_catalog_works dynasty lỗi SQL:', repr(e), flush=True)
+        finally:
+            conn_d.close()
+    return jsonify({'ok': True, 'locked': out, 'catalog_passed': cp, 'dynasty': dyn})
 
 
 _OFFICIAL_TR_DDL = """CREATE TABLE IF NOT EXISTS person_official_translation (
