@@ -310,6 +310,288 @@ def find_glossary_hits(source_text, glossary_rows):
     return hits
 
 
+# "Bản nháp" = openrouter_draft t531 có status=ok. Bản invalid_output không tính là bản nháp.
+OK_DRAFT_SQL = ("SELECT person_id FROM openrouter_draft WHERE source = 't531_draft' "
+                "AND person_id IS NOT NULL AND json_extract(draft, '$.status') = 'ok'")
+
+# ── Lượt 1 (đợt d) ──
+LOT1_TARGET = 20           # số ID dịch THÀNH CÔNG để dừng
+LOT1_SPACING_SEC = 3       # cách nhau giữa các lần gọi model
+LOT1_TEMP_RETRIES = 3      # số lần thử tối đa mỗi ID với lỗi tạm thời
+LOT1_MAX_SECONDS = 2 * 3600
+LOT1_HOUR_VN = 10          # 10:00 giờ Việt Nam (UTC+7)
+
+DT_EDITOR_QUEUE_DDL = """CREATE TABLE IF NOT EXISTS dt_editor_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    detail TEXT,
+    run_id INTEGER,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT)"""
+DT_LOT1_RUN_DDL = """CREATE TABLE IF NOT EXISTS dt_lot1_run (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trigger TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    ok_count INTEGER NOT NULL DEFAULT 0,
+    scanned INTEGER NOT NULL DEFAULT 0,
+    stop_reason TEXT,
+    status TEXT NOT NULL)"""
+
+
+def lot1_ensure(conn):
+    conn.execute(DT_EDITOR_QUEUE_DDL)
+    conn.execute(DT_LOT1_RUN_DDL)
+
+
+def lot1_outcome(result):
+    """Phân loại kết quả của _or_trial_person cho Lượt 1.
+    ok | glossary_unlocked (vào hàng chờ, không gọi model) | invalid (thử lại, rồi vào hàng chờ)
+    | temp (lỗi tạm thời: thử lại; hết lượt thử thì DỪNG cả lượt) | permanent (vào hàng chờ, không dừng)."""
+    st = (result or {}).get('status')
+    if st == 'ok':
+        return 'ok'
+    if st == 'glossary_unlocked':
+        return 'glossary_unlocked'
+    if st == 'invalid_output':
+        return 'invalid'
+    if st == 'error':
+        return 'temp'
+    return 'permanent'  # skip: no_source, gaiji_source, rare_char_source, …
+
+
+def lot1_called_model(result):
+    return (result or {}).get('status') in ('ok', 'invalid_output', 'error')
+
+
+def editor_queue_add(conn, person_id, reason, detail, run_id, now):
+    """Thêm vào hàng chờ Editor nếu chưa có dòng MỞ cùng (ID, lý do). Trả True nếu đã thêm."""
+    dup = conn.execute("SELECT 1 FROM dt_editor_queue WHERE person_id=? AND reason=? AND resolved_at IS NULL",
+                       (person_id, reason)).fetchone()
+    if dup:
+        return False
+    conn.execute("INSERT INTO dt_editor_queue (person_id, reason, detail, run_id, created_at) VALUES (?,?,?,?,?)",
+                 (person_id, reason, detail, run_id, now))
+    return True
+
+
+def lot1_ran_today(conn, day_iso):
+    """Đã có lượt tự động (trigger=schedule) bắt đầu trong ngày day_iso (YYYY-MM-DD) chưa."""
+    return conn.execute("SELECT 1 FROM dt_lot1_run WHERE trigger='schedule' AND started_at LIKE ? LIMIT 1",
+                        (day_iso + '%',)).fetchone() is not None
+
+
+def lot1_candidate_sql():
+    """ID người có tiểu sử và chưa có bản nháp status=ok. Thứ tự theo id."""
+    return ("SELECT p.id FROM people p WHERE COALESCE(TRIM(p.bio), '') <> '' "
+            "AND p.id NOT IN (" + OK_DRAFT_SQL + ") ORDER BY p.id")
+
+
+def lot1_run_loop(candidates, trial_fn, record_fn, sleep_fn, clock_fn, should_stop,
+                  target=LOT1_TARGET, max_seconds=LOT1_MAX_SECONDS, retries=LOT1_TEMP_RETRIES,
+                  spacing=LOT1_SPACING_SEC):
+    """Vòng lặp Lượt 1 (thuần, các phụ thuộc được truyền vào để test):
+    - dừng khi đủ `target` ID THÀNH CÔNG (chỉ 'ok' được tính);
+    - lỗi tạm thời (temp): thử lại tối đa `retries` lần rồi DỪNG cả lượt;
+    - invalid: thử lại như temp, hết lượt thử thì vào hàng chờ và đi tiếp;
+    - glossary_unlocked / permanent: vào hàng chờ, không tính, đi tiếp;
+    - cách nhau `spacing` giây sau mỗi lần gọi model; dừng sau `max_seconds`.
+    record_fn(pid, outcome, result, attempts) ghi hàng chờ/nhật ký (ok: không cần ghi).
+    Trả dict {ok_count, scanned, stop_reason, status}."""
+    t0 = clock_fn()
+    ok = 0
+    scanned = 0
+    stop = None
+    for pid in candidates:
+        if ok >= target:
+            stop = 'đủ %d ID thành công' % ok
+            break
+        if should_stop():
+            stop = 'dừng theo yêu cầu'
+            break
+        if clock_fn() - t0 > max_seconds:
+            stop = 'hết 2 giờ'
+            break
+        scanned += 1
+        attempts = 0
+        while True:
+            attempts += 1
+            try:
+                result = trial_fn(pid)
+            except Exception as e:  # lỗi bất ngờ coi như tạm thời
+                result = {'status': 'error', 'reason': 'exception: ' + str(e)[:160]}
+            outcome = lot1_outcome(result)
+            if outcome not in ('temp', 'invalid') or attempts >= retries:
+                break
+            sleep_fn(spacing)
+        if outcome == 'ok':
+            ok += 1
+        record_fn(pid, outcome, result, attempts)
+        if outcome == 'temp':
+            stop = 'lỗi tạm thời ở %s sau %d lần thử' % (pid, attempts)
+            break
+        if lot1_called_model(result):
+            sleep_fn(spacing)
+    status = 'stopped' if (stop and stop.startswith('lỗi tạm thời')) else 'done'
+    return {'ok_count': ok, 'scanned': scanned, 'stop_reason': stop or 'hết danh sách ứng viên', 'status': status}
+
+
+def progress_counts(conn, ernie_like='baidu/ernie%'):
+    """Thống kê tiến độ dịch ID người (đợt a, T-GUI 2026-12-06). Chỉ SELECT, đếm thật, không ước lượng.
+
+    - total: tổng dòng bảng people (mẫu số).
+    - need_translate: có tiểu sử (bio khác rỗng) và CHƯA có bản nháp t531_draft nào.
+    - ernie_drafted: ID có ít nhất 1 bản nháp t531_draft mà model khớp ernie_like.
+    - published: ID có bản dịch chính thức đang hiệu lực (person_official_translation.is_active=1).
+    Bảng thiếu ⇒ đếm 0 (không tạo bảng khi đọc)."""
+    import sqlite3 as _sq
+
+    def one(sql, args=()):
+        try:
+            return int(conn.execute(sql, args).fetchone()[0] or 0)
+        except _sq.OperationalError:
+            return 0
+
+    return {
+        'total': one("SELECT COUNT(*) FROM people"),
+        'need_translate': one(
+            "SELECT COUNT(*) FROM people p WHERE COALESCE(TRIM(p.bio), '') <> '' "
+            "AND p.id NOT IN (" + OK_DRAFT_SQL + ")"),
+        'ernie_drafted': one(
+            "SELECT COUNT(DISTINCT person_id) FROM openrouter_draft "
+            "WHERE source = 't531_draft' AND model LIKE ? "
+            "AND json_extract(draft, '$.status') = 'ok'", (ernie_like,)),
+        'published': one(
+            "SELECT COUNT(DISTINCT person_id) FROM person_official_translation WHERE is_active = 1"),
+    }
+
+
+# Nhật ký S8 (đợt b): bảng chỉ thêm. Trigger chặn UPDATE/DELETE ở tầng DB.
+S8_LOG_DDL = """CREATE TABLE IF NOT EXISTS dt_s8_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_id TEXT,
+    draft_id INTEGER,
+    event TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL,
+    draft_hash TEXT,
+    detail TEXT)"""
+S8_LOG_TRIGGERS = (
+    "CREATE TRIGGER IF NOT EXISTS dt_s8_log_no_update BEFORE UPDATE ON dt_s8_log "
+    "BEGIN SELECT RAISE(ABORT, 'nhật ký S8 chỉ đọc'); END",
+    "CREATE TRIGGER IF NOT EXISTS dt_s8_log_no_delete BEFORE DELETE ON dt_s8_log "
+    "BEGIN SELECT RAISE(ABORT, 'nhật ký S8 chỉ đọc'); END",
+)
+
+
+def s8_log_write(conn, event, actor, person_id=None, draft_id=None, draft_hash=None, detail=None, at=None):
+    """Ghi 1 sự kiện nhật ký S8. Chỉ INSERT; gọi trong cùng transaction với thao tác gốc."""
+    from datetime import datetime as _dt
+    conn.execute(S8_LOG_DDL)
+    for stmt in S8_LOG_TRIGGERS:
+        conn.execute(stmt)
+    conn.execute(
+        "INSERT INTO dt_s8_log (person_id, draft_id, event, actor, at, draft_hash, detail) VALUES (?,?,?,?,?,?,?)",
+        (person_id, draft_id, event, actor, at or _dt.now().isoformat(), draft_hash, detail))
+
+
+# ── S9 Chưởng Ấn (đợt c): hàm thuần để test. Không gọi model, không ghi DB ở đây. ──
+def s9_locked_pairs(conn):
+    """(term_zh, term_vi) của glossary ĐÃ KHÓA (is_locked=1). Chỉ SELECT."""
+    return [(r[0], r[1]) for r in conn.execute(
+        "SELECT term_zh, term_vi FROM translation_glossary WHERE is_locked = 1 "
+        "AND COALESCE(term_vi,'') <> ''").fetchall()]
+
+
+def s9_locked_missing(s8_text, polished_text, locked_pairs):
+    """Các âm đã khóa (term_vi) xuất hiện trong bản S8 mà BỊ MẤT trong bản trau chuốt. Rỗng ⇒ hợp lệ."""
+    s8 = s8_text or ''
+    pol = polished_text or ''
+    missing = []
+    for _zh, vi in locked_pairs:
+        if vi and vi in s8 and vi not in pol and vi not in missing:
+            missing.append(vi)
+    return missing
+
+
+def s9_version_code(text):
+    """Mã phiên bản xuất gói: S9-<12 ký tự đầu của sha256 nội dung nộp>."""
+    import hashlib
+    return 'S9-' + hashlib.sha256((text or '').encode('utf-8')).hexdigest()[:12]
+
+
+def s9_diff(s8_text, polished_text):
+    """Khác biệt theo dòng: [{'op': ' '|'-'|'+', 'text': ...}]. Thuần, không DB."""
+    import difflib
+    a = (s8_text or '').splitlines()
+    b = (polished_text or '').splitlines()
+    out = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
+        if tag == 'equal':
+            out += [{'op': ' ', 'text': t} for t in a[i1:i2]]
+        else:
+            out += [{'op': '-', 'text': t} for t in a[i1:i2]]
+            out += [{'op': '+', 'text': t} for t in b[j1:j2]]
+    return out
+
+
+def s9_epub_bytes(title, text, person_id, version_code, source_hash):
+    """ePub 2.0 tối thiểu bằng zipfile (stdlib). Nội dung là một trang văn bản Việt."""
+    import io
+    import html
+    import zipfile
+    body = ''.join('<p>%s</p>' % html.escape(line) for line in (text or '').splitlines() if line.strip())
+    xhtml = ('<?xml version="1.0" encoding="utf-8"?>'
+             '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>%s</title>'
+             '<meta charset="utf-8"/></head><body><h1>%s</h1>%s</body></html>'
+             % (html.escape(title), html.escape(title), body))
+    container = ('<?xml version="1.0"?><container version="1.0" '
+                 'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                 '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+                 'media-type="application/oebps-package+xml"/></rootfiles></container>')
+    opf = ('<?xml version="1.0" encoding="utf-8"?>'
+           '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">'
+           '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+           '<dc:title>%s</dc:title><dc:language>vi</dc:language>'
+           '<dc:identifier id="uid">%s</dc:identifier>'
+           '<meta name="s9-version" content="%s"/><meta name="source-hash" content="%s"/>'
+           '</metadata>'
+           '<manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+           '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest>'
+           '<spine toc="ncx"><itemref idref="c1"/></spine></package>'
+           % (html.escape(title), html.escape(person_id), html.escape(version_code), html.escape(source_hash)))
+    ncx = ('<?xml version="1.0" encoding="utf-8"?>'
+           '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">'
+           '<head><meta name="dtb:uid" content="%s"/></head>'
+           '<docTitle><text>%s</text></docTitle>'
+           '<navMap><navPoint id="p1" playOrder="1"><navLabel><text>%s</text></navLabel>'
+           '<content src="c1.xhtml"/></navPoint></navMap></ncx>'
+           % (html.escape(person_id), html.escape(title), html.escape(title)))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as z:
+        # mimetype phải đứng đầu và không nén (quy ước ePub)
+        z.writestr(zipfile.ZipInfo('mimetype'), 'application/epub+zip', compress_type=zipfile.ZIP_STORED)
+        z.writestr('META-INF/container.xml', container)
+        z.writestr('OEBPS/content.opf', opf)
+        z.writestr('OEBPS/c1.xhtml', xhtml)
+        z.writestr('OEBPS/toc.ncx', ncx)
+    return buf.getvalue()
+
+
+def gate1_unlocked_terms(conn, source_text):
+    """Gate 1 (S2, T-GUI 2026-12-06): các thuật ngữ translation_glossary xuất hiện nguyên văn trong
+    nguồn mà CHƯA có dòng is_locked=1 nào. Rỗng ⇒ được phép vào S2.
+
+    Chỉ SELECT. Thuật ngữ không có trong translation_glossary không nằm trong kết quả này
+    (xem báo cáo: chưa có định nghĩa 'thuật ngữ của ID' đầy đủ hơn glossary)."""
+    src = source_text or ''
+    rows = conn.execute(
+        "SELECT term_zh, MAX(is_locked) AS locked FROM translation_glossary "
+        "WHERE COALESCE(term_zh, '') <> '' GROUP BY term_zh").fetchall()
+    return sorted({r[0] for r in rows if r[0] in src and not r[1]})
+
+
 def scan_source_han(source_text, han):
     """Quét Hán chính xác trên văn bản nguồn - thuần túy, không DB, không mạng.
 

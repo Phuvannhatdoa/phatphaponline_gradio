@@ -24833,6 +24833,10 @@ def _or_trial_person(conn, person_id):
     rare = _ord.source_rare_chars(_res_src)
     if rare:
         return {**base, 'status': 'skip', 'reason': 'rare_char_source', 'rare_chars': rare}
+    # Gate 1 (S2, server): mọi thuật ngữ glossary trong nguồn phải đã khóa (is_locked=1) trước khi gọi model.
+    unlocked = _ord.gate1_unlocked_terms(conn, _res_src)
+    if unlocked:
+        return {**base, 'status': 'glossary_unlocked', 'reason': 'glossary_unlocked', 'unlocked_terms': unlocked}
 
     # Chỉ glossary ĐÃ XÁC MINH (is_locked=1) mới được coi là căn cứ.
     grows = conn.execute("SELECT term_zh, term_vi FROM translation_glossary WHERE is_locked = 1").fetchall()
@@ -25965,11 +25969,16 @@ def api_admin_official_translation_withdraw(row_id):
     conn = get_db_connection()
     try:
         _official_tr_ensure(conn)
+        info = conn.execute("SELECT person_id, draft_id, draft_hash FROM person_official_translation "
+                            "WHERE id=? AND is_active=1", (row_id,)).fetchone()
         cur = conn.execute("UPDATE person_official_translation SET is_active=0, withdrawn_by=?, withdrawn_at=? "
                            "WHERE id=? AND is_active=1", (email, datetime.now().isoformat(), row_id))
-        conn.commit()
         if cur.rowcount == 0:
+            conn.rollback()
             return jsonify({'ok': False, 'error': 'Không có bản đang hiệu lực để gỡ'}), 404
+        _s8_log_write(conn, 'withdraw', email, person_id=info['person_id'], draft_id=info['draft_id'],
+                      draft_hash=info['draft_hash'], detail='official_translation#%s' % row_id)
+        conn.commit()
         return jsonify({'ok': True, 'id': row_id})
     except Exception as e:
         conn.rollback()
@@ -31170,6 +31179,20 @@ def api_admin_dt_stats():
         conn.close()
 
 
+@app.route('/daoanh/api/admin/dt-progress-stats', methods=['GET'])
+def api_admin_dt_progress_stats():
+    """GET — thống kê tiến độ dịch ID người (đợt a): đếm thật từ SQLite, chỉ đọc."""
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    import or_draft_rules as _ord
+    conn = get_db_connection()
+    try:
+        return jsonify({'ok': True, **_ord.progress_counts(conn)})
+    finally:
+        conn.close()
+
+
 @app.route('/daoanh/api/admin/glossary-verify', methods=['POST'])
 def api_admin_glossary_verify():
     """POST — Admin xác minh một cặp Hán→Việt và khóa vào translation_glossary (is_locked=1).
@@ -31329,6 +31352,233 @@ def api_admin_term_approval_list():
         conn.close()
 
 
+# ── Nhật ký S8 (đợt b): DDL, trigger chỉ đọc và hàm ghi nằm trong or_draft_rules.s8_log_write. ──
+def _s8_log_write(conn, event, actor, person_id=None, draft_id=None, draft_hash=None, detail=None):
+    import or_draft_rules as _ord
+    _ord.s8_log_write(conn, event, actor, person_id=person_id, draft_id=draft_id,
+                      draft_hash=draft_hash, detail=detail)
+
+
+@app.route('/daoanh/api/admin/s8-log', methods=['GET'])
+def api_admin_s8_log():
+    """GET ?person_id=X — nhật ký S8 của ID: sự kiện (dt_s8_log) + quyết định đã ghi (openrouter_draft_decision).
+    Chỉ đọc. Bảng chưa có ⇒ danh sách rỗng."""
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    person_id = (request.args.get('person_id') or '').strip()
+    if not person_id:
+        return jsonify({'ok': False, 'error': 'Thiếu person_id'}), 400
+    conn = get_db_connection()
+    try:
+        try:
+            events = [dict(r) for r in conn.execute(
+                "SELECT id, draft_id, event, actor, at, draft_hash, detail FROM dt_s8_log "
+                "WHERE person_id = ? ORDER BY id DESC LIMIT 200", (person_id,)).fetchall()]
+        except sqlite3.OperationalError:
+            events = []
+        try:
+            decisions = [dict(r) for r in conn.execute(
+                "SELECT d.decision_id, d.draft_id, d.decision, d.reason, d.decided_by, d.decided_at "
+                "FROM openrouter_draft_decision d JOIN openrouter_draft o ON o.id = d.draft_id "
+                "WHERE o.person_id = ? ORDER BY d.decision_id DESC LIMIT 200", (person_id,)).fetchall()]
+        except sqlite3.OperationalError:
+            decisions = []
+        return jsonify({'ok': True, 'person_id': person_id, 'events': events, 'decisions': decisions})
+    finally:
+        conn.close()
+
+
+# ── S9 Chưởng Ấn (đợt c): hàng đợi file tới Claude Code. Route chỉ đọc/ghi file job + DB khi nộp. ──
+_S9_JOB_RE = re.compile(r'^s9-(\d+)-[0-9a-f]{8}$')
+
+
+def _s9_queue_dir():
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 's9_queue')
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _s9_read_json(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _s9_load_job(job_id):
+    """(job, result) hoặc (None, None). job_id phải đúng mẫu để chặn đường dẫn lạ."""
+    if not _S9_JOB_RE.match(job_id or ''):
+        return None, None
+    d = _s9_queue_dir()
+    return (_s9_read_json(os.path.join(d, job_id + '.json')),
+            _s9_read_json(os.path.join(d, job_id + '.result.json')))
+
+
+def _s9_latest_accept(conn, draft_id, draft_text):
+    """Trả (decision_id, draft_hash) nếu quyết định MỚI NHẤT là accept và hash khớp bản hiện tại; ngược lại None."""
+    import hashlib
+    dec = conn.execute("SELECT decision_id, decision, draft_hash FROM openrouter_draft_decision "
+                       "WHERE draft_id=? ORDER BY decision_id DESC LIMIT 1", (draft_id,)).fetchone()
+    if not dec or dec['decision'] != 'accept':
+        return None
+    cur_hash = hashlib.sha256((draft_text or '').encode('utf-8')).hexdigest()
+    if cur_hash != dec['draft_hash']:
+        return None
+    return dec['decision_id'], cur_hash
+
+
+@app.route('/daoanh/api/admin/s9/request', methods=['POST'])
+def api_admin_s9_request():
+    """POST {draft_id} — tạo job gửi đoạn S8 (đã duyệt sang S9) vào hàng đợi cho Claude Code. Chỉ ghi file job."""
+    import uuid
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    try:
+        draft_id = int(body.get('draft_id'))
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'error': 'draft_id không hợp lệ'}), 400
+    conn = get_db_connection()
+    try:
+        conn.execute(_OPENROUTER_DRAFT_DDL)
+        row = conn.execute("SELECT id, person_id, draft, source FROM openrouter_draft WHERE id=?",
+                           (draft_id,)).fetchone()
+        if not row or row['source'] != 't531_draft':
+            return jsonify({'ok': False, 'error': 'Không tìm thấy bản nháp'}), 404
+        acc = _s9_latest_accept(conn, draft_id, row['draft'])
+        if not acc:
+            return jsonify({'ok': False, 'error': 'Bản nháp chưa được duyệt sang S9 (quyết định mới nhất không phải accept, hoặc nội dung đã đổi)'}), 409
+        payload = _s9_read_json_text(row['draft'])
+        s8_text = str(payload.get('draft_raw') or '').strip()
+        if not s8_text:
+            return jsonify({'ok': False, 'error': 'Bản S8 không có nội dung dịch'}), 400
+        import or_draft_rules as _ord
+        locked = _ord.s9_locked_pairs(conn)
+        job_id = 's9-%d-%s' % (draft_id, uuid.uuid4().hex[:8])
+        job = {'job_id': job_id, 'draft_id': draft_id, 'person_id': row['person_id'],
+               'decision_id': acc[0], 'draft_hash': acc[1], 's8_text': s8_text,
+               'locked_pairs': [list(p) for p in locked], 'created_at': datetime.now().isoformat(),
+               'created_by': email}
+        path = os.path.join(_s9_queue_dir(), job_id + '.json')
+        tmp = path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(job, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+        _s8_log_write(conn, 's9_request', email, person_id=row['person_id'], draft_id=draft_id,
+                      draft_hash=acc[1], detail=job_id)
+        conn.commit()
+        return jsonify({'ok': True, 'job_id': job_id, 'draft_id': draft_id})
+    except Exception as e:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': str(e)[:200]}), 500
+    finally:
+        conn.close()
+
+
+def _s9_read_json_text(text):
+    try:
+        j = json.loads(text or '{}')
+    except (TypeError, ValueError):
+        return {}
+    return j if isinstance(j, dict) else {}
+
+
+@app.route('/daoanh/api/admin/s9/job/<job_id>', methods=['GET'])
+def api_admin_s9_job(job_id):
+    """GET — trạng thái job: pending | ready | locked_term_changed. Kèm khác biệt S8 ↔ bản trau chuốt."""
+    import or_draft_rules as _ord
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    job, result = _s9_load_job(job_id)
+    if not job:
+        return jsonify({'ok': False, 'error': 'Không tìm thấy job'}), 404
+    if not result:
+        return jsonify({'ok': True, 'job_id': job_id, 'status': 'pending', 'draft_id': job['draft_id']})
+    polished = str(result.get('text_polished') or '')
+    missing = _ord.s9_locked_missing(job['s8_text'], polished, [tuple(p) for p in job['locked_pairs']])
+    return jsonify({'ok': True, 'job_id': job_id, 'draft_id': job['draft_id'],
+                    'status': 'locked_term_changed' if missing else 'ready',
+                    'missing_locked': missing, 'text_s8': job['s8_text'], 'text_polished': polished,
+                    'version_code': _ord.s9_version_code(polished),
+                    'diff': _ord.s9_diff(job['s8_text'], polished),
+                    'answered_at': result.get('answered_at')})
+
+
+@app.route('/daoanh/api/admin/s9/submit', methods=['POST'])
+def api_admin_s9_submit():
+    """POST {job_id, text?} — NỘP DB CHÍNH bản đã Admin xác nhận, rồi xuất JSON + ePub từ đúng bản đó.
+    Kiểm lại: thuật ngữ khóa không đổi, quyết định accept còn hiệu lực. PDF chưa có thư viện ⇒ báo riêng."""
+    import base64
+    import or_draft_rules as _ord
+    email, err = _t531_admin_gate()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    job_id = str(body.get('job_id') or '')
+    job, result = _s9_load_job(job_id)
+    if not job or not result:
+        return jsonify({'ok': False, 'error': 'Job chưa có kết quả từ Claude Code'}), 409
+    text = str(body.get('text') if body.get('text') is not None else result.get('text_polished') or '').strip()
+    if not text:
+        return jsonify({'ok': False, 'error': 'Bản nộp rỗng'}), 400
+    locked = [tuple(p) for p in job['locked_pairs']]
+    missing = _ord.s9_locked_missing(job['s8_text'], text, locked)
+    if missing:
+        return jsonify({'ok': False, 'error': 'Thuật ngữ đã khóa bị đổi/mất: ' + ', '.join(missing),
+                        'missing_locked': missing}), 409
+    conn = get_db_connection()
+    try:
+        _official_tr_ensure(conn)
+        conn.execute(_OPENROUTER_DRAFT_DDL)
+        row = conn.execute("SELECT id, person_id, draft, model FROM openrouter_draft WHERE id=?",
+                           (job['draft_id'],)).fetchone()
+        if not row:
+            return jsonify({'ok': False, 'error': 'Không tìm thấy bản nháp'}), 404
+        acc = _s9_latest_accept(conn, job['draft_id'], row['draft'])
+        if not acc:
+            return jsonify({'ok': False, 'error': 'Quyết định accept không còn hiệu lực (đã đổi hoặc bản nháp đổi)'}), 409
+        version = _ord.s9_version_code(text)
+        now = datetime.now().isoformat()
+        model_label = 'S9 %s · %s' % (version, row['model'] or '')
+        conn.execute("UPDATE person_official_translation SET is_active=0, withdrawn_by=?, withdrawn_at=? "
+                     "WHERE person_id=? AND is_active=1", (email, now, row['person_id']))
+        cur = conn.execute(
+            "INSERT INTO person_official_translation (person_id, draft_id, decision_id, draft_hash, text_vi, model, "
+            "published_by, published_at, is_active) VALUES (?,?,?,?,?,?,?,?,1)",
+            (row['person_id'], job['draft_id'], acc[0], acc[1], text, model_label, email, now))
+        pot_id = cur.lastrowid
+        _s8_log_write(conn, 'submit', email, person_id=row['person_id'], draft_id=job['draft_id'],
+                      draft_hash=acc[1], detail='%s · official_translation#%s' % (version, pot_id))
+        pack = {'person_id': row['person_id'], 'draft_id': job['draft_id'], 'decision_id': acc[0],
+                'source_hash': acc[1], 'version_code': version, 'official_translation_id': pot_id,
+                'text_vi': text, 'published_by': email, 'published_at': now}
+        exports = {}
+        exports['json'] = {'ok': True, 'data': pack}
+        title = 'Đạo Ảnh · %s · %s' % (row['person_id'], version)
+        try:
+            epub = _ord.s9_epub_bytes(title, text, row['person_id'], version, acc[1])
+            exports['epub'] = {'ok': True, 'b64': base64.b64encode(epub).decode('ascii'),
+                               'filename': '%s_%s.epub' % (row['person_id'], version)}
+        except Exception as e:  # lỗi xuất: nộp vẫn giữ, báo để S9 làm lại
+            exports['epub'] = {'ok': False, 'error': str(e)[:200]}
+        exports['pdf'] = {'ok': False, 'error': 'Chưa cài thư viện PDF và font tiếng Việt (chờ quyết định)'}
+        for fmt, res in exports.items():
+            _s8_log_write(conn, 'export' if res.get('ok') else 'export_failed', email,
+                          person_id=row['person_id'], draft_id=job['draft_id'], draft_hash=acc[1],
+                          detail='%s · %s%s' % (fmt, version, '' if res.get('ok') else ' · ' + res.get('error', '')))
+        conn.commit()
+        return jsonify({'ok': True, 'id': pot_id, 'version_code': version, 'exports': exports})
+    except Exception as e:
+        conn.rollback()
+        return jsonify({'ok': False, 'error': str(e)[:200]}), 500
+    finally:
+        conn.close()
+
+
 @app.route('/daoanh/api/admin/draft-decisions', methods=['GET'])
 def api_admin_draft_decisions_list():
     """GET — liệt kê quyết định accept/reject của bản nháp (chỉ SELECT). Lọc tùy chọn: draft_id."""
@@ -31376,7 +31626,8 @@ def api_admin_draft_decision(draft_id):
     conn = get_db_connection()
     try:
         conn.execute(_OPENROUTER_DRAFT_DDL)
-        row = conn.execute("SELECT id, draft, source FROM openrouter_draft WHERE id=?", (draft_id,)).fetchone()
+        row = conn.execute("SELECT id, draft, source, person_id FROM openrouter_draft WHERE id=?",
+                           (draft_id,)).fetchone()
         if not row or row['source'] != 't531_draft':
             return jsonify({'ok': False, 'error': 'Không tìm thấy bản nháp'}), 404
         try:
@@ -31391,6 +31642,9 @@ def api_admin_draft_decision(draft_id):
         cur = conn.execute(
             "INSERT INTO openrouter_draft_decision (draft_id, draft_hash, decision, reason, decided_by, decided_role) "
             "VALUES (?,?,?,?,?,'admin')", (draft_id, draft_hash, decision, reason, email))
+        # Nhật ký S8 cùng transaction: 'sign_accept' = Admin đã bấm xác nhận "Duyệt sang S9?".
+        _s8_log_write(conn, 'sign_accept' if decision == 'accept' else 'reject', email,
+                      person_id=row['person_id'], draft_id=draft_id, draft_hash=draft_hash, detail=reason)
         conn.commit()
         return jsonify({'ok': True, 'decision_id': cur.lastrowid, 'draft_id': draft_id,
                         'decision': decision, 'decided_by': email})
@@ -32305,9 +32559,185 @@ def t445_batch_monitor():
     # Not implemented yet (T444 backend pending) - returns idle state
     return jsonify({"success": True, "step": "idle", "progress": 0, "total": 0, "logs": [], "errors": [], "stats": {"ok": 0, "review": 0, "error": 0}}), 200
 
+# ── Lượt 1 (đợt d): dịch tự động 10:00 giờ VN. Dừng khi đủ 20 ID THÀNH CÔNG. Chỉ một lượt tại một thời điểm. ──
+import threading as _lot1_threading
+_LOT1_LOCK = _lot1_threading.Lock()
+_LOT1_STOP = _lot1_threading.Event()
+
+
+def _lot1_now():
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    return _dt.now(_tz(_td(hours=7)))
+
+
+def _lot1_run_locked(trigger):
+    import time as _time
+    import or_draft_rules as _ord
+    conn = get_db_connection()
+    try:
+        _ord.lot1_ensure(conn)
+        now = _lot1_now()
+        if trigger == 'schedule' and _ord.lot1_ran_today(conn, now.date().isoformat()):
+            return {'ok': True, 'skipped': 'đã có lượt tự động hôm nay'}
+        _LOT1_STOP.clear()
+        cur = conn.execute("INSERT INTO dt_lot1_run (trigger, started_at, status) VALUES (?,?,'running')",
+                           (trigger, now.isoformat()))
+        run_id = cur.lastrowid
+        cand = [r[0] for r in conn.execute(_ord.lot1_candidate_sql()).fetchall()]
+        conn.commit()
+    finally:
+        conn.close()
+
+    def _trial(pid):
+        c = get_db_connection()
+        try:
+            r = _or_trial_person(c, pid)
+            c.commit()
+            return r
+        except Exception:
+            c.rollback()
+            raise
+        finally:
+            c.close()
+
+    def _record(pid, outcome, result, attempts):
+        if outcome == 'ok':
+            return
+        c = get_db_connection()
+        try:
+            now_iso = _lot1_now().isoformat()
+            reason_txt = str((result or {}).get('reason') or '')
+            if outcome == 'glossary_unlocked':
+                _ord.editor_queue_add(c, pid, 'glossary_unlocked',
+                                      ', '.join((result or {}).get('unlocked_terms') or []), run_id, now_iso)
+            elif outcome == 'invalid':
+                _ord.editor_queue_add(c, pid, 'invalid_output', reason_txt, run_id, now_iso)
+            elif outcome == 'temp':
+                _ord.editor_queue_add(c, pid, 'openrouter_error', reason_txt, run_id, now_iso)
+            else:
+                _ord.editor_queue_add(c, pid, str((result or {}).get('reason') or (result or {}).get('status')
+                                                  or 'permanent'), reason_txt, run_id, now_iso)
+            c.commit()
+        finally:
+            c.close()
+
+    summary = _ord.lot1_run_loop(cand, _trial, _record, _time.sleep, _time.monotonic, _LOT1_STOP.is_set)
+    conn = get_db_connection()
+    try:
+        conn.execute("UPDATE dt_lot1_run SET ended_at=?, ok_count=?, scanned=?, stop_reason=?, status=? WHERE id=?",
+                     (_lot1_now().isoformat(), summary['ok_count'], summary['scanned'],
+                      summary['stop_reason'], summary['status'], run_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return {'ok': True, 'run_id': run_id, **summary}
+
+
+def _lot1_run(trigger):
+    if not _LOT1_LOCK.acquire(blocking=False):
+        return {'ok': False, 'error': 'Lượt 1 đang chạy'}
+    try:
+        return _lot1_run_locked(trigger)
+    except Exception as e:
+        print('[lot1] lỗi:', e, flush=True)
+        conn = get_db_connection()
+        try:
+            conn.execute("UPDATE dt_lot1_run SET status='error', ended_at=?, stop_reason=? WHERE status='running'",
+                         (_lot1_now().isoformat(), str(e)[:200]))
+            conn.commit()
+        finally:
+            conn.close()
+        return {'ok': False, 'error': str(e)[:200]}
+    finally:
+        _LOT1_LOCK.release()
+
+
+def _lot1_scheduler():
+    """Thread nền: chờ đến 10:00 giờ VN mỗi ngày rồi chạy lượt tự động."""
+    import time as _time
+    import or_draft_rules as _ord
+    from datetime import timedelta as _td
+    while True:
+        now = _lot1_now()
+        target = now.replace(hour=_ord.LOT1_HOUR_VN, minute=0, second=0, microsecond=0)
+        if target <= now:
+            target = target + _td(days=1)
+        while True:
+            left = (target - _lot1_now()).total_seconds()
+            if left <= 0:
+                break
+            _time.sleep(min(left, 60))
+        print('[lot1] lượt tự động:', _lot1_run('schedule'), flush=True)
+        _time.sleep(5)
+
+
+@app.route('/daoanh/api/admin/lot1/start', methods=['POST'])
+def api_admin_lot1_start():
+    """POST — bắt đầu Lượt 1 ngay (nền). Không chạy song song."""
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    if _LOT1_LOCK.locked():
+        return jsonify({'ok': False, 'error': 'Lượt 1 đang chạy'}), 409
+    _lot1_threading.Thread(target=_lot1_run, args=('manual',), daemon=True, name='lot1-manual').start()
+    return jsonify({'ok': True, 'started': True})
+
+
+@app.route('/daoanh/api/admin/lot1/stop', methods=['POST'])
+def api_admin_lot1_stop():
+    """POST — yêu cầu dừng Lượt 1 sau ID đang dịch."""
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    _LOT1_STOP.set()
+    return jsonify({'ok': True, 'running': _LOT1_LOCK.locked()})
+
+
+@app.route('/daoanh/api/admin/lot1/status', methods=['GET'])
+def api_admin_lot1_status():
+    """GET — đang chạy? 5 lượt gần nhất; số mục mở trong hàng chờ Editor theo lý do."""
+    import or_draft_rules as _ord
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    conn = get_db_connection()
+    try:
+        _ord.lot1_ensure(conn)
+        runs = [dict(r) for r in conn.execute(
+            "SELECT id, trigger, started_at, ended_at, ok_count, scanned, stop_reason, status "
+            "FROM dt_lot1_run ORDER BY id DESC LIMIT 5").fetchall()]
+        queue = {r['reason']: r['n'] for r in conn.execute(
+            "SELECT reason, COUNT(*) AS n FROM dt_editor_queue WHERE resolved_at IS NULL GROUP BY reason").fetchall()}
+        conn.commit()
+        return jsonify({'ok': True, 'running': _LOT1_LOCK.locked(), 'target': _ord.LOT1_TARGET,
+                        'schedule': '10:00 hằng ngày (giờ Việt Nam)', 'runs': runs, 'editor_queue': queue})
+    finally:
+        conn.close()
+
+
+@app.route('/daoanh/api/admin/lot1/editor-queue', methods=['GET'])
+def api_admin_lot1_editor_queue():
+    """GET — hàng chờ Editor (mục mở), mới nhất trước."""
+    import or_draft_rules as _ord
+    _, err = _t531_admin_gate()
+    if err:
+        return err
+    conn = get_db_connection()
+    try:
+        _ord.lot1_ensure(conn)
+        items = [dict(r) for r in conn.execute(
+            "SELECT id, person_id, reason, detail, run_id, created_at FROM dt_editor_queue "
+            "WHERE resolved_at IS NULL ORDER BY id DESC LIMIT 200").fetchall()]
+        conn.commit()
+        return jsonify({'ok': True, 'items': items})
+    finally:
+        conn.close()
+
+
 if __name__ == '__main__':
     import os as _os
     _port = int(_os.environ.get('APP_PORT', 5000))
+    _lot1_threading.Thread(target=_lot1_scheduler, daemon=True, name='lot1-scheduler').start()
     app.run(host='127.0.0.1', port=_port, debug=False, threaded=True, use_reloader=False)
 
 

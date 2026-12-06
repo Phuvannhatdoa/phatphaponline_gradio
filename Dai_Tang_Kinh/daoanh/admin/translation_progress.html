@@ -420,13 +420,13 @@
 <div id="tab-dich-truong" class="tab-pane">
   <div class="da-tabbar" role="tablist">
     <button class="da-tab active" role="tab" onclick="dtSwitch('s1', this)">S1 Nguồn</button>
-    <button class="da-tab" role="tab" onclick="dtSwitch('s2', this)">S2 Chạy &amp; lỗi</button>
-    <button class="da-tab" role="tab" onclick="dtSwitch('s3', this)">S3 Thuật ngữ &amp; cờ</button>
-    <button class="da-tab" role="tab" onclick="dtSwitch('s4', this)">S4 Gói &amp; outbound</button>
-    <button class="da-tab" role="tab" onclick="dtSwitch('s5', this)">S5 Lịch sử artifact</button>
-    <button class="da-tab" role="tab" onclick="dtSwitch('s67', this)">S6/S7 Nhập &amp; so sánh</button>
+    <button class="da-tab" role="tab" onclick="dtSwitch('s2', this)">S2 Chạy & lỗi</button>
+    <button class="da-tab" role="tab" onclick="dtSwitch('s3', this)">S3 Thuật ngữ & cờ</button>
+    <button class="da-tab" role="tab" onclick="dtSwitch('s67', this)">S6/S7 Nhập & so sánh</button>
     <button class="da-tab" role="tab" onclick="dtSwitch('s8', this)">S8 Quyết định Admin</button>
-    <button class="da-tab" role="tab" onclick="dtSwitch('stat', this); dtStatsLoad()">Thống kê lần 1</button>
+    <button class="da-tab" role="tab" onclick="dtSwitch('s9', this)">S9 Chưởng Ấn</button>
+    <button class="da-tab" role="tab" onclick="dtSwitch('stat', this)">Thống kê lần 1</button>
+    <button class="da-tab" role="tab" onclick="dtSwitch('lot1', this)">Lượt 1 · Lượt dịch đầu tiên</button>
   </div>
   <div class="dt-pane active" id="dt-pane-s1">
   <div class="dt-lookup-wrap" style="border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:10px;">
@@ -507,17 +507,40 @@
       </div>
     </div>
   </div>
-  <div class="dt-pane" id="dt-pane-stat">
-    <div style="font-size:13px;margin-bottom:8px;">Chạy lần 1 tuần tự: lấy tối đa 20 ID có tiểu sử nhưng chưa có bản nháp, dịch từng ID, cách nhau 3 giây. Dừng ngay khi gặp 429 hoặc lỗi.</div>
-    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
-      <label style="font-size:13px;">Số ID: <input id="dt-batch-n" type="number" min="1" max="20" value="20" style="width:70px;"></label>
-      <button class="btn" id="dt-batch-start" onclick="dtBatchStart()">Bắt đầu lượt</button>
-      <button class="btn" id="dt-batch-stop" onclick="dtBatchStop()" disabled>Dừng</button>
+  <div class="dt-pane" id="dt-pane-s9">
+    <p style="margin:0 0 6px;font-size:13px;"><strong>S9 — Chưởng Ấn</strong> <span style="font-size:12px;color:var(--muted);">Gửi đoạn S8 đã duyệt sang Claude Code để trau chuốt, xem khác biệt, rồi nộp DB chính và xuất gói. Thuật ngữ đã khóa ở S3 không được đổi.</span></p>
+    <div id="dt-s9-status" style="font-size:12px;color:var(--muted);margin-bottom:6px;">Chưa có bản S8 đang xem.</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" id="dt-s9-send" class="t50-btn-run" disabled aria-disabled="true" onclick="dtS9Send()">Trau chuốt và nộp DB chính</button>
+      <button type="button" id="dt-s9-check" class="t50-btn-run" disabled aria-disabled="true" onclick="dtS9Check()">Kiểm tra kết quả từ Claude Code</button>
     </div>
-    <pre id="dt-batch-log" style="white-space:pre-wrap;font-size:12px;max-height:220px;overflow:auto;margin:0 0 12px;"></pre>
-    <div style="font-size:13px;font-weight:700;margin-bottom:6px;">Thống kê các ID đã dịch lần 1</div>
-    <div><button class="btn" onclick="dtStatsLoad()">Làm mới</button></div>
-    <div id="dt-stats-out" style="margin-top:8px;"></div>
+    <div id="dt-s9-job" style="font-size:12px;margin-top:6px;white-space:pre-wrap;"></div>
+    <div id="dt-s9-diff" style="font-family:monospace;font-size:12px;white-space:pre-wrap;max-height:260px;overflow:auto;margin-top:8px;"></div>
+    <textarea id="dt-s9-text" rows="10" style="width:100%;margin-top:8px;font:inherit;font-size:14px;display:none;" aria-label="Bản trau chuốt (Admin có thể sửa)"></textarea>
+    <div style="margin-top:8px;"><button type="button" id="dt-s9-submit" class="t50-btn-run" disabled aria-disabled="true" onclick="dtS9Submit()">Nộp DB chính và xuất gói</button></div>
+    <div id="dt-s9-out" style="font-size:13px;margin-top:8px;"></div>
+  </div>
+  <div class="dt-pane" id="dt-pane-stat">
+    <p style="margin:0 0 6px;font-size:13px;"><strong>Thống kê tiến độ dịch</strong> <span style="font-size:12px;color:var(--muted);">(đếm trực tiếp từ SQLite khi mở tab; trên tổng ID người trong bảng people; không ước lượng)</span></p>
+    <div id="dt-prog-stats" style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:13px;">
+      <div style="color:var(--muted);">Đang tải…</div>
+    </div>
+    <div style="margin-top:8px;"><button class="btn" onclick="dtProgStatsLoad()">Làm mới</button></div>
+  </div>
+  <div class="dt-pane" id="dt-pane-lot1">
+    <p style="margin:0 0 6px;font-size:13px;"><strong>Lượt 1 · Lượt dịch đầu tiên</strong></p>
+    <div style="font-size:13px;margin-bottom:8px;">Tự động 10:00 hằng ngày (giờ Việt Nam): lấy ID có tiểu sử nhưng chưa có bản nháp, dịch tuần tự, cách nhau 3 giây. Dừng khi đủ 20 ID thành công. Lỗi tạm thời (429, openrouter_error) thử lại tối đa 3 lần mỗi ID, tối đa 2 giờ mỗi lượt. Lỗi vĩnh viễn và ID chờ khóa thuật ngữ vào hàng chờ Editor, không tính vào 20.</div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+      <button class="btn" id="dt-lot1-start" onclick="dtLot1Start()">Chạy Lượt 1 ngay</button>
+      <button class="btn" onclick="dtLot1Stop()">Dừng</button>
+      <button class="btn" onclick="dtLot1Refresh()">Làm mới</button>
+    </div>
+    <div id="dt-lot1-msg" style="font-size:12px;color:var(--muted);margin-bottom:8px;"></div>
+    <div id="dt-lot1-status" style="font-size:13px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:12px;">Đang tải…</div>
+    <div style="font-size:13px;font-weight:700;margin-bottom:6px;">Lịch sử lượt gần nhất</div>
+    <div id="dt-lot1-runs" style="margin-bottom:12px;"></div>
+    <div style="font-size:13px;font-weight:700;margin-bottom:6px;">Hàng chờ Editor (mục mở)</div>
+    <div id="dt-lot1-queue"></div>
   </div>
   <div class="dt-pane" id="dt-pane-s8">
     <p style="margin:0 0 6px;font-size:13px;"><strong>S8 — Quyết định Admin</strong></p>
@@ -527,11 +550,17 @@
       <div style="font-size:12px;color:var(--muted);margin:4px 0;">Chỉ bản nháp đang chờ Admin (status=ok) mới nhận quyết định. Nút Rút dùng được với mọi bản duyệt còn hiệu lực của ID này (danh sách đọc từ server, chỉ GET).</div>
       <div style="margin:6px 0;"><label for="dt-ap-reason">Lý do:</label> <input id="dt-ap-reason" type="text" maxlength="2000" autocomplete="off" style="font:inherit;padding:4px;width:320px;max-width:100%;"></div>
       <div id="dt-ap-draft-btns" style="margin:6px 0;">
-        <button type="button" id="dt-ap-accept" class="t50-btn-run" disabled aria-disabled="true">Duyệt bản nháp</button>
-        <button type="button" id="dt-ap-reject" class="t50-btn-run" disabled aria-disabled="true">Từ chối bản nháp</button>
+        <button type="button" id="dt-ap-accept" class="t50-btn-run" disabled aria-disabled="true">Duyệt sang S9</button>
+        <button type="button" id="dt-ap-reject" class="t50-btn-run" disabled aria-disabled="true">Từ chối</button>
+        <button type="button" id="dt-ap-withdraw" class="t50-btn-run" disabled aria-disabled="true" title="Gỡ bản dịch chính thức đang hiệu lực của ID (nếu có)">Rút</button>
       </div>
       <div id="dt-ap-list" style="margin-top:6px;"></div>
       <div id="dt-ap-existing" style="margin-top:6px;"></div>
+      <div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px;">
+        <div><strong>Nhật ký S8</strong> <span style="font-size:12px;color:var(--muted);">(chỉ đọc: không sửa, không xóa)</span></div>
+        <div style="margin:6px 0;"><button type="button" class="t50-btn-run" onclick="dtS8LogLoad()">Làm mới nhật ký</button></div>
+        <div id="dt-s8-log" style="font-size:12px;"></div>
+      </div>
       <div id="dt-ap-msg" style="margin-top:6px;color:var(--muted);"></div>
     </div>
     <p class="note" style="font-size:12px;color:var(--muted);margin:8px 0 0;">Đánh dấu đã đọc banner, nút Xác nhận lại (revalidation) và điều kiện H2: chưa triển khai theo wireframe. Mọi ghi quyết định chỉ xảy ra khi Admin bấm nút ở khối trên.</p>
@@ -2914,100 +2943,95 @@ async function dtVerifyTerm(han, vi, btn, cell) {
   dtS3ApplyLocked();
   } catch (e) { btn.disabled = false; cell.textContent = 'Lỗi: ' + e.message; }
 }
-let dtBatchRunning = false, dtBatchStopReq = false;
-function dtBatchLog(msg) {
-  const el = document.getElementById('dt-batch-log');
-  if (el) { el.textContent += msg + '\n'; el.scrollTop = el.scrollHeight; }
+/* ── Lượt 1 (đợt d): chạy phía server (scheduler 10:00 + nút chạy ngay). UI chỉ bật/tắt và xem trạng thái. ── */
+function dtLot1Msg(msg, isErr) {
+  const el = document.getElementById('dt-lot1-msg');
+  if (el) { el.textContent = msg; el.style.color = isErr ? '#b00020' : 'var(--muted)'; }
 }
-function dtBatchSetBtns() {
-  const s = document.getElementById('dt-batch-start'), x = document.getElementById('dt-batch-stop');
-  if (s) s.disabled = dtBatchRunning;
-  if (x) x.disabled = !dtBatchRunning;
+function dtLot1Cell(v) {
+  const td = document.createElement('td');
+  td.style.cssText = 'padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top;';
+  if (v instanceof Node) td.append(v); else td.textContent = (v === null || v === undefined) ? '' : String(v);
+  return td;
 }
-function dtBatchStop() {
-  if (!dtBatchRunning) return;
-  dtBatchStopReq = true;
-  dtBatchLog('Yêu cầu dừng: sẽ dừng sau ID đang dịch.');
-}
-async function dtBatchStart() {
-  if (dtBatchRunning) return;
-  const n = Math.max(1, Math.min(20, parseInt((document.getElementById('dt-batch-n') || {}).value, 10) || 20));
-  dtBatchRunning = true; dtBatchStopReq = false; dtBatchSetBtns();
-  dtBatchLog('--- Lượt mới: tối đa ' + n + ' ID ---');
-  try {
-    const c = await (await fetch(API + '/daoanh/api/admin/dt-batch/candidates?limit=' + n,
-      { headers: { 'X-Session-Token': token() } })).json();
-    if (!c.ok) { dtBatchLog('Lỗi lấy danh sách: ' + (c.error || '')); return; }
-    if (!c.items.length) { dtBatchLog('Không còn ID nào chưa có bản nháp.'); return; }
-    for (const it of c.items) {
-      if (dtBatchStopReq) { dtBatchLog('Đã dừng theo yêu cầu.'); break; }
-      dtBatchLog('Đang dịch ' + it.id + ' (' + (it.name_zh || '') + ')…');
-      const r = await fetch(API + '/daoanh/api/admin/openrouter-trial/' + encodeURIComponent(it.id), {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Token': token() }
-      });
-      const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
-      const errTxt = String(d.error || '') + ' ' + String(d.codes || '');
-      if (r.status === 429 || /quota|rate.?limit|429/i.test(errTxt)) {
-        dtBatchLog('Dừng: gặp 429 hoặc hết quota ở ' + it.id + '. Không thử lại.'); break;
-      }
-      if (!d.ok && d.status !== 'skip') {
-        dtBatchLog('Dừng: lỗi ở ' + it.id + ': ' + (d.error || d.status || 'lỗi') + '.'); break;
-      }
-      dtBatchLog(it.id + ' → ' + (d.status || '?') + (d.reason ? ' (' + d.reason + ')' : '') + (d.ok ? '' : ' · bỏ qua'));
-      await new Promise(res => setTimeout(res, 3000));
-    }
-    dtBatchLog('Kết thúc lượt.');
-  } catch (e) {
-    dtBatchLog('Lỗi: ' + e.message);
-  } finally {
-    dtBatchRunning = false; dtBatchSetBtns(); dtStatsLoad();
+function dtLot1Table(headers, rows) {
+  const t = document.createElement('table');
+  t.style.cssText = 'width:100%;border-collapse:collapse;font-size:13px;';
+  const hr = document.createElement('tr');
+  for (const h of headers) {
+    const th = document.createElement('th');
+    th.style.cssText = 'text-align:left;border-bottom:1px solid var(--line);padding:4px 6px;';
+    th.textContent = h; hr.append(th);
   }
+  const thead = document.createElement('thead'); thead.append(hr); t.append(thead);
+  const tb = document.createElement('tbody');
+  for (const r of rows) {
+    const tr = document.createElement('tr');
+    for (const v of r) tr.append(dtLot1Cell(v));
+    tb.append(tr);
+  }
+  t.append(tb);
+  const wrap = document.createElement('div'); wrap.style.cssText = 'overflow-x:auto;';
+  wrap.append(t);
+  return wrap;
+}
+async function dtLot1Start() {
+  dtLot1Msg('Đang gửi yêu cầu…');
+  try {
+    const r = await fetch(API + '/daoanh/api/admin/lot1/start', { method: 'POST', headers: { 'X-Session-Token': token() } });
+    const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+    if (!d.ok) { dtLot1Msg('Không bắt đầu được: ' + (d.error || ('HTTP ' + r.status)), true); return; }
+    dtLot1Msg('Đã bắt đầu Lượt 1 ở nền. Bấm Làm mới để xem tiến độ.');
+    dtLot1Refresh();
+  } catch (e) { dtLot1Msg('Lỗi: ' + e.message, true); }
+}
+async function dtLot1Stop() {
+  try {
+    const d = await (await fetch(API + '/daoanh/api/admin/lot1/stop', { method: 'POST', headers: { 'X-Session-Token': token() } })).json();
+    dtLot1Msg(d.ok ? 'Đã yêu cầu dừng: sẽ dừng sau ID đang dịch.' : 'Lỗi: ' + (d.error || ''), !d.ok);
+  } catch (e) { dtLot1Msg('Lỗi: ' + e.message, true); }
+}
+async function dtLot1Refresh() {
+  const box = document.getElementById('dt-lot1-status');
+  const runsBox = document.getElementById('dt-lot1-runs');
+  const qBox = document.getElementById('dt-lot1-queue');
+  if (!box || !runsBox || !qBox) return;
+  try {
+    const d = await (await fetch(API + '/daoanh/api/admin/lot1/status', { headers: { 'X-Session-Token': token() } })).json();
+    if (!d.ok) { box.textContent = 'Lỗi: ' + (d.error || ''); return; }
+    const q = d.editor_queue || {};
+    const qKeys = Object.keys(q);
+    box.replaceChildren();
+    for (const ln of [
+      'Trạng thái: ' + (d.running ? 'đang chạy' : 'đang nghỉ'),
+      'Lịch: ' + d.schedule + ' · mục tiêu ' + d.target + ' ID thành công mỗi lượt',
+      'Hàng chờ Editor (mục mở): ' + (qKeys.length ? qKeys.map(k => k + ' ' + q[k]).join(' · ') : 'không có'),
+    ]) {
+      const p = document.createElement('div'); p.textContent = ln; box.append(p);
+    }
+    const runs = d.runs || [];
+    runsBox.replaceChildren(runs.length
+      ? dtLot1Table(['#', 'Kiểu', 'Bắt đầu', 'Kết thúc', 'ID thành công', 'Đã quét', 'Lý do dừng', 'Trạng thái'],
+          runs.map(r => [r.id, r.trigger, r.started_at, r.ended_at, r.ok_count, r.scanned, r.stop_reason, r.status]))
+      : document.createTextNode('Chưa có lượt nào.'));
+    const qr = await (await fetch(API + '/daoanh/api/admin/lot1/editor-queue', { headers: { 'X-Session-Token': token() } })).json();
+    if (!qr.ok) { qBox.textContent = 'Lỗi: ' + (qr.error || ''); return; }
+    const items = qr.items || [];
+    qBox.replaceChildren(items.length
+      ? dtLot1Table(['ID', 'Lý do', 'Chi tiết', 'Lượt', 'Thời điểm', ''],
+          items.map(it => {
+            const b = document.createElement('button'); b.className = 'btn'; b.textContent = 'Mở S3';
+            b.addEventListener('click', () => dtOpenS3(it.person_id));
+            return [it.person_id, it.reason, it.detail || '', it.run_id || '', it.created_at || '', b];
+          }))
+      : document.createTextNode('Không có mục nào đang chờ.'));
+  } catch (e) { box.textContent = 'Lỗi: ' + e.message; }
 }
 function dtOpenS3(id) {
   const inp = document.getElementById('dt-lookup-input'); if (inp) inp.value = id;
   dtLookup();
   const b = document.querySelector('#tab-dich-truong .da-tab[onclick="dtSwitch(\'s3\', this)"]');
   if (b) b.click();
-}
-async function dtStatsLoad() {
-  const box = document.getElementById('dt-stats-out');
-  if (!box) return;
-  box.textContent = 'Đang tải…';
-  try {
-    const d = await (await fetch(API + '/daoanh/api/admin/dt-stats', { headers: { 'X-Session-Token': token() } })).json();
-    if (!d.ok) { box.textContent = 'Lỗi: ' + (d.error || ''); return; }
-    if (!d.items.length) { box.textContent = 'Chưa có bản nháp nào.'; return; }
-    // Số [?] còn lại lớn nằm trên.
-    d.items.sort((a, b) => (Number(b.flagged) || 0) - (Number(a.flagged) || 0));
-    const t = document.createElement('table');
-    t.style.cssText = 'width:100%;border-collapse:collapse;font-size:13px;';
-    const hr = document.createElement('tr');
-    for (const h of ['ID', 'Bản nháp #', 'Model', 'Thời điểm', 'Trạng thái', 'Chưa xác minh còn lại', '']) {
-      const th = document.createElement('th');
-      th.style.cssText = 'text-align:left;border-bottom:1px solid var(--line);padding:4px 6px;';
-      th.textContent = h; hr.append(th);
-    }
-    const thead = document.createElement('thead'); thead.append(hr); t.append(thead);
-    const tb = document.createElement('tbody');
-    for (const it of d.items) {
-      const tr = document.createElement('tr');
-      const vals = [it.person_id, '#' + it.draft_id, it.model || '', it.created_at || '', it.status || '?', String(it.flagged)];
-      for (const v of vals) {
-        const td = document.createElement('td');
-        td.style.cssText = 'padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top;';
-        td.textContent = v; tr.append(td);
-      }
-      const td = document.createElement('td');
-      td.style.cssText = 'padding:4px 6px;border-bottom:1px solid var(--line);';
-      const b = document.createElement('button'); b.className = 'btn'; b.textContent = 'Mở S3';
-      b.addEventListener('click', () => dtOpenS3(it.person_id));
-      td.append(b); tr.append(td);
-      tb.append(tr);
-    }
-    t.append(tb);
-    const wrap = document.createElement('div'); wrap.style.cssText = 'overflow-x:auto;';
-    wrap.append(t); box.replaceChildren(wrap);
-  } catch (e) { box.textContent = 'Lỗi: ' + e.message; }
 }
 async function dtRunDraft() {
   // Admin chốt 2026-12-03: 1 lần bấm = dịch đúng 1 lần cho CẢ 4 LLM, tuần tự Ernie → Nemotron →
@@ -3030,6 +3054,12 @@ async function dtRunDraft() {
     const errTxt = String(d.error || '') + ' ' + String(d.codes || '');
     if (r.status === 429 || /quota|rate.?limit|429/i.test(errTxt)) {
       reason.textContent = 'Dừng: Ernie gặp 429 hoặc hết quota. Không thử lại tự động. Báo điều phối.';
+      return;
+    }
+    if (d.ok && d.status === 'glossary_unlocked') {
+      // Gate 1 (server): ID bị chặn vì có thuật ngữ chưa khóa ở S3 — hiện rõ ID và thuật ngữ.
+      reason.textContent = 'Chưa dịch được ID ' + id + ': chưa khóa thuật ngữ ở S3 → ' +
+        ((d.unlocked_terms || []).join(', ') || '(không rõ)') + '. Hãy khóa ở S3 rồi dịch lại.';
       return;
     }
     log.push('Ernie: ' + (d.ok
@@ -3198,40 +3228,70 @@ async function dtRevokeById(approvalId, label) {
   else dtApproveMsg('Lỗi rút duyệt ' + (label || '') + ' (HTTP ' + status + '): ' + (d.error || ''), true);
   await dtRefreshApprovals();
 }
+/* S8 (đợt b): "Duyệt sang S9" chỉ ghi chữ ký (quyết định accept + nhật ký) sau khi Admin xác nhận.
+   KHÔNG nộp DB chính ở đây — nộp DB chính là việc của S9 (đợt c). */
 async function dtDecideDraft(decision) {
   if (!dtApprovalDraft) return;
+  if (decision === 'accept' && !window.confirm('Duyệt sang S9?')) return;
   const reason = (document.getElementById('dt-ap-reason').value || '').trim() || null;
   const { status, d } = await dtApiPost('/daoanh/api/admin/draft-decision/' + dtApprovalDraft.id, { decision, reason });
   if (!d.ok) { dtApproveMsg('Lỗi quyết định bản nháp (HTTP ' + status + '): ' + (d.error || ''), true); return; }
   const id = dtApprovalDraft.id;
-  if (decision !== 'accept') {
-    dtApproveMsg('Đã từ chối bản nháp #' + id + ' (decision_id ' + d.decision_id + ')');
-    dtSetDraftButtons(false);
-    dtS8Refresh();
-    return;
-  }
-  // DUYỆT = ghi quyết định accept + lưu vào DB làm bản dịch chính thức (một bước).
-  dtApproveMsg('Đã ghi quyết định duyệt (decision_id ' + d.decision_id + '). Đang lưu vào DB…');
-  const pub = await dtApiPost('/daoanh/api/admin/official-translation/publish', { draft_id: id });
-  if (pub.d.ok) {
-    dtApproveMsg('Đã DUYỆT và LƯU VÀO DB làm bản dịch chính thức của ' + dtCurrentId + ' (bản #' + pub.d.id + '). Xem tại person.html.');
-    const msgEl = document.getElementById('dt-ap-msg');
-    if (msgEl) {
-      const a = document.createElement('a');
-      a.href = '/daoanh/admin/person.html?id=' + encodeURIComponent(dtCurrentId);
-      a.target = '_blank'; a.rel = 'noopener';
-      a.textContent = 'Mở person.html?id=' + dtCurrentId;
-      a.style.cssText = 'margin-left:8px;text-decoration:underline;';
-      msgEl.append(a);
-    }
-    dtSetDraftButtons(false);
+  if (decision === 'accept') {
+    dtApproveMsg('Đã duyệt sang S9 bản nháp #' + id + ' (decision_id ' + d.decision_id + '). Chưa nộp DB chính — việc đó ở S9.');
   } else {
-    dtApproveMsg('Quyết định đã ghi nhưng LƯU DB lỗi (HTTP ' + pub.status + '): ' + (pub.d.error || '') + '. Bấm DUYỆT BẢN NHÁP lại để thử lưu.', true);
+    dtApproveMsg('Đã từ chối bản nháp #' + id + ' (decision_id ' + d.decision_id + ')');
   }
+  dtSetDraftButtons(false);
   dtS8Refresh();
+}
+/* Rút: gỡ bản dịch chính thức đang hiệu lực của ID (nếu có). Hỏi xác nhận trước khi gỡ. */
+async function dtS8Withdraw() {
+  if (!dtCurrentId) return;
+  const cur = await dtGetJson('/daoanh/api/admin/person/' + encodeURIComponent(dtCurrentId) + '/official-translation');
+  const item = cur.d && cur.d.item;
+  if (!item) { dtApproveMsg('Không có bản dịch chính thức đang hiệu lực để rút.', true); return; }
+  if (!window.confirm('Rút bản dịch chính thức #' + item.id + ' của ' + dtCurrentId + '?')) return;
+  const { status, d } = await dtApiPost('/daoanh/api/admin/official-translation/' + item.id + '/withdraw', {});
+  if (d.ok) dtApproveMsg('Đã rút bản dịch chính thức #' + item.id + '.');
+  else dtApproveMsg('Lỗi rút (HTTP ' + status + '): ' + (d.error || ''), true);
+  dtS8Refresh();
+}
+/* Nhật ký S8: chỉ đọc. Hiển thị bằng textContent. */
+async function dtS8LogLoad() {
+  const box = document.getElementById('dt-s8-log');
+  if (!box) return;
+  box.replaceChildren();
+  if (!dtCurrentId) { box.textContent = 'Chưa có ID đang nạp.'; return; }
+  const { status, d } = await dtGetJson('/daoanh/api/admin/s8-log?person_id=' + encodeURIComponent(dtCurrentId));
+  if (status !== 200 || !d.ok) { box.textContent = 'Lỗi đọc nhật ký (HTTP ' + status + ').'; return; }
+  const evs = d.events || [], decs = d.decisions || [];
+  const h1 = document.createElement('div');
+  h1.style.cssText = 'font-weight:600;margin:4px 0;';
+  h1.textContent = 'Sự kiện S8 (' + evs.length + '):';
+  box.append(h1);
+  if (!evs.length) box.append('Chưa có sự kiện.');
+  evs.forEach((e) => {
+    const row = document.createElement('div');
+    row.textContent = '#' + e.id + ' · ' + e.event + ' · bản nháp #' + (e.draft_id ?? '—') + ' · ' + (e.actor || '') +
+      ' · ' + dtShort(e.at) + (e.detail ? ' · ' + e.detail : '');
+    box.append(row);
+  });
+  const h2 = document.createElement('div');
+  h2.style.cssText = 'font-weight:600;margin:8px 0 4px;';
+  h2.textContent = 'Quyết định đã ghi (' + decs.length + '):';
+  box.append(h2);
+  if (!decs.length) box.append('Chưa có quyết định.');
+  decs.forEach((x) => {
+    const row = document.createElement('div');
+    row.textContent = '#' + x.decision_id + ' · ' + x.decision + ' · bản nháp #' + x.draft_id + ' · ' +
+      (x.decided_by || '') + ' · ' + dtShort(x.decided_at) + (x.reason ? ' · ' + x.reason : '');
+    box.append(row);
+  });
 }
 document.getElementById('dt-ap-accept').addEventListener('click', () => dtDecideDraft('accept'));
 document.getElementById('dt-ap-reject').addEventListener('click', () => dtDecideDraft('reject'));
+document.getElementById('dt-ap-withdraw').addEventListener('click', () => dtS8Withdraw());
 dtS1Init();
 dtUpdateRunButton();
 document.getElementById('dt-run-btn').addEventListener('click', dtRunDraft);
@@ -3253,6 +3313,169 @@ function dtPaneShown(key) {
   else if (key === 's5') dtS5Refresh();
   else if (key === 's67') dtS67Refresh();
   else if (key === 's8') dtS8Refresh();
+  else if (key === 'stat') dtProgStatsLoad();
+  else if (key === 's9') dtS9Refresh();
+  else if (key === 'lot1') dtLot1Refresh();
+}
+
+/* ── S9 Chưởng Ấn (đợt c) ── */
+let dtS9JobId = '';
+let dtS9Pack = null;     // gói JSON của lần nộp gần nhất (để tải về)
+function dtS9SetBtn(id, on) {
+  const b = document.getElementById(id);
+  if (b) { b.disabled = !on; b.setAttribute('aria-disabled', String(!on)); }
+}
+let dtS9JobDraft = 0;   // draft_id của job đang theo dõi
+function dtS9Refresh() {
+  const st = document.getElementById('dt-s9-status');
+  if (!st) return;
+  if (dtS9JobId && (!dtApprovalDraft || dtApprovalDraft.id !== dtS9JobDraft)) {
+    // Đổi ID/bản nháp: bỏ job cũ để không nộp nhầm bản.
+    dtS9JobId = ''; dtS9JobDraft = 0;
+    dtS9Pack = null;
+    document.getElementById('dt-s9-job').textContent = '';
+    document.getElementById('dt-s9-diff').replaceChildren();
+    document.getElementById('dt-s9-text').style.display = 'none';
+    document.getElementById('dt-s9-out').replaceChildren();
+    dtS9SetBtn('dt-s9-submit', false);
+  }
+  if (!dtApprovalDraft || !dtCurrentId) {
+    st.textContent = 'Chưa có bản S8 đang xem. Mở ID và bản nháp ở S8 trước.';
+    dtS9SetBtn('dt-s9-send', false); dtS9SetBtn('dt-s9-check', false); dtS9SetBtn('dt-s9-submit', false);
+    return;
+  }
+  st.textContent = 'Bản S8 #' + dtApprovalDraft.id + ' của ' + dtCurrentId +
+    '. Server chỉ nhận nếu quyết định mới nhất là "Duyệt sang S9".';
+  dtS9SetBtn('dt-s9-send', true);
+  dtS9SetBtn('dt-s9-check', !!dtS9JobId);
+}
+async function dtS9Send() {
+  if (!dtApprovalDraft) return;
+  if (!window.confirm('Gửi bản S8 #' + dtApprovalDraft.id + ' sang Claude Code để trau chuốt?')) return;
+  const { status, d } = await dtApiPost('/daoanh/api/admin/s9/request', { draft_id: dtApprovalDraft.id });
+  if (!d.ok) { document.getElementById('dt-s9-job').textContent = 'Lỗi gửi (HTTP ' + status + '): ' + (d.error || ''); return; }
+  dtS9JobId = d.job_id;
+  dtS9JobDraft = dtApprovalDraft.id;
+  document.getElementById('dt-s9-job').textContent =
+    'Đã tạo job ' + d.job_id + '. Claude Code lấy bằng: python -X utf8 scripts/s9_queue.py show ' + d.job_id +
+    ' — sau đó bấm "Kiểm tra kết quả từ Claude Code".';
+  dtS9SetBtn('dt-s9-check', true);
+  dtS9SetBtn('dt-s9-submit', false);
+}
+async function dtS9Check() {
+  if (!dtS9JobId) return;
+  const out = document.getElementById('dt-s9-job');
+  const { status, d } = await dtGetJson('/daoanh/api/admin/s9/job/' + encodeURIComponent(dtS9JobId));
+  if (status !== 200 || !d.ok) { out.textContent = 'Lỗi đọc job (HTTP ' + status + '): ' + (d.error || ''); return; }
+  const area = document.getElementById('dt-s9-text');
+  const diff = document.getElementById('dt-s9-diff');
+  diff.replaceChildren();
+  if (d.status === 'pending') {
+    out.textContent = 'Job ' + dtS9JobId + ': chưa có kết quả từ Claude Code.';
+    area.style.display = 'none';
+    dtS9SetBtn('dt-s9-submit', false);
+    return;
+  }
+  if (d.status === 'locked_term_changed') {
+    out.textContent = 'Bản trau chuốt làm MẤT thuật ngữ đã khóa: ' + (d.missing_locked || []).join(', ') +
+      '. Không nộp được. Yêu cầu trau chuốt lại.';
+    area.style.display = 'none';
+    dtS9SetBtn('dt-s9-submit', false);
+    return;
+  }
+  out.textContent = 'Job ' + dtS9JobId + ': đã có bản trau chuốt (' + d.version_code + '). Xem khác biệt, sửa nếu cần, rồi nộp.';
+  area.value = d.text_polished || '';
+  area.style.display = 'block';
+  (d.diff || []).forEach((x) => {
+    const row = document.createElement('div');
+    row.textContent = x.op + ' ' + x.text;
+    row.style.color = x.op === '+' ? '#15803d' : (x.op === '-' ? '#dc2626' : 'inherit');
+    diff.append(row);
+  });
+  dtS9SetBtn('dt-s9-submit', true);
+}
+async function dtS9Submit() {
+  if (!dtS9JobId) return;
+  const text = document.getElementById('dt-s9-text').value;
+  if (!window.confirm('Nộp DB chính bản này và xuất gói JSON/ePub?')) return;
+  const { status, d } = await dtApiPost('/daoanh/api/admin/s9/submit', { job_id: dtS9JobId, text });
+  const out = document.getElementById('dt-s9-out');
+  out.replaceChildren();
+  if (!d.ok) {
+    out.textContent = 'Lỗi nộp (HTTP ' + status + '): ' + (d.error || '');
+    return;
+  }
+  const head = document.createElement('div');
+  head.textContent = 'Đã nộp DB chính · mã phiên bản ' + d.version_code + ' (bản #' + d.id + ').';
+  out.append(head);
+  const ex = d.exports || {};
+  if (ex.json && ex.json.ok) {
+    dtS9Pack = ex.json.data;
+    const a = document.createElement('a');
+    a.textContent = 'Tải JSON';
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(dtS9Pack, null, 2)], { type: 'application/json' }));
+    a.download = dtS9Pack.person_id + '_' + dtS9Pack.version_code + '.json';
+    a.style.cssText = 'margin-right:12px;';
+    out.append(a);
+  }
+  if (ex.epub && ex.epub.ok) {
+    const bytes = Uint8Array.from(atob(ex.epub.b64), c => c.charCodeAt(0));
+    const a = document.createElement('a');
+    a.textContent = 'Tải ePub';
+    a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/epub+zip' }));
+    a.download = ex.epub.filename;
+    a.style.cssText = 'margin-right:12px;';
+    out.append(a);
+  } else if (ex.epub) {
+    out.append(document.createTextNode('ePub lỗi: ' + (ex.epub.error || '')));
+  }
+  const pdf = document.createElement('div');
+  pdf.style.cssText = 'color:var(--muted);margin-top:4px;';
+  pdf.textContent = 'PDF: ' + ((ex.pdf && ex.pdf.error) || 'chưa xuất');
+  out.append(pdf);
+  dtS9SetBtn('dt-s9-submit', false);
+  dtS8Refresh();
+}
+
+/* Thống kê tiến độ (đợt a): số đếm thật từ server, không ước lượng. Thanh 0% khi chưa có số liệu. */
+async function dtProgStatsLoad() {
+  const box = document.getElementById('dt-prog-stats');
+  if (!box) return;
+  box.innerHTML = '<div style="color:var(--muted);">Đang đếm từ SQLite…</div>';
+  let status = 0, d = {};
+  try {
+    ({ status, d } = await dtGetJson('/daoanh/api/admin/dt-progress-stats'));
+  } catch (e) {
+    d = { error: e.message };
+  }
+  if (status !== 200 || !d.ok) {
+    box.innerHTML = '<div style="color:#dc2626;">Lỗi tải thống kê: ' + dtShort(d.error || ('HTTP ' + status)) + '</div>';
+    return;
+  }
+  const total = Number(d.total) || 0;
+  const rows = [
+    ['Cần dịch: có tiểu sử, chưa có bản nháp', d.need_translate, '#8a867c'],
+    ['Đã dịch bằng ernie (S2): có bản nháp ernie', d.ernie_drafted, '#1d4ed8'],
+    ['Đã nộp DB chính (S9)', d.published, '#15803d'],
+  ];
+  box.innerHTML = '';
+  for (const [label, n, color] of rows) {
+    const count = Number(n) || 0;
+    const pct = total > 0 ? (count / total * 100) : 0;
+    const wrap = document.createElement('div');
+    wrap.style.margin = '6px 0';
+    wrap.innerHTML = '<div style="display:flex;justify-content:space-between;"><span></span><span></span></div>' +
+      '<div style="height:10px;background:#ecebe6;border-radius:999px;overflow:hidden;margin-top:4px;"><div style="height:100%;width:' +
+      pct.toFixed(2) + '%;background:' + color + ';"></div></div>';
+    wrap.querySelector('span').textContent = label;
+    wrap.querySelectorAll('span')[1].textContent = count.toLocaleString('vi-VN') + ' / ' +
+      total.toLocaleString('vi-VN') + ' · ' + pct.toFixed(1) + '%';
+    box.appendChild(wrap);
+  }
+  const note = document.createElement('div');
+  note.style.cssText = 'font-size:12px;color:var(--muted);margin-top:6px;';
+  note.textContent = 'Tổng ' + total.toLocaleString('vi-VN') + ' ID người (bảng people).';
+  box.appendChild(note);
 }
 async function dtGetJson(url) {
   const r = await fetch(API + url, { headers: { 'X-Session-Token': token() } });
@@ -3458,9 +3681,23 @@ function dtS67Render() {
 }
 
 /* ---------- S8: dòng trạng thái (đọc). Logic duyệt giữ nguyên ở khối cũ. ---------- */
+/* Nút Rút chỉ bật khi ID có bản dịch chính thức đang hiệu lực. */
+async function dtS8WithdrawEnable() {
+  const b = document.getElementById('dt-ap-withdraw');
+  if (!b) return;
+  let on = false;
+  if (dtCurrentId) {
+    const cur = await dtGetJson('/daoanh/api/admin/person/' + encodeURIComponent(dtCurrentId) + '/official-translation');
+    on = !!(cur.d && cur.d.item);
+  }
+  b.disabled = !on;
+  b.setAttribute('aria-disabled', String(!on));
+}
 async function dtS8Refresh() {
   const box = document.getElementById('dt-s8-status');
   if (!box) return;
+  dtS8LogLoad();
+  dtS8WithdrawEnable();
   if (!dtApprovalDraft) { box.textContent = dtCurrentId ? ('Chưa có bản nháp t531 cho ID ' + dtCurrentId + '.') : 'Chưa có ID đang nạp.'; return; }
   const st = (dtApprovalDraft.payload || {}).status;
   const r = await dtGetJson('/daoanh/api/admin/draft-decisions?draft_id=' + encodeURIComponent(dtApprovalDraft.id) + '&limit=1');
